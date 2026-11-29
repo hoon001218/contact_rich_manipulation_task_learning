@@ -138,19 +138,19 @@ class RewardsCfg:
         params={"reference_speed": 4.0, "threshold": 0.01, "contact_exponent": 1.2},
     )
     blocker_contact_hold = RewardTermCfg(func=BlockerContactHold, weight=3.0)
-    blocker_pose_hold = RewardTermCfg(
-        func=mdp.blocker_pose_hold, weight=3.0,
-        params={"half_distance": 0.001, "success_confirmation_steps": 3},
-    )
-    eef_access_front = RewardTermCfg(
-        func=mdp.eef_access_front, weight=16.0,
-        params={
-            "front_offset": 0.06,
-            "half_distance": 0.10,
-            "blocker_half_distance": 0.001,
-            "success_confirmation_steps": 3,
-        },
-    )
+    # blocker_pose_hold = RewardTermCfg(
+    #     func=mdp.blocker_pose_hold, weight=3.0,
+    #     params={"half_distance": 0.001, "success_confirmation_steps": 3},
+    # )
+    # eef_access_front = RewardTermCfg(
+    #     func=mdp.eef_access_front, weight=16.0,
+    #     params={
+    #         "front_offset": 0.06,
+    #         "half_distance": 0.10,
+    #         "blocker_half_distance": 0.001,
+    #         "success_confirmation_steps": 3,
+    #     },
+    # )
     shelf_collision = RewardTermCfg(
         func=mdp.shelf_collision, weight=-0.5,
         params={
