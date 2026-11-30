@@ -704,14 +704,13 @@ def make_ur5e_hand_cfg() -> ArticulationCfg:
     hand_urdf_path = os.environ.get(
         "CONTACT_MANIPULATION_HAND_URDF_PATH", str(DEFAULT_HAND_URDF_PATH)
     )
-    # Native ToLimits maps raw action 0 to the coupled master range midpoint.
-    # Use the same bounds as configure_hand_action_limits, then expand every
-    # driven joint so initial state, reset targets and collision-checked IK agree.
+    # The fully open command maps to the lower end of each coupled master range.
+    # Use the action bounds and URDF mapping so reset targets and IK use the same pose.
     hand_limits, _ = hand_joint_limits(hand_urdf_path)
-    master_midpoints = [sum(hand_limits[name]) * 0.5 for name in HAND_JOINT_NAMES]
+    open_master_positions = [hand_limits[name][0] for name in HAND_JOINT_NAMES]
     hand_names, master_indices, multipliers, offsets = hand_joint_mapping(hand_urdf_path)
     hand_initial_positions = {
-        name: master_midpoints[index] * multiplier + offset
+        name: open_master_positions[index] * multiplier + offset
         for name, index, multiplier, offset in zip(hand_names, master_indices, multipliers, offsets)
     }
     spawn_cfg = Ur5eHandSpawnerCfg(

@@ -3469,18 +3469,18 @@ class NativeArmEffortLimitTests(unittest.TestCase):
         self.assertEqual((hand_cfg.effort_limit_sim, hand_cfg.velocity_limit_sim), (None, None))
         self.assertEqual((hand_cfg.stiffness, hand_cfg.damping), (20., 1.))
 
-        # Native raw zero denotes the midpoint of the startup's coupled learning
-        # interval, and every driven child must start at that command's angle.
+        # The fully open command maps to the lower endpoint of each coupled
+        # master range. Check the same command on all driven child joints.
         feasible, _ = namespace['hand_joint_limits'](str(urdf))
         masters = namespace['HAND_JOINT_NAMES']
-        midpoints = [(feasible[name][0]+feasible[name][1])*.5 for name in masters]
+        open_positions = [feasible[name][0] for name in masters]
         driven, indices, multipliers, offsets = namespace['hand_joint_mapping'](str(urdf))
         initial = cfg.init_state.joint_pos
         self.assertEqual(set(initial).difference(names), set(driven))
         sources = {joint.attrib['name']: joint for joint in ElementTree.parse(urdf).findall('joint')
                    if joint.attrib['type'] == 'revolute'}
         for name, master, multiplier, offset in zip(driven, indices, multipliers, offsets):
-            self.assertAlmostEqual(initial[name], midpoints[master]*multiplier+offset, places=12)
+            self.assertAlmostEqual(initial[name], open_positions[master]*multiplier+offset, places=12)
             limit = sources[name].find('limit')
             self.assertGreaterEqual(initial[name], float(limit.attrib['lower'])-1.e-12)
             self.assertLessEqual(initial[name], float(limit.attrib['upper'])+1.e-12)

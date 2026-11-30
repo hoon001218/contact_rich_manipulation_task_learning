@@ -126,7 +126,7 @@ class UR5eContactManipulationEnvCfg(ShelfManipulationEnvCfg):
     scene: UR5eContactSceneCfg = UR5eContactSceneCfg(
         num_envs=1, env_spacing=2.5, replicate_physics=True, clone_in_fabric=False,
     )
-    # Use the raw-action-zero pose at reset. Enable this to sample the six coupled motor commands.
+    # Start with the hand fully open. Enable this to sample the six coupled motor commands.
     hand_reset_randomization: bool = False
 
     def __post_init__(self):
