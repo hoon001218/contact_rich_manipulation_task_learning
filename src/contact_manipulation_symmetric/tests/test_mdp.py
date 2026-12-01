@@ -3469,18 +3469,17 @@ class NativeArmEffortLimitTests(unittest.TestCase):
         self.assertEqual((hand_cfg.effort_limit_sim, hand_cfg.velocity_limit_sim), (None, None))
         self.assertEqual((hand_cfg.stiffness, hand_cfg.damping), (20., 1.))
 
-        # The fully open command maps to the lower endpoint of each coupled
-        # master range. Check the same command on all driven child joints.
-        feasible, _ = namespace['hand_joint_limits'](str(urdf))
-        masters = namespace['HAND_JOINT_NAMES']
-        open_positions = [feasible[name][0] for name in masters]
-        driven, indices, multipliers, offsets = namespace['hand_joint_mapping'](str(urdf))
+        # Reset targets match the native action with all six raw commands zero.
+        hand_action, _, joint_names, _ = UrdfCoupledHandActionTests.fixture()
+        hand_action.process_actions(torch.zeros_like(hand_action.raw_actions))
+        driven = [joint_names[index] for index in hand_action._driven_joint_ids]
         initial = cfg.init_state.joint_pos
         self.assertEqual(set(initial).difference(names), set(driven))
+        zero_targets = hand_action._driven_targets[0]
+        torch.testing.assert_close(zero_targets.new_tensor([initial[name] for name in driven]), zero_targets)
         sources = {joint.attrib['name']: joint for joint in ElementTree.parse(urdf).findall('joint')
                    if joint.attrib['type'] == 'revolute'}
-        for name, master, multiplier, offset in zip(driven, indices, multipliers, offsets):
-            self.assertAlmostEqual(initial[name], open_positions[master]*multiplier+offset, places=12)
+        for name in driven:
             limit = sources[name].find('limit')
             self.assertGreaterEqual(initial[name], float(limit.attrib['lower'])-1.e-12)
             self.assertLessEqual(initial[name], float(limit.attrib['upper'])+1.e-12)

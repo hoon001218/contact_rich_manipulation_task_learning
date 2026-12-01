@@ -704,13 +704,12 @@ def make_ur5e_hand_cfg() -> ArticulationCfg:
     hand_urdf_path = os.environ.get(
         "CONTACT_MANIPULATION_HAND_URDF_PATH", str(DEFAULT_HAND_URDF_PATH)
     )
-    # The fully open command maps to the lower end of each coupled master range.
-    # Use the action bounds and URDF mapping so reset targets and IK use the same pose.
+    # A zero hand action maps to the midpoint of each coupled motor range.
     hand_limits, _ = hand_joint_limits(hand_urdf_path)
-    open_master_positions = [hand_limits[name][0] for name in HAND_JOINT_NAMES]
+    initial_motor_positions = [sum(hand_limits[name]) * 0.5 for name in HAND_JOINT_NAMES]
     hand_names, master_indices, multipliers, offsets = hand_joint_mapping(hand_urdf_path)
     hand_initial_positions = {
-        name: open_master_positions[index] * multiplier + offset
+        name: initial_motor_positions[index] * multiplier + offset
         for name, index, multiplier, offset in zip(hand_names, master_indices, multipliers, offsets)
     }
     spawn_cfg = Ur5eHandSpawnerCfg(
