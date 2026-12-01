@@ -119,6 +119,8 @@ def prepare_scene_curriculum(env_cfg, agent_cfg, *, completed_iterations, advanc
     env_cfg.layout_curriculum_start_step = None
     env_cfg.layout_curriculum_end_step = None
     env_cfg.layout_curriculum_resume_steps = 0
+    env_cfg.layout_two_object_warmup_end_step = 0
+    env_cfg.layout_curriculum_advance = advance
     env_cfg.curriculum.scene_object_count = None
     env_cfg.spawn_object_count_range = None
     if env_cfg.layout_scene_override is not None:
@@ -138,6 +140,10 @@ def prepare_scene_curriculum(env_cfg, agent_cfg, *, completed_iterations, advanc
         env_cfg.layout_curriculum_start_step = start_step
         env_cfg.layout_curriculum_end_step = end_step
         env_cfg.layout_curriculum_resume_steps = resume_steps
+        warmup = _nonnegative_integer(
+            env_cfg.layout_two_object_warmup_iterations, "layout_two_object_warmup_iterations",
+        )
+        env_cfg.layout_two_object_warmup_end_step = warmup * agent_cfg.num_steps_per_env
         if not advance:
             # Keep the checkpoint's probabilities while still drawing every new scene.
             env_cfg.layout_curriculum_start_weights = env_cfg.layout_curriculum_end_weights = weights
@@ -193,3 +199,30 @@ def curriculum_spawn_rules(env):
     if not 2 <= low <= high <= rules.max_objects:
         raise ValueError("Object-count curriculum must satisfy 2 <= min <= max <= pool capacity.")
     return replace(rules, min_objects=low, max_objects=high)
+
+
+def scene_sampling_parameters(env, scene_generation):
+    """Pair the layout and count bounds for the next shared scene."""
+    rules = env.spawn_rules
+    if rules.generation_mode != "sequential":
+        return rules, None
+
+    cfg = env.cfg
+    rules = curriculum_spawn_rules(env)
+    layout = getattr(cfg, "layout_scene_override", None)
+    start_step = getattr(cfg, "layout_curriculum_start_step", None)
+    if layout is not None or start_step is None:
+        return rules, layout
+
+    step = cfg.layout_curriculum_resume_steps
+    if cfg.layout_curriculum_advance:
+        step += env.common_step_counter
+    layout = choose_scene_layout(
+        int(cfg.seed), scene_generation or 0, step,
+        start_step=start_step, end_step=cfg.layout_curriculum_end_step,
+        start_weights=cfg.layout_curriculum_start_weights, end_weights=cfg.layout_curriculum_end_weights,
+    )
+    if step < cfg.layout_two_object_warmup_end_step:
+        # Guard objects are unnecessary when both sides have direct routes.
+        return replace(rules, min_objects=2, max_objects=2), (layout[0], "direct", "direct")
+    return rules, layout

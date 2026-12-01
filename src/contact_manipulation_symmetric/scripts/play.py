@@ -101,8 +101,11 @@ def main(env_cfg, agent_cfg):
         env_cfg, agent_cfg, completed_iterations=checkpoint_completed_iterations(saved_checkpoint), advance=False,
     )
     if layout_phase is not None:
-        print(f"[INFO] Playback layout probabilities (easy, medium, hard): "
-              f"{env_cfg.layout_curriculum_start_weights}", flush=True)
+        if env_cfg.layout_curriculum_resume_steps < env_cfg.layout_two_object_warmup_end_step:
+            print("[INFO] Playback layout: Target + Blocker only, both side routes open.", flush=True)
+        else:
+            print(f"[INFO] Playback layout probabilities (easy, medium, hard): "
+                  f"{env_cfg.layout_curriculum_start_weights}", flush=True)
     if object_count_phase is not None:
         print(f"[INFO] Playback object count range: {env_cfg.spawn_object_count_range}", flush=True)
     print(f"[INFO] Loading model checkpoint from: {checkpoint}", flush=True)

@@ -252,6 +252,8 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     curriculum: CurriculumCfg = CurriculumCfg()
     # Fraction of max_iterations; None keeps the configured Time weight from the start.
     time_penalty_start_fraction: float | None = 0.5
+    # Train with just Target and Blocker before enabling the clutter layout mix.
+    layout_two_object_warmup_iterations: int = 5000
     # Training picks a layout mix at each common scene replacement. Iterations
     # are absolute completed rollouts. None selects the legacy count schedule.
     layout_curriculum_start_iteration: int | None = 5000
@@ -261,6 +263,8 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     layout_curriculum_start_step: int | None = None
     layout_curriculum_end_step: int | None = None
     layout_curriculum_resume_steps: int = 0
+    layout_two_object_warmup_end_step: int = 0
+    layout_curriculum_advance: bool = True
     # Optional fixed (near world-Y side, near condition, far condition).
     layout_scene_override: tuple[int, str, str] | None = None
     # Legacy count schedule used when layout curriculum is disabled.

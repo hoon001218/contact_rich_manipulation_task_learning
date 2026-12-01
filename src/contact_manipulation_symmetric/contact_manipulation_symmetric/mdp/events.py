@@ -36,7 +36,7 @@ from .observations import (
     quat_apply, quat_conjugate, quat_mul, self_motion_wrench, action_input_limits,
 )
 from .rewards import _current_blocker_contact_count, clearance_quality, object_motion_cost, singularity_margin
-from .curriculums import curriculum_spawn_rules
+from .curriculums import scene_sampling_parameters
 from .terminations import (
     FAILURE_REASON_NAMES, configured_terminations, object_drop_condition, object_support_validity,
     task_conditions, terminal_transition,
@@ -8848,19 +8848,7 @@ def _build_episode_batch(env, runtime, ids, *, scene_generation=None):
     scene, specs, m = env.task_scene_data, runtime.specs, ids.numel()
     capacity, observation_capacity = _active_object_capacity(env), env.cfg.mdp.max_objects
     sequential = env.spawn_rules.generation_mode == 'sequential'
-    sampling_rules = curriculum_spawn_rules(env) if sequential else env.spawn_rules
-    layout = getattr(env.cfg, "layout_scene_override", None) if sequential else None
-    layout_start = getattr(env.cfg, "layout_curriculum_start_step", None)
-    if sequential and layout is None and layout_start is not None:
-        from .curriculums import choose_scene_layout
-
-        layout = choose_scene_layout(
-            int(env.cfg.seed), scene_generation or 0,
-            env.common_step_counter + env.cfg.layout_curriculum_resume_steps,
-            start_step=layout_start, end_step=env.cfg.layout_curriculum_end_step,
-            start_weights=env.cfg.layout_curriculum_start_weights,
-            end_weights=env.cfg.layout_curriculum_end_weights,
-        )
+    sampling_rules, layout = scene_sampling_parameters(env, scene_generation)
     layout_kwargs = {"layout": layout} if layout is not None else {}
     clutter = env.spawn_rules.generation_mode == 'clutter'
     parameterized = env.spawn_rules.generation_mode in ('parameterized', 'clutter')

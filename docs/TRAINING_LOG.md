@@ -12732,3 +12732,42 @@ GPU 줄은 CUDA Graph에서 조회와 평균을 측정했다. 보상 항 전체�
 겹쳤다. 이 측정으로 전체 스텝의 속도 변화량은 분리할 수 없었다.
 
 - [실행 스크립트](../src/contact_manipulation_symmetric/tests/probe_surface_alignment_timing.py) · [측정 원자료](../logs/diagnostics/surface_alignment_timing_2026-11-26/report_final.json)
+
+## 193. 2026-11-30 — 특정 장면의 Clearance 이상치
+
+Symmetric 런 `2026-11-29_17-22-24`에서 `Episode_Reward/clearance`가 iteration
+13,267–13,277에 급등했다. 이상 구간은 물체 25개의 공통 장면과 겹쳤고 13,275에서
+80,742.43을 기록했다. 다음 장면의 13,279에서는 0.0058로 돌아왔다. Contact Hold와
+Relocation에는 같은 규모의 급등이 없었다.
+
+이 런은 양의 겹침 감소량 `(A_prev - A_t) / A_0`에 `30 × dt × n^1.2`를 적용했다.
+겹침을 초기 면적 이내로 제한하면, 8초 동안 17개 패드로 매 두 번째 스텝마다
+초기 겹침을 전부 없애는 극단적 가정에서도 에피소드 로그 상한은 약 449다.
+작은 양의 `A_0`는 계산에 그대로 쓰이므로, 초기보다 겹침이 커졌다가 줄어들 때
+보상이 크게 증폭될 수 있다. 당시 `A_0`와 스텝별 `A_t`가 기록되지 않아 실제로
+초기 겹침이 작았는지, OBB 면적 계산에서 작게 읽혔는지는 확인되지 않았다.
+
+- [학습 런](../logs/rsl_rl/contact_manipulation_symmetric/2026-11-29_17-22-24) · [Clearance 수식](../src/contact_manipulation_symmetric/contact_manipulation_symmetric/mdp/rewards.py)
+
+## 194. 2026-12-01 — 초기 두 물체 커리큘럼과 후속 실험 후보
+
+Symmetric 학습은 처음 5,000 rollout 동안 공통 장면에 Target과 Blocker만 배치한다.
+현재 생성기의 `direct/direct`를 사용하고 Blocker의 가까운 경계 방향은 좌우를 같은
+확률로 샘플링한다. 5,000 완료 후 새 공통 장면부터 15–25개를 배치하며, 난이도 확률은
+기존대로 5,000에서 85/10/5%로 시작해 45,000에서 균등해진다. Play는 체크포인트의
+배치 단계를 유지한다. `env.layout_two_object_warmup_iterations=0`으로 초기 두 물체
+단계를 끌 수 있다. 초기 체크포인트를 밀집 장면에서 평가할 때도 이 값을 사용한다.
+
+CPU 커리큘럼 테스트 17개가 통과했다. 저장된 학습 물체 10종의 형상을 사용해 seed 42로
+초기 공통 장면 450개를 생성했고, 모두 Target·Blocker만 배치됐다. 가까운 경계는 왼쪽
+231개, 오른쪽 219개였으며 전환 후 첫 장면은 물체 20개였다. 이 검사는 배치 생성까지
+수행했다.
+
+| 후속 실험 후보 | 비교 조건 | 평가 기준 |
+|---|---|---|
+| 보상 크기 | Relocation weight `30 → 45`를 먼저 비교한다. Contact Hold·Clearance와 제약 페널티·종료 기준을 고정한다. 접근 후 정체가 이어지면 Distance `5 → 4`를 별도로 검토한다. | Blocker의 실제 이동과 유효 성공, 팔 과속, Target·주변 물체 변위 |
+| 장면 표현 | 기존 두 역할 조건부 attention 출력에 주변 물체만 읽는 별도 context를 추가하는 안을 검토한다. 기존 128D와 320D는 비교에 사용할 수 있다. 첫 비교에서 Critic과 비전 입력을 고정한다. | 좌우 대응 장면에서 첫 이동 방향, 접촉 유지 후 실제 재배치, 유효 성공률 |
+
+두 후보는 별도 새 학습으로 비교한다. Server 런 `2026-11-30_13-48-32`의 앞쪽 우회
+장면에서는 오른쪽만 열린 장면의 Contact Hold가 더 높아도 Relocation은 거의 0이었다.
+초기 두 물체 실험에서는 밀집 장면 전환 이후에도 감싸쥔 채 옮기는 행동이 이어지는지 본다.

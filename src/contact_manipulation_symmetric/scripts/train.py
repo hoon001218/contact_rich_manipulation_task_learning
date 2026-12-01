@@ -181,6 +181,10 @@ def main(env_cfg, agent_cfg):
                   f"by iteration {end} (completed rollouts: {completed}; new shared scenes only).", flush=True)
         if layout_phase is not None:
             start, end = layout_phase
+            if env_cfg.layout_two_object_warmup_end_step:
+                print(f"[INFO] Target + Blocker warm-up until iteration "
+                      f"{env_cfg.layout_two_object_warmup_iterations} "
+                      f"(completed rollouts: {completed}; new shared scenes only).", flush=True)
             print(f"[INFO] Scene layout curriculum (easy, medium, hard): "
                   f"{env_cfg.layout_curriculum_start_weights} at iteration {start} -> "
                   f"{env_cfg.layout_curriculum_end_weights} at iteration {end} "
