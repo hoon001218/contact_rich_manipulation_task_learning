@@ -201,6 +201,34 @@ def curriculum_spawn_rules(env):
     return replace(rules, min_objects=low, max_objects=high)
 
 
+def _layout_step(env):
+    cfg = env.cfg
+    return cfg.layout_curriculum_resume_steps + (env.common_step_counter if cfg.layout_curriculum_advance else 0)
+
+
+def layout_background_progress(env):
+    """Return the fraction of optional background bodies to request during the layout ramp."""
+    cfg = env.cfg
+    start = getattr(cfg, "layout_curriculum_start_step", None)
+    if (env.spawn_rules.generation_mode != "sequential" or start is None
+            or cfg.layout_scene_override is not None or not cfg.layout_two_object_warmup_end_step):
+        return None
+    step = _layout_step(env)
+    end = cfg.layout_curriculum_end_step
+    if step < cfg.layout_two_object_warmup_end_step or step >= end:
+        return None
+    return max(0, step - start) / (end - start)
+
+
+def background_object_count(fixed_count, full_target, progress):
+    """Count the roles and route obstacles first, then scale the optional fill."""
+    if progress is None:
+        return max(fixed_count, full_target)
+    if not 0.0 <= progress <= 1.0:
+        raise ValueError("Background progress must be in [0, 1].")
+    return fixed_count + math.floor(progress * max(0, full_target - fixed_count))
+
+
 def scene_sampling_parameters(env, scene_generation):
     """Pair the layout and count bounds for the next shared scene."""
     rules = env.spawn_rules
@@ -214,9 +242,7 @@ def scene_sampling_parameters(env, scene_generation):
     if layout is not None or start_step is None:
         return rules, layout
 
-    step = cfg.layout_curriculum_resume_steps
-    if cfg.layout_curriculum_advance:
-        step += env.common_step_counter
+    step = _layout_step(env)
     layout = choose_scene_layout(
         int(cfg.seed), scene_generation or 0, step,
         start_step=start_step, end_step=cfg.layout_curriculum_end_step,

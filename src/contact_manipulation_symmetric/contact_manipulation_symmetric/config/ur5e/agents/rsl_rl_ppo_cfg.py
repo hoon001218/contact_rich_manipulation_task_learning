@@ -12,7 +12,8 @@ from .model import CRITIC_OBSERVATION_CONTRACT, ModelCfg
 class ContactActorCfg(RslRlMLPModelCfg):
     class_name: str = "contact_manipulation_symmetric.config.ur5e.agents.model:NativeContactActor"
     # Inherited by the independent Critic as well; swap these lines to revert.
-    model_cfg: dict = asdict(ModelCfg(scene_readout="attention"))  # 128D
+    # model_cfg: dict = asdict(ModelCfg(scene_readout="attention"))  # 128D
+    model_cfg: dict = asdict(ModelCfg(scene_readout="background_attention"))  # 192D
     # model_cfg: dict = asdict(ModelCfg(scene_readout="full"))  # Preserved 320D baseline.
     hidden_dims = [256, 128]
     # Native actor/critic MLP heads follow the examples; scene GNN stays ReLU.
@@ -62,3 +63,11 @@ class ContactManipulationPPORunnerCfg(RslRlOnPolicyRunnerCfg):
         desired_kl=0.02,
         max_grad_norm=1.0,
     )
+
+
+@configclass
+class BackgroundAttentionPPORunnerCfg(ContactManipulationPPORunnerCfg):
+    """Use the same background readout in the independent actor and critic."""
+
+    actor = ContactActorCfg(model_cfg=asdict(ModelCfg(scene_readout="background_attention")))
+    critic = ContactCriticCfg(model_cfg=asdict(ModelCfg(scene_readout="background_attention")))

@@ -11,6 +11,9 @@ gym.register(
     kwargs={
         "env_cfg_entry_point": f"{__name__}.ur5e_env_cfg:UR5eContactManipulationEnvCfg",
         "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_ppo_cfg:ContactManipulationPPORunnerCfg",
+        "background_attention_ppo_cfg_entry_point": (
+            f"{__name__}.agents.rsl_rl_ppo_cfg:BackgroundAttentionPPORunnerCfg"
+        ),
     },
 )
 

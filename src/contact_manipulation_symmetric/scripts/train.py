@@ -185,6 +185,9 @@ def main(env_cfg, agent_cfg):
                 print(f"[INFO] Target + Blocker warm-up until iteration "
                       f"{env_cfg.layout_two_object_warmup_iterations} "
                       f"(completed rollouts: {completed}; new shared scenes only).", flush=True)
+                print(f"[INFO] Scene density grows from the route's required objects to the full "
+                      f"{env_cfg.spawn_rules.min_objects}..{env_cfg.spawn_rules.max_objects} "
+                      f"object range between iterations {start} and {end}.", flush=True)
             print(f"[INFO] Scene layout curriculum (easy, medium, hard): "
                   f"{env_cfg.layout_curriculum_start_weights} at iteration {start} -> "
                   f"{env_cfg.layout_curriculum_end_weights} at iteration {end} "

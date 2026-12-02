@@ -116,7 +116,7 @@ class RewardsCfg:
     # Keep rewarding contact-weighted improvements on the transition into success.
     # Use contact_exponent=1.0 on both progress terms to restore linear pad weighting.
     clearance = RewardTermCfg(
-        func=mdp.clearance_contact_improvement, weight=30.0, params={"contact_exponent": 1.2},
+        func=mdp.clearance_contact_improvement, weight=37.5, params={"contact_exponent": 1.2},
     )
     blocker_distance = RewardTermCfg(
         func=mdp.blocker_distance, weight=5.0, params={"decay": 10.0},
@@ -134,7 +134,7 @@ class RewardsCfg:
     #     func=mdp.blocker_relocation, weight=3.0, params={"decay": 10.0},
     # )
     blocker_relocation = RewardTermCfg(
-        func=mdp.blocker_relocation_distance_improvement, weight=30.0,
+        func=mdp.blocker_relocation_distance_improvement, weight=56.25,
         params={"reference_speed": 4.0, "threshold": 0.01, "contact_exponent": 1.2},
     )
     blocker_contact_hold = RewardTermCfg(func=BlockerContactHold, weight=3.0)
@@ -254,10 +254,10 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     time_penalty_start_fraction: float | None = 0.5
     # Train with just Target and Blocker before enabling the clutter layout mix.
     layout_two_object_warmup_iterations: int = 5000
-    # Training picks a layout mix at each common scene replacement. Iterations
-    # are absolute completed rollouts. None selects the legacy count schedule.
+    # Background count and layout probabilities advance at shared scene replacements.
+    # Iterations count completed rollouts. None selects the legacy count schedule.
     layout_curriculum_start_iteration: int | None = 5000
-    layout_curriculum_end_iteration: int = 45000
+    layout_curriculum_end_iteration: int = 15000
     layout_curriculum_start_weights: tuple[float, float, float] = (0.85, 0.10, 0.05)
     layout_curriculum_end_weights: tuple[float, float, float] = (1.0 / 3.0,) * 3
     layout_curriculum_start_step: int | None = None

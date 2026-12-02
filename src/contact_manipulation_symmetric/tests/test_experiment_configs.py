@@ -131,13 +131,14 @@ def load_configs():
         local = dict(namespace)
         execute_classes(PACKAGE / f"experiments/{variant}/env_cfg.py", local)
         variants[variant] = (local[class_name], local["ExperimentPPORunnerCfg"])
-    return namespace["UR5eContactManipulationEnvCfg"], baseline_runner, variants, mdp
+    return (namespace["UR5eContactManipulationEnvCfg"], baseline_runner,
+            namespace["BackgroundAttentionPPORunnerCfg"], variants, mdp)
 
 
 class ExperimentConfigurationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.baseline_env, cls.baseline_runner, cls.variants, cls.mdp = load_configs()
+        cls.baseline_env, cls.baseline_runner, cls.background_runner, cls.variants, cls.mdp = load_configs()
 
     def test_variants_change_only_their_declared_baseline_fields(self):
         baseline = freeze(self.baseline_env())
@@ -221,6 +222,14 @@ class ExperimentConfigurationTests(unittest.TestCase):
                 expected.pop("experiment_name")
                 self.assertEqual(actual, expected)
 
+    def test_background_attention_preset_changes_both_model_readouts(self):
+        expected = freeze(self.baseline_runner())
+        preset = self.background_runner()
+        self.assertIsNot(preset.actor.model_cfg, preset.critic.model_cfg)
+        for role in ("actor", "critic"):
+            expected[role]["model_cfg"]["scene_readout"] = "background_attention"
+        self.assertEqual(freeze(preset), expected)
+
     def test_registration_uses_deferred_native_entry_points(self):
         registrations = []
         tree = ast.parse((PACKAGE / "config/ur5e/__init__.py").read_text())
@@ -229,6 +238,9 @@ class ExperimentConfigurationTests(unittest.TestCase):
                  "gym": record(register=lambda **kwargs: registrations.append(kwargs))}
         exec(compile(tree, "registration", "exec"), scope)
         self.assertEqual(len(registrations), 4)
+        baseline = next(item for item in registrations if item["id"] == scope["TASK_ID"])
+        self.assertEqual(baseline["kwargs"]["background_attention_ppo_cfg_entry_point"],
+                         f"{scope['__name__']}.agents.rsl_rl_ppo_cfg:BackgroundAttentionPPORunnerCfg")
         for variant, (class_name, suffix) in EXPERIMENTS.items():
             task = f"Isaac-Contact-Manipulation-Symmetric-UR5e-{suffix}-v0"
             registered = next(item for item in registrations if item["id"] == task)

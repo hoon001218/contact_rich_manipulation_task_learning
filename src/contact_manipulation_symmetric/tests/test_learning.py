@@ -142,11 +142,15 @@ class ModelTests(unittest.TestCase):
 
     def test_readout_option_preserves_legacy_default_and_observation_contract(self):
         legacy, attention = ModelCfg(), ModelCfg(scene_readout="attention")
+        background = ModelCfg(scene_readout="background_attention")
         self.assertEqual(legacy.scene_readout, "full")
         self.assertEqual(legacy.scene_dim, 320)
         self.assertEqual(attention.scene_dim, 128)
         self.assertEqual(attention.observation_dim, legacy.observation_dim)
         self.assertEqual(attention.action_dim, legacy.action_dim)
+        self.assertEqual(background.scene_dim, 192)
+        self.assertEqual(background.observation_dim, legacy.observation_dim)
+        self.assertEqual(background.action_dim, legacy.action_dim)
         self.assertEqual(asdict(ModelCfg(**{}))["scene_readout"], "full")
         with self.assertRaisesRegex(ValueError, "scene_readout"):
             ModelCfg(scene_readout="pooled")
@@ -198,6 +202,91 @@ class ModelTests(unittest.TestCase):
         self.assertGreater(float((actual[:, :cfg.scene_dim]
                                   - swapped_features[:, :cfg.scene_dim]).abs().max()), 1e-6)
         torch.testing.assert_close(actual[:, -132:], swapped_features[:, -132:], rtol=0, atol=0)
+
+    def test_background_attention_preserves_role_context_and_masks_its_learned_background(self):
+        attention = ContactManipulationEncoder(
+            replace(self.cfg, scene_readout="attention")).scene_encoder.double()
+        background = ContactManipulationEncoder(
+            replace(self.cfg, scene_readout="background_attention")).scene_encoder.double()
+        incompatible = background.load_state_dict(attention.state_dict(), strict=False)
+        self.assertEqual(incompatible.missing_keys, ["background_query"])
+        self.assertEqual(incompatible.unexpected_keys, [])
+        self.assertIsInstance(background.background_query, torch.nn.Parameter)
+        self.assertEqual(background.background_query.numel(), self.cfg.node_dim)
+        torch.testing.assert_close(background.background_query,
+                                   torch.zeros_like(background.background_query), rtol=0, atol=0)
+        geometry, _ = self.model.encoder._split(self.observation)
+        first = geometry.double().detach().requires_grad_()
+        second = first.detach().clone().requires_grad_()
+        masks = self.masks()
+        expected = attention(first, masks.object_valid, masks.roles)
+        actual = background(second, masks.object_valid, masks.roles)
+        self.assertEqual(actual.shape, (3, 3 * self.cfg.node_dim))
+        torch.testing.assert_close(actual[:, :2 * self.cfg.node_dim], expected, rtol=0, atol=0)
+        objective = torch.randn_like(expected)
+        (expected * objective).sum().backward()
+        (actual[:, :2 * self.cfg.node_dim] * objective).sum().backward()
+        torch.testing.assert_close(second.grad, first.grad, rtol=1e-10, atol=1e-10)
+        for name, parameter in attention.named_parameters():
+            with self.subTest(parameter=name):
+                torch.testing.assert_close(dict(background.named_parameters())[name].grad,
+                                           parameter.grad, rtol=1e-10, atol=1e-10)
+
+        # The additional query starts as a mean over valid background values.
+        encoder = ContactManipulationEncoder(replace(self.cfg, scene_readout="background_attention"))
+        graph = encoder.scene_encoder
+        geometry, _ = encoder._split(self.observation)
+        masks = self.masks()
+        captured = []
+        hook = graph.values.register_forward_hook(lambda _module, _args, output: captured.append(output))
+        try:
+            actual = graph(geometry, masks.object_valid, masks.roles)
+        finally:
+            hook.remove()
+        self.assertEqual(len(captured), 1)
+        # Role nodes influence the GNN normally, but cannot be pooled as background.
+        background = masks.object_valid & ~masks.roles.any(-1)
+        self.assertTrue((background.sum(-1) == 2).all())
+        expected = (captured[0] * background[..., None]).sum(-2) / background.sum(-1, keepdim=True)
+        torch.testing.assert_close(actual[:, -self.cfg.node_dim:], expected, rtol=1e-6, atol=1e-6)
+        (actual[:, -self.cfg.node_dim:] * torch.randn_like(expected)).sum().backward()
+        self.assertIsNotNone(graph.background_query.grad)
+        self.assertTrue(torch.isfinite(graph.background_query.grad).all())
+        self.assertGreater(float(graph.background_query.grad.abs().sum()), 0)
+        self.assertGreater(float(graph.values.weight.grad.abs().sum()), 0)
+
+        # Empty background and entirely missing scenes stay finite and exactly zero.
+        cfg = replace(self.cfg, scene_readout="background_attention")
+        encoder = ContactManipulationEncoder(cfg)
+        geometry, history = encoder._split(self.observation)
+        geometry = geometry.clone()
+        geometry[0, 2:] = 0  # Valid target and blocker, no background.
+        geometry[1] = 0  # Entire scene missing.
+        values = pack(geometry, history).detach().requires_grad_()
+        actual = encoder(values, masks=build_policy_masks(values, cfg))
+        tail = actual[:, cfg.scene_dim - cfg.node_dim:cfg.scene_dim]
+        torch.testing.assert_close(tail[:2], torch.zeros_like(tail[:2]), rtol=0, atol=0)
+        self.assertTrue(torch.isfinite(actual).all())
+        actual.square().sum().backward()
+        self.assertTrue(torch.isfinite(values.grad).all())
+        for name, parameter in encoder.named_parameters():
+            with self.subTest(parameter=name):
+                self.assertIsNotNone(parameter.grad)
+                self.assertTrue(torch.isfinite(parameter.grad).all())
+
+        # A learned query still ignores background slot order and preserves raw history.
+        cfg = replace(self.cfg, scene_readout="background_attention")
+        encoder = ContactManipulationEncoder(cfg)
+        with torch.no_grad():
+            encoder.scene_encoder.background_query.normal_()
+        geometry, history = encoder._split(self.observation)
+        actual = encoder(self.observation, masks=build_policy_masks(self.observation, cfg))
+        permuted = pack(geometry[:, torch.tensor([0, 1, 4, 2, 3])], history)
+        torch.testing.assert_close(actual, encoder(permuted, masks=build_policy_masks(permuted, cfg)),
+                                   atol=1e-6, rtol=1e-5)
+        torch.testing.assert_close(actual[:, -132:],
+                                   self.model.encoder.history_input(self.observation, masks=self.masks()),
+                                   rtol=0, atol=0)
 
     def test_native_model_owns_head_distribution_and_common_interfaces(self):
         self.assertIsInstance(self.model, MLPModel)
@@ -1271,50 +1360,66 @@ class NativeLearningTests(unittest.TestCase):
                                                    original.actor(env.get_observations()), rtol=0, atol=0)
 
     def test_playback_restores_saved_readout_for_old_native_and_new_attention_checkpoints(self):
-        for readout in ("full", "attention"):
+        for actor_readout, critic_readout in (("full", "full"), ("attention", "attention"),
+                                               ("background_attention", "background_attention"),
+                                               ("background_attention", "attention")):
+            readout = f"{actor_readout}_{critic_readout}"
             with self.subTest(readout=readout), tempfile.TemporaryDirectory() as directory, \
                     redirect_stdout(io.StringIO()):
-                model_cfg = ModelCfg(max_objects=5, node_dim=16, latent_dim=24, scene_readout=readout)
+                model_cfg = ModelCfg(max_objects=5, node_dim=64 if actor_readout == "background_attention" else 16,
+                                     latent_dim=24, scene_readout=actor_readout)
+                critic_cfg = replace(model_cfg, scene_readout=critic_readout)
                 cfg = runner_config(model_cfg)
-                env = SmallVectorEnv(model_cfg)
+                cfg["critic"]["model_cfg"] = asdict(critic_cfg)
+                env = SmallVectorEnv(model_cfg, critic_cfg=critic_cfg)
                 source = OnPolicyRunner(env, deepcopy(cfg), log_dir=None, device="cpu")
                 saved = deepcopy(source.alg.save())
                 saved.update(iter=4, infos={"readout": readout})
-                if readout == "full":
+                if actor_readout == "full":
                     # Both extra states from existing checkpoints lack this key.
                     for group in ("actor_state_dict", "critic_state_dict"):
                         saved[group]["_extra_state"]["model_cfg"].pop("scene_readout")
                 path = Path(directory) / f"{readout}.pt"
                 torch.save(saved, path)
-                other = "attention" if readout == "full" else "full"
+                other = "attention" if actor_readout == "full" else "full"
                 current = runner_config(replace(model_cfg, scene_readout=other))
                 agent = SimpleNamespace(obs_groups=deepcopy(current["obs_groups"]),
                                         actor=SimpleNamespace(**deepcopy(current["actor"])),
                                         critic=SimpleNamespace(**deepcopy(current["critic"])))
                 checkpoint = prepare_inference_checkpoint(agent, path)
-                self.assertEqual(agent.actor.model_cfg["scene_readout"], readout)
-                self.assertEqual(agent.critic.model_cfg["scene_readout"], readout)
+                self.assertEqual(agent.actor.model_cfg["scene_readout"], actor_readout)
+                self.assertEqual(agent.critic.model_cfg["scene_readout"], critic_readout)
                 current.update(actor=vars(agent.actor), critic=vars(agent.critic), obs_groups=agent.obs_groups)
                 player = OnPolicyRunner(env, deepcopy(current), log_dir=None, device="cpu")
                 infos = load_checkpoint(player, path, inference=True, checkpoint=checkpoint)
                 self.assertEqual(infos, {"readout": readout})
                 self.assertEqual(player.current_learning_iteration, 4)
-                for source_model, restored_model in ((source.alg.actor, player.alg.actor),
-                                                     (source.alg.critic, player.alg.critic)):
-                    self.assertEqual(restored_model.mlp[0].in_features, model_cfg.scene_dim + 132)
+                for source_model, restored_model, expected_cfg in (
+                        (source.alg.actor, player.alg.actor, model_cfg),
+                        (source.alg.critic, player.alg.critic, critic_cfg)):
+                    self.assertEqual(restored_model.mlp[0].in_features, expected_cfg.scene_dim + 132)
+                    if expected_cfg.scene_readout == "background_attention":
+                        self.assertIsInstance(restored_model.encoder.scene_encoder.background_query,
+                                              torch.nn.Parameter)
                     with torch.no_grad():
                         torch.testing.assert_close(restored_model(env.get_observations()),
                                                    source_model(env.get_observations()), rtol=0, atol=0)
-                if readout == "full":
-                    # Native training resume of an unchanged old full model also
-                    # accepts the added default key without touching optimizer semantics.
+                if actor_readout in ("full", "background_attention"):
+                    # Both legacy full models and opt-in background models
+                    # resume with their own saved actor/critic configurations.
                     resumed = OnPolicyRunner(env, deepcopy(cfg), log_dir=None, device="cpu")
                     load_checkpoint(resumed, path, checkpoint=checkpoint)
-                    self.assertEqual(resumed.alg.actor.cfg.scene_readout, "full")
+                    self.assertEqual(resumed.alg.actor.cfg.scene_readout, actor_readout)
+                    self.assertEqual(resumed.alg.critic.cfg.scene_readout, critic_readout)
 
     def test_cross_readout_resume_rejects_before_actor_or_critic_weights_change(self):
-        for readout in ("full", "attention"):
-            with self.subTest(readout=readout), tempfile.TemporaryDirectory() as directory, \
+        for readout, actor_readout, critic_readout in (
+                ("full", "attention", "attention"), ("attention", "full", "full"),
+                ("background_attention", "attention", "attention"),
+                ("attention", "background_attention", "background_attention"),
+                ("background_attention", "background_attention", "attention")):
+            with self.subTest(source=readout, actor=actor_readout, critic=critic_readout), \
+                    tempfile.TemporaryDirectory() as directory, \
                     redirect_stdout(io.StringIO()):
                 cfg = ModelCfg(max_objects=5, node_dim=16, latent_dim=24, scene_readout=readout)
                 source, _ = make_algorithm(runner_config(cfg))
@@ -1322,8 +1427,8 @@ class NativeLearningTests(unittest.TestCase):
                 saved.update(iter=4, infos=None)
                 path = Path(directory) / "other_readout.pt"
                 torch.save(saved, path)
-                other = "attention" if readout == "full" else "full"
-                target_cfg = runner_config(replace(cfg, scene_readout=other))
+                target_cfg = runner_config(replace(cfg, scene_readout=actor_readout))
+                target_cfg["critic"]["model_cfg"] = asdict(replace(cfg, scene_readout=critic_readout))
                 env = SmallVectorEnv(cfg)
                 target = OnPolicyRunner(env, target_cfg, log_dir=None, device="cpu")
                 before = [{name: value.detach().clone() for name, value in model.named_parameters()}

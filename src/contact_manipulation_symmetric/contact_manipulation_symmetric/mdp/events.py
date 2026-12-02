@@ -36,7 +36,7 @@ from .observations import (
     quat_apply, quat_conjugate, quat_mul, self_motion_wrench, action_input_limits,
 )
 from .rewards import _current_blocker_contact_count, clearance_quality, object_motion_cost, singularity_margin
-from .curriculums import scene_sampling_parameters
+from .curriculums import background_object_count, layout_background_progress, scene_sampling_parameters
 from .terminations import (
     FAILURE_REASON_NAMES, configured_terminations, object_drop_condition, object_support_validity,
     task_conditions, terminal_transition,
@@ -5726,7 +5726,7 @@ class SequentialSceneGenerator:
             destination_envelope='union of actual collision/visual footprint and rotated full local OBB; 3mm per side')
         return self.snapshot()
 
-    def step7_background(self):
+    def step7_background(self, *, background_progress=None):
         gap=float(_sequential_attr(self.rules,'gap',.003))
         free=[self.shelf]
         exclusions=[self._world_rect(self.target),self.state['clearance'],self._world_rect(self.blocker)]+self.state['pockets']+self.state['pocket_front_corridors']
@@ -5737,7 +5737,12 @@ class SequentialSceneGenerator:
         exclusions.extend(self.state.get('protected_layout_rectangles', ()))
         for rectangle in exclusions:
             free=_sequential_maxrects_cut_all(free,_sequential_inflate(rectangle,gap))
-        requested=max(len(fixed_ids),self.rng.randint(int(_sequential_attr(self.rules,'min_objects',15)),int(_sequential_attr(self.rules,'max_objects',25))))
+        final_min = int(_sequential_attr(self.rules, 'min_objects', 15))
+        final_max = int(_sequential_attr(self.rules, 'max_objects', 25))
+        full_target = self.rng.randint(final_min, final_max)
+        requested = background_object_count(len(fixed_ids), full_target, background_progress)
+        minimum = final_min if background_progress is None else background_object_count(
+            len(fixed_ids), final_min, background_progress)
         copies=min(len(v) for name,v in self.by_type.items() if name!=self.target_type)
         # Early curriculum scenes contain only the role objects, so a type
         # count cannot exceed the requested body count. Full scenes keep the
@@ -5756,7 +5761,6 @@ class SequentialSceneGenerator:
         next_copy={name:0 for name in selected}
         background_ids={name:[i for i in self.by_type[name] if i not in fixed_ids] for name in selected}
         placed=[];stopped=None;domains=[];skipped=[]
-        minimum=int(_sequential_attr(self.rules,'min_objects',15))
         recovery_attempted=False;recoveries=[]
         for ordinal in range(max(0,requested-len(fixed_ids))):
             available=[name for name in selected if next_copy[name]<len(background_ids[name])]
@@ -5867,13 +5871,14 @@ class SequentialSceneGenerator:
 
 def sample_sequential_scene(geometries, rules, rng=None, *, seed=None,
                             target_id=None, blocker_id=None, active_ids=None, margin=.01,
-                            layout=None, hand_width_m=None):
+                            layout=None, hand_width_m=None, background_progress=None):
     """Generate one layout directly; no visibility catalog or scene retry.
 
     ``seed`` matches the diagnostic generator exactly. A supplied RNG supports
     the generic scene-sampling API without deriving or resetting its stream.
     Explicit roles are supported; a fixed legacy composition is intentionally
     rejected because this rule chooses its balanced count from remaining space.
+    Background progress applies after the roles and any route obstacles are placed.
     """
     if active_ids is not None:
         raise ValueError('Sequential scenes choose their own composition; active_ids is unsupported.')
@@ -5886,12 +5891,11 @@ def sample_sequential_scene(geometries, rules, rng=None, *, seed=None,
         from .layout_generator import HAND_APPROACH_WIDTH_METERS, populate_layout
 
         populate_layout(builder, layout, HAND_APPROACH_WIDTH_METERS if hand_width_m is None else hand_width_m)
-        builder.step7_background()
-        return builder.as_sample()
-    for step in (builder.step1_target,builder.step2_place_target,builder.step3_clearance,
-                 builder.step4_blocker,builder.step5_place_blocker,builder.step6_pockets,
-                 builder.step7_background):
-        step()
+    else:
+        for step in (builder.step1_target,builder.step2_place_target,builder.step3_clearance,
+                     builder.step4_blocker,builder.step5_place_blocker,builder.step6_pockets):
+            step()
+    builder.step7_background(background_progress=background_progress)
     return builder.as_sample()
 
 
@@ -8849,7 +8853,9 @@ def _build_episode_batch(env, runtime, ids, *, scene_generation=None):
     capacity, observation_capacity = _active_object_capacity(env), env.cfg.mdp.max_objects
     sequential = env.spawn_rules.generation_mode == 'sequential'
     sampling_rules, layout = scene_sampling_parameters(env, scene_generation)
-    layout_kwargs = {"layout": layout} if layout is not None else {}
+    layout_kwargs = {}
+    if layout is not None:
+        layout_kwargs = {"layout": layout, "background_progress": layout_background_progress(env)}
     clutter = env.spawn_rules.generation_mode == 'clutter'
     parameterized = env.spawn_rules.generation_mode in ('parameterized', 'clutter')
     constructive = sequential or parameterized or env.spawn_rules.generation_mode == "constructive"
@@ -9356,7 +9362,11 @@ def reset_scene(env, env_ids=None):
     # Host metadata already belongs to this shared layout; no tensor readback.
     runtime.pending_reset_metrics["Reset/scene_object_count"] = float(len(sample.active_ids))
     if isinstance(sample.parameter_certificate, Mapping) and "layout_difficulty" in sample.parameter_certificate:
-        runtime.pending_reset_metrics["Reset/layout_difficulty"] = float(sample.parameter_certificate["layout_difficulty"])
+        certificate = sample.parameter_certificate
+        runtime.pending_reset_metrics["Reset/layout_difficulty"] = float(certificate["layout_difficulty"])
+        runtime.pending_reset_metrics["Reset/scene_requested_object_count"] = float(certificate["requested_count"])
+        runtime.pending_reset_metrics["Reset/scene_route_obstacle_count"] = float(len(certificate["layout_guards"]))
+        runtime.pending_reset_metrics["Reset/layout_near_side"] = float(certificate["layout_near_side"])
     if refresh:
         vertices, counts, valid = relocation
         scene = env.task_scene_data

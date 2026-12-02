@@ -1,5 +1,22 @@
 # Contact Manipulation Symmetric
 
+## 주변 물체 전용 Attention 실험
+
+`background_attention` 모드는 기존 역할 조건부 128D에 주변 물체 전용 64D를
+붙인다. 추가 query는 0에서 시작하는 학습 파라미터다. Target·Blocker와 빈 슬롯을
+가중치 계산에서 제외하며, 주변 물체가 하나도 없으면 추가 출력은 0이다.
+
+```bash
+./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py \
+  --headless --num_envs 1024 --run_name background_attention192 \
+  --agent background_attention_ppo_cfg_entry_point
+```
+
+이 실행은 독립된 Actor와 Critic에 같은 192D 구조를 사용한다. 기존 128D로 돌아가려면
+`--agent`를 생략하거나 `--agent rsl_rl_cfg_entry_point`를 사용한다. 구조를 바꿀 때는
+새 런으로 시작한다. Play는 체크포인트에 저장된 두 모델의 구조를 복원한다.
+192D 런을 재개할 때는 학습 명령에서 같은 `--agent`를 사용한다.
+
 **2026-11-17 Attention-only 비교:** 새 학습의 Actor·Critic은 각각 독립 GNN·역할별
 attention의 출력128D를 장면 표현으로 사용한다. Target·Blocker는 query 생성에 계속
 사용하며, 기존 직접 특징·전체 평균을 붙이는320D 경로도 보존한다. 현재·직전 이력132D를
@@ -46,7 +63,22 @@ Manager의 dt1회 적용·snapshot·부분 reset은 유지한다. 이전 signed/
 보존하지만 활성 설정에서는 호출하지 않는다. 학습2·3의 과거 exponential 양수 함수도 유지한다.
 과거 signed 로그와 현재 양수 전용 로그는 의미가 다르다. 학습 중이므로 실행·테스트하지 않았다.
 
-**2026-11-17 물체 수 curriculum:** `scripts/train.py`는 처음에는 Target·Blocker만
+### 현재 배치 커리큘럼
+
+처음 5,000 iteration은 Target과 Blocker만 배치하고 양쪽 측면 경로를 연다. 이후 15,000까지
+쉬움·중간·어려움 확률을 85%·10%·5%에서 각각 ⅓로 선형 조정한다. 공통 장면을 바꿀 때마다
+이 확률로 난이도를 뽑고 가까운 경계는 왼쪽과 오른쪽을 같은 확률로 선택한다.
+
+Target·Blocker와 경로를 만드는 장애물을 먼저 놓고, 남은 자리에는 기존 15–25개 범위에서
+뽑은 목표 수에 맞춰 주변 물체를 추가한다. 이때 추가 개수는 5,000에서 0, 15,000에서 전체가
+되도록 늘린다. TensorBoard에서 요청 총개수는 `Reset/scene_requested_object_count`, 경로 장애물
+수는 `Reset/scene_route_obstacle_count`, 실제 총개수는 `Reset/scene_object_count`로 확인할 수 있다.
+
+이어 학습하면 체크포인트의 완료 iteration부터 일정을 이어간다. `play.py`는 체크포인트 시점의
+난이도 확률과 밀도를 사용한다. `env.layout_two_object_warmup_iterations=0`으로 초기 모델도
+전체 밀도에서 평가할 수 있다.
+
+**2026-11-17 물체 수 curriculum (과거 기본 설정):** `scripts/train.py`는 처음에는 Target·Blocker만
 배치하고, 완료 iteration10,000–45,000에서 주변 물체 수를 점진적으로 늘린다.
 `scripts/play.py`는 checkpoint iteration과 무관하게 기존15–25개 배치를 사용한다.
 
@@ -69,11 +101,11 @@ pool·tensor capacity25와 관측10slot은 학습 중에도 고정한다. 재개
 TensorBoard `Reset/scene_object_count`로 확인한다. 요청 범위와 진행률은
 `Curriculum/scene_object_count/{min_objects,max_objects,progress}`에 기록된다.
 
-실행 명령은 기존과 같다. 다음은 일반 학습과 curriculum 비활성화 비교 실행이다.
+아래 명령으로 과거 물체 수 커리큘럼과 전체 밀도 학습을 각각 실행할 수 있다.
 
 ```bash
-./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --num_envs 1024 --headless
-./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --num_envs 1024 --headless env.scene_object_curriculum_start_iteration=null
+./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --num_envs 1024 --headless env.layout_curriculum_start_iteration=null
+./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --num_envs 1024 --headless env.layout_curriculum_start_iteration=null env.scene_object_curriculum_start_iteration=null
 ```
 
 위 구간은 `--max_iterations`에 비례하는 비율이 아니라 절대 iteration이다.

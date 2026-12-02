@@ -33,7 +33,7 @@ def scheduled_range(iteration):
 def scene_config(*, layout_start=5_000, object_start=10_000, warmup=5_000):
     return SimpleNamespace(
         seed=42, layout_two_object_warmup_iterations=warmup,
-        layout_curriculum_start_iteration=layout_start, layout_curriculum_end_iteration=45_000,
+        layout_curriculum_start_iteration=layout_start, layout_curriculum_end_iteration=15_000,
         layout_curriculum_start_weights=(.85, .10, .05), layout_curriculum_end_weights=(1.0/3.0,) * 3,
         layout_scene_override=None, scene_object_curriculum_start_iteration=object_start,
         scene_object_curriculum_end_iteration=45_000, curriculum=SimpleNamespace(scene_object_count=None),
@@ -68,9 +68,9 @@ class LayoutScheduleTests(unittest.TestCase):
         prepare = curriculums.prepare_scene_curriculum
         cfg = scene_config()
         runner = SimpleNamespace(num_steps_per_env=STEPS_PER_ITERATION)
-        self.assertEqual(prepare(cfg, runner, completed_iterations=45_000), ((5_000, 45_000), None))
+        self.assertEqual(prepare(cfg, runner, completed_iterations=45_000), ((5_000, 15_000), None))
         self.assertEqual((cfg.layout_curriculum_start_step, cfg.layout_curriculum_end_step),
-                         (5_000 * STEPS_PER_ITERATION, 45_000 * STEPS_PER_ITERATION))
+                         (5_000 * STEPS_PER_ITERATION, 15_000 * STEPS_PER_ITERATION))
         self.assertEqual(cfg.layout_curriculum_resume_steps, 45_000 * STEPS_PER_ITERATION)
         self.assertEqual((cfg.spawn_rules.min_objects, cfg.spawn_rules.max_objects), (15, 25))
         cfg.layout_scene_override = (-1, "blocked", "front")
@@ -82,6 +82,7 @@ class LayoutScheduleTests(unittest.TestCase):
         self.assertEqual(cfg.layout_scene_override, (-1, "blocked", "front"))
         env = SimpleNamespace(cfg=cfg, spawn_rules=cfg.spawn_rules, common_step_counter=0)
         self.assertEqual(curriculums.scene_sampling_parameters(env, 0), (cfg.spawn_rules, cfg.layout_scene_override))
+        self.assertIsNone(curriculums.layout_background_progress(env))
 
     def test_two_object_warmup_ends_at_5000_completed_rollouts(self):
         runner = SimpleNamespace(num_steps_per_env=STEPS_PER_ITERATION)
@@ -94,19 +95,52 @@ class LayoutScheduleTests(unittest.TestCase):
                 env = SimpleNamespace(cfg=cfg, spawn_rules=cfg.spawn_rules, common_step_counter=elapsed)
                 step = completed * STEPS_PER_ITERATION + elapsed
                 expected_layout = curriculums.choose_scene_layout(42, 450, step,
-                    start_step=end_step, end_step=45_000 * STEPS_PER_ITERATION)
+                    start_step=end_step, end_step=15_000 * STEPS_PER_ITERATION)
                 rules, layout = sample(env, 450)
                 if step < end_step:
                     self.assertEqual((rules.min_objects, rules.max_objects), (2, 2))
                     self.assertEqual(layout, (expected_layout[0], "direct", "direct"))
+                    self.assertIsNone(curriculums.layout_background_progress(env))
                 else:
                     self.assertIs(rules, cfg.spawn_rules)
                     self.assertEqual(layout, expected_layout)
+                    self.assertEqual(curriculums.layout_background_progress(env), 0.0)
                 self.assertEqual((cfg.spawn_rules.min_objects, cfg.spawn_rules.max_objects), (15, 25))
         cfg = scene_config(warmup=0)
         curriculums.prepare_scene_curriculum(cfg, runner, completed_iterations=0)
         env = SimpleNamespace(cfg=cfg, spawn_rules=cfg.spawn_rules, common_step_counter=0)
         self.assertIs(sample(env, 0)[0], cfg.spawn_rules)
+        env.common_step_counter = 10_000 * STEPS_PER_ITERATION
+        self.assertIsNone(curriculums.layout_background_progress(env))
+
+    def test_density_and_layout_follow_the_same_absolute_clock(self):
+        cfg = scene_config()
+        runner = SimpleNamespace(num_steps_per_env=STEPS_PER_ITERATION)
+        curriculums.prepare_scene_curriculum(cfg, runner, completed_iterations=7_500)
+        env = SimpleNamespace(cfg=cfg, spawn_rules=cfg.spawn_rules, common_step_counter=0)
+        cases = ((7_500, .25, (5, 7), (8, 10)), (10_000, .5, (8, 13), (10, 15)),
+                 (12_500, .75, (11, 19), (12, 20)), (15_000, None, (15, 25), (15, 25)))
+        for completed, expected_progress, unguarded, guarded in cases:
+            with self.subTest(completed=completed):
+                env.common_step_counter = (completed - 7_500) * STEPS_PER_ITERATION
+                rules, layout = curriculums.scene_sampling_parameters(env, 100)
+                self.assertIs(rules, cfg.spawn_rules)
+                self.assertEqual(layout, curriculums.choose_scene_layout(42, 100, completed * STEPS_PER_ITERATION,
+                    start_step=5_000 * STEPS_PER_ITERATION, end_step=15_000 * STEPS_PER_ITERATION))
+                progress = curriculums.layout_background_progress(env)
+                self.assertEqual(progress, expected_progress)
+                for fixed, expected in ((2, unguarded), (6, guarded)):
+                    self.assertEqual(tuple(curriculums.background_object_count(fixed, target, progress)
+                                           for target in (rules.min_objects, rules.max_objects)), expected)
+        env.spawn_rules = replace(cfg.spawn_rules, generation_mode="clutter")
+        env.common_step_counter = 0
+        self.assertIsNone(curriculums.layout_background_progress(env))
+
+    def test_layout_density_never_removes_required_objects(self):
+        for target in (2, 15, 25):
+            self.assertEqual(curriculums.background_object_count(8, target, 0.0), 8)
+        self.assertEqual(curriculums.background_object_count(8, 6, .5), 8)
+        self.assertEqual(curriculums.background_object_count(8, 6, None), 8)
 
     def test_play_draws_from_the_checkpoint_mix_without_advancing_it(self):
         prepare = curriculums.prepare_scene_curriculum
@@ -115,9 +149,9 @@ class LayoutScheduleTests(unittest.TestCase):
         def draw(cfg, generation, steps_since_launch):
             env = SimpleNamespace(cfg=cfg, spawn_rules=cfg.spawn_rules, common_step_counter=steps_since_launch)
             rules, layout = curriculums.scene_sampling_parameters(env, generation)
-            return rules.min_objects, rules.max_objects, layout
+            return rules.min_objects, rules.max_objects, layout, curriculums.layout_background_progress(env)
 
-        for completed in (1, 4999, 5000, 25_000, 45_000):
+        for completed in (1, 4999, 5000, 10_000, 15_000, 45_000):
             with self.subTest(completed=completed):
                 train, play = scene_config(), scene_config()
                 prepare(train, runner, completed_iterations=completed)
@@ -150,6 +184,21 @@ class LayoutScheduleTests(unittest.TestCase):
                 for cut, limit in data["layout_barriers"]:
                     self.assertTrue(lateral_cut_blocked((*rules.x_range, *rules.y_range), cut,
                         data["layout_inscribed_radius_m"], obstacles, x_upper=limit))
+                if seed < 2:
+                    for progress in (0.0, 0.5):
+                        ramp = task.sample_sequential_scene(geometries, rules, seed=seed,
+                            target_id=0, blocker_id=8, layout=((-1 if seed % 2 else 1), "blocked", "front"),
+                            background_progress=progress)
+                        info = ramp.parameter_certificate
+                        self.assertEqual(info["layout_guards"], data["layout_guards"])
+                        self.assertEqual(info["layout_paths"], data["layout_paths"])
+                        fixed = 2 + len(data["layout_guards"])
+                        expected = curriculums.background_object_count(fixed, data["requested_count"], progress)
+                        self.assertEqual(info["requested_count"], expected)
+                        self.assertLessEqual(fixed, len(ramp.active_ids))
+                        self.assertLessEqual(len(ramp.active_ids), expected)
+                        if progress == 0.0:
+                            self.assertEqual(set(ramp.active_ids), {0, 8, *data["layout_guards"]})
         self.assertEqual(used_types, {"blocker", "bottle", "cup"})
 
 
@@ -364,7 +413,7 @@ class ObjectCountEntrypointTests(unittest.TestCase):
         self.assertIsNone(ast.literal_eval(fields["spawn_object_count_range"]))
         self.assertEqual(ast.literal_eval(fields["layout_two_object_warmup_iterations"]), 5000)
         self.assertEqual(ast.literal_eval(fields["layout_curriculum_start_iteration"]), 5000)
-        self.assertEqual(ast.literal_eval(fields["layout_curriculum_end_iteration"]), 45_000)
+        self.assertEqual(ast.literal_eval(fields["layout_curriculum_end_iteration"]), 15_000)
         for script in ("train.py", "play.py"):
             with self.subTest(script=script):
                 module = ast.parse((PROJECT / "scripts" / script).read_text())

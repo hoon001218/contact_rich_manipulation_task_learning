@@ -225,7 +225,7 @@ class RelocationSplitTests(unittest.TestCase):
                         for node in cfg.body if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)}
         positive = declarations['blocker_relocation']
         self.assertEqual(ast.unparse(positive['func']), 'mdp.blocker_relocation_distance_improvement')
-        self.assertEqual(ast.literal_eval(positive['weight']), 30.)
+        self.assertEqual(ast.literal_eval(positive['weight']), 56.25)
         self.assertEqual(ast.literal_eval(positive['params']),
                          {'reference_speed': 4., 'threshold': .01, 'contact_exponent': 1.2})
         self.assertNotIn('blocker_relocation_regression', declarations)

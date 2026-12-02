@@ -117,8 +117,8 @@ class ModelCfg:
     def __post_init__(self):
         if self.activation != "relu":
             raise ValueError("This baseline uses relu activation.")
-        if self.scene_readout not in ("full", "attention"):
-            raise ValueError("scene_readout must be 'full' or 'attention'.")
+        if self.scene_readout not in ("full", "attention", "background_attention"):
+            raise ValueError("scene_readout must be 'full', 'attention', or 'background_attention'.")
         dimensions = (
             self.max_objects, self.history_steps, self.action_dim, self.node_features,
             self.step_features, self.node_dim, self.graph_layers, self.latent_dim,
@@ -142,7 +142,8 @@ class ModelCfg:
 
     @property
     def scene_dim(self) -> int:
-        return (2 if self.scene_readout == "attention" else 5) * self.node_dim
+        readout_vectors = {"attention": 2, "background_attention": 3, "full": 5}
+        return readout_vectors[self.scene_readout] * self.node_dim
 
 
 @dataclass(frozen=True)
@@ -230,6 +231,8 @@ class SceneGraphEncoder(nn.Module):
         self.values = nn.Linear(width, width, bias=False)
         self.width = width
         self.scene_readout = cfg.scene_readout
+        self.background_query = (nn.Parameter(torch.zeros(width))
+                                 if self.scene_readout == "background_attention" else None)
         self.register_buffer("nonself_edges", ~torch.eye(cfg.max_objects, dtype=torch.bool), persistent=False)
 
     def forward(self, geometry: Tensor, valid: Tensor, roles: Tensor) -> Tensor:
@@ -257,15 +260,21 @@ class SceneGraphEncoder(nn.Module):
         target = _masked_mean(hidden, valid & roles[..., 0])
         blocker = _masked_mean(hidden, valid & roles[..., 1])
         queries = self.role_queries(torch.cat((target, blocker), dim=-1)).reshape(*target.shape[:-1], 2, self.width)
-        scores = torch.matmul(queries, self.keys(hidden).transpose(-2, -1)) / math.sqrt(self.width)
+        keys, values = self.keys(hidden), self.values(hidden)
+        scores = torch.matmul(queries, keys.transpose(-2, -1)) / math.sqrt(self.width)
         attention = _masked_softmax(scores, valid[..., None, :].expand_as(scores))
-        contextual = torch.matmul(attention, self.values(hidden)).flatten(-2)
-        if self.scene_readout == "attention":
-            # Both role queries still use Target/Blocker features. Only the
-            # direct readout paths are omitted; GNN and attention are unchanged.
+        contextual = torch.matmul(attention, values).flatten(-2)
+        if self.scene_readout == "full":
+            # Target64 + Blocker64 + context128 + global64.
+            return torch.cat((target, blocker, contextual, _masked_mean(hidden, valid)), dim=-1)
+        if self.background_query is None:
             return contextual
-        # Preserved baseline: Target64 + Blocker64 + context128 + global64.
-        return torch.cat((target, blocker, contextual, _masked_mean(hidden, valid)), dim=-1)
+
+        background = valid & ~roles.any(dim=-1)
+        background_scores = torch.matmul(keys, self.background_query) / math.sqrt(self.width)
+        background_weights = _masked_softmax(background_scores, background)
+        background_context = torch.matmul(background_weights.unsqueeze(-2), values).squeeze(-2)
+        return torch.cat((contextual, background_context), dim=-1)
 
 
 class ContactManipulationEncoder(nn.Module):
