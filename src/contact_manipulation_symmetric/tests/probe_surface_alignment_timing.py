@@ -198,8 +198,8 @@ def run(args, report):
             asset_cfg = velocity.params["asset_cfg"]
             joint_names = env.scene[asset_cfg.name].joint_names
             report["velocity_reward_joints"] = [joint_names[index] for index in asset_cfg.joint_ids]
-            if set(report["velocity_reward_joints"]) != set(cfg.actions.arm_action.joint_names + cfg.actions.hand_action.joint_names):
-                raise RuntimeError("The native velocity penalty must select all 12 policy-controlled joints.")
+            if set(report["velocity_reward_joints"]) != set(cfg.actions.arm_action.joint_names):
+                raise RuntimeError("The native velocity penalty must select the six UR5e arm joints.")
         report["full_reward_term"] = time_calls({"center": baseline, **live_fn})
         print("[Surface] Full term timings complete", flush=True)
         save()

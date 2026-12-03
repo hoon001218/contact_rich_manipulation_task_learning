@@ -3571,7 +3571,7 @@ class NativeVelocityTerminationTests(unittest.TestCase):
             expected[[1, 2]] = True
             torch.testing.assert_close(actual, expected)
 
-    def test_ur5e_configuration_binds_velocity_reward_to_all_policy_joints_and_termination_to_arm(self):
+    def test_ur5e_configuration_binds_velocity_reward_and_termination_to_arm(self):
         source = Path(task.__file__).parent.parent / 'config/ur5e/ur5e_env_cfg.py'
         definition = next(node for node in ast.parse(source.read_text()).body
                           if isinstance(node, ast.ClassDef) and node.name == 'UR5eContactManipulationEnvCfg')
@@ -3609,7 +3609,7 @@ class NativeVelocityTerminationTests(unittest.TestCase):
             exec(code, {'self': cfg})
             self.assertEqual(hasattr(cfg.rewards, 'motion_joint_velocity'), enabled)
             if enabled:
-                self.assertEqual(reward_asset.joint_names, arm_names + hand_names)
+                self.assertEqual(reward_asset.joint_names, arm_names)
             self.assertEqual(velocity_asset.joint_names, arm_names)
             self.assertIn('right_little_1_joint', action_names['hand_action'])
             cfg.terminations.hand_velocity = None
@@ -3820,8 +3820,7 @@ class NativeControllerTests(unittest.TestCase):
         self.assertEqual(velocity.params['asset_cfg'].joint_names, arm.joint_names)
         joint_velocity_reward = getattr(cfg.rewards, 'motion_joint_velocity', None)
         if joint_velocity_reward is not None:
-            self.assertEqual(joint_velocity_reward.params['asset_cfg'].joint_names,
-                             arm.joint_names + cfg.actions.hand_action.joint_names)
+            self.assertEqual(joint_velocity_reward.params['asset_cfg'].joint_names, arm.joint_names)
         # Reset IK targets the palm; changing the control point must preserve
         # both the hand's Blocker-front start and its existing tactile links.
         self.assertEqual(TCP_BODY_NAME, "right_plam_force_sensor")
