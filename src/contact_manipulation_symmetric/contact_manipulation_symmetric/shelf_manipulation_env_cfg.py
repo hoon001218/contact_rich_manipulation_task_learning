@@ -175,7 +175,7 @@ class RewardsCfg:
     # hand_action_l2 = RewardTermCfg(func=mdp.hand_action_l2, weight=-0.03)
     # Charge raw Hand input only for exceeding the native clipping boundary.
     hand_action_limits = RewardTermCfg(
-        func=mdp.hand_action_limits, weight=-0.06,
+        func=mdp.hand_action_limits, weight=-0.02,
         params={"soft_limit_fraction": 1.0},
     )
     # Penalize arm wrench variation and measured arm velocity separately.
