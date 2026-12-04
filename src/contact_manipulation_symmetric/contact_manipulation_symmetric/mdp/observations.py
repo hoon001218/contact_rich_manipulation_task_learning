@@ -25,7 +25,7 @@ __all__ = [
 
 SI_200_8_RANGES = (200.0, 200.0, 360.0, 8.0, 8.0, 8.0)
 SI_200_8_RESOLUTION = (0.1, 0.1, 0.1, 0.005, 0.005, 0.005)
-ACTION_DIM = 12  # Sensor-frame wrench 6, then independent hand positions 6.
+ACTION_DIM = 12  # Arm command 6, then independent hand positions 6.
 ROBOT_SAMPLE_DIM = 54 + ACTION_DIM
 
 
@@ -44,12 +44,16 @@ def wrench_action_limits(scale):
 
 
 def action_input_limits(wrench_scale, hand_scale):
-    """Raw wrench bounds plus the native hand's scaled [-1, 1] saturation."""
+    """Raw arm bounds plus the native hand's scaled [-1, 1] saturation.
+
+    The native joint-position action in the comparison has no action clip.
+    """
     if (isinstance(hand_scale, bool) or not isinstance(hand_scale, (int, float))
             or not math.isfinite(hand_scale) or hand_scale <= 0
             or not math.isfinite(1.0 / hand_scale)):
         raise ValueError("Hand scale must be a finite positive scalar with finite raw bounds.")
-    return (*wrench_action_limits(wrench_scale), *((1.0 / hand_scale,) * 6))
+    arm_limits = (math.inf,) * 6 if wrench_scale is None else wrench_action_limits(wrench_scale)
+    return (*arm_limits, *((1.0 / hand_scale,) * 6))
 
 
 # Preserve broadcastable task tensors while using Isaac Lab's quaternion math.
@@ -218,8 +222,8 @@ def dynamic_sample(
     The 12 independent joints are arm 6 then hand 6; mimic joints are excluded.
     F/T remains in the physical sensor frame, after distal self-load removal.
     ``previous_action`` is the command used by the completed transition, with
-    wrench clipping and native hand saturation expressed in raw action units,
-    before sensor-origin conversion or hand joint-limit mapping.
+    arm input limits and native hand saturation expressed in raw action units,
+    before controller transforms and hand joint-limit mapping.
     Pass cached ``wrench_ranges`` in the environment hot path to avoid rebuilding
     a device constant. On reset,
     the caller supplies zero previous action and false tactile validity.
@@ -232,7 +236,7 @@ def dynamic_sample(
     if tactile_contacts.shape != (batch, 17) or tactile_valid.shape != (batch, 17):
         raise ValueError("Tactile measurements and validity must each contain 17 channels.")
     if previous_action.shape != (batch, ACTION_DIM):
-        raise ValueError("The preceding action must have 12 channels (wrench 6, hand 6).")
+        raise ValueError("The preceding action must have 12 channels (arm 6, hand 6).")
     if joint_position_scale <= 0 or joint_velocity_scale <= 0:
         raise ValueError("Joint normalization scales must be positive.")
     if wrench_ranges is None:

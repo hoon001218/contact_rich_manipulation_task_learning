@@ -33,20 +33,21 @@ def _model_contract(settings):
     return asdict(ModelCfg(**settings))
 
 
-def _actor_contract(checkpoint):
+def _actor_contract(checkpoint, action_contract=ACTION_CONTRACT):
     """Read a native actor contract or translate the two supported legacy layouts."""
     actor = checkpoint.get("actor_state_dict", {})
     contract = actor.get("_extra_state")
     if contract is not None:
         if (not isinstance(contract, Mapping)
                 or contract.get("architecture") != "native_graph_actor_v3"
-                or contract.get("action_contract") != ACTION_CONTRACT):
+                or contract.get("action_contract") != action_contract):
             raise ValueError("Checkpoint actor architecture or action contract differs from this task.")
         contract = deepcopy(dict(contract))
         contract["model_cfg"] = _model_contract(contract.get("model_cfg"))
         return contract
     metadata = checkpoint.get("research_metadata")
-    if (not isinstance(metadata, Mapping) or metadata.get("action_contract") != ACTION_CONTRACT):
+    if (action_contract != ACTION_CONTRACT or not isinstance(metadata, Mapping)
+            or metadata.get("action_contract") != ACTION_CONTRACT):
         raise ValueError("Checkpoint action contract is missing or differs from this task.")
     architecture = metadata.get("actor_critic_architecture")
     if architecture not in ("separate_actor_mlp_critic_v1", "separate_native_graph_actor_mlp_critic_v2"):
@@ -72,17 +73,19 @@ def _actor_contract(checkpoint):
             "model_cfg": model, "actor_model": dict(actor_model)}
 
 
-def _critic_contract(checkpoint):
+def _critic_contract(checkpoint, action_contract=ACTION_CONTRACT):
     """Older independent MLP critics have no extra state; graph critics do."""
     state = checkpoint.get("critic_state_dict")
     if not isinstance(state, Mapping) or not state:
         raise ValueError("Checkpoint critic weights are missing.")
     contract = state.get("_extra_state")
     if contract is None:
+        if action_contract != ACTION_CONTRACT:
+            raise ValueError("Checkpoint critic action contract is missing or differs from this task.")
         return None
     if (not isinstance(contract, Mapping)
             or contract.get("architecture") not in ("native_graph_critic_v1", "native_graph_critic_v2")
-            or contract.get("action_contract") != ACTION_CONTRACT):
+            or contract.get("action_contract") != action_contract):
         raise ValueError("Checkpoint critic architecture or action contract differs from this task.")
     if (contract["architecture"] == "native_graph_critic_v2"
             and contract.get("observation_contract") != CRITIC_OBSERVATION_CONTRACT):
@@ -92,8 +95,8 @@ def _critic_contract(checkpoint):
     return contract
 
 
-def _critic_settings(checkpoint):
-    contract = _critic_contract(checkpoint)
+def _critic_settings(checkpoint, action_contract):
+    contract = _critic_contract(checkpoint, action_contract)
     if contract is not None:
         settings = contract.get("critic_model")
         if not isinstance(settings, Mapping) or not isinstance(contract.get("model_cfg"), Mapping):
@@ -121,9 +124,9 @@ def _critic_settings(checkpoint):
     return deepcopy(settings)
 
 
-def _check_critic_before_load(checkpoint, critic, *, inference):
+def _check_critic_before_load(checkpoint, critic, *, inference, action_contract):
     """Reject incompatible critics before native PPO loads any actor weights."""
-    saved_contract = _critic_contract(checkpoint)
+    saved_contract = _critic_contract(checkpoint, action_contract)
     expected = critic.state_dict()
     if saved_contract != expected.get("_extra_state"):
         suffix = ("Prepare playback with prepare_inference_checkpoint first." if inference
@@ -144,13 +147,16 @@ def prepare_inference_checkpoint(agent_cfg, path):
     must never be interpreted as a scalar-Gaussian policy.
     """
     checkpoint = torch.load(path, map_location="cpu", weights_only=False)
-    contract = _actor_contract(checkpoint)
+    action_contract = getattr(agent_cfg.actor, "action_contract", ACTION_CONTRACT)
+    if getattr(agent_cfg.critic, "action_contract", ACTION_CONTRACT) != action_contract:
+        raise ValueError("Actor and critic must use the same action contract.")
+    contract = _actor_contract(checkpoint, action_contract)
+    critic = _critic_settings(checkpoint, action_contract)
     agent_cfg.actor.model_cfg = deepcopy(contract["model_cfg"])
     for name in _MODEL_SETTINGS:
         if name not in contract["actor_model"]:
             raise ValueError(f"Checkpoint actor setting is missing: {name}.")
         setattr(agent_cfg.actor, name, deepcopy(contract["actor_model"][name]))
-    critic = _critic_settings(checkpoint)
     if critic["class_name"] == "MLPModel":
         # Configclass serialization uses instance fields. Remove graph-specific
         # kwargs rather than passing them into the old native MLP constructor.
@@ -174,10 +180,12 @@ def load_checkpoint(runner, path, *, inference=False, checkpoint=None):
     legacy = "_extra_state" not in actor
     if legacy and not inference:
         raise ValueError("Legacy optimizer resume is unsupported by the native PPO baseline; start a new training run.")
-    contract = _actor_contract(checkpoint)
-    if contract != runner.alg.actor.get_extra_state():
+    expected_actor = runner.alg.actor.get_extra_state()
+    action_contract = expected_actor["action_contract"]
+    contract = _actor_contract(checkpoint, action_contract)
+    if contract != expected_actor:
         raise ValueError("Checkpoint observation/model configuration or action distribution differs from this actor.")
-    _check_critic_before_load(checkpoint, runner.alg.critic, inference=inference)
+    _check_critic_before_load(checkpoint, runner.alg.critic, inference=inference, action_contract=action_contract)
     load_cfg = ({"actor": True, "critic": True, "iteration": True, "optimizer": False, "rnd": False}
                 if inference else None)
     device = str(runner.device)

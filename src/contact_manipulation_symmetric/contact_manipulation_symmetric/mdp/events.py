@@ -163,7 +163,7 @@ class TensorboardSensorMonitor:
     Samples include the final pre-reset transition, not reset-time zeroes. The
     compensated F/T is exactly the observation value, including its final clip.
     Policy outputs and accepted command inputs are recorded separately. Applied
-    wrench commands use sensor-frame SI units; hand channels retain policy units.
+    arm commands use SI units; hand channels retain policy units.
     No episode counters or reward-manager dt normalization enter these stats.
     """
 
@@ -180,12 +180,19 @@ class TensorboardSensorMonitor:
             raise ValueError("Sensor monitoring requires 12 distinct independent joint names.")
         self.policy_actions = env.action_manager.action
         if self.policy_actions.shape != (env.num_envs, 12):
-            raise ValueError("Action monitoring requires 12 wrench/hand policy outputs per environment.")
-        wrench_scale = env.cfg.actions.arm_action.wrench_scale
-        if isinstance(wrench_scale, (int, float)):
-            wrench_scale = (wrench_scale,) * 6
-        if len(wrench_scale) != 6 or any(not math.isfinite(value) or value <= 0 for value in wrench_scale):
-            raise ValueError("Action monitoring requires six finite positive wrench scales.")
+            raise ValueError("Action monitoring requires 12 arm/hand policy outputs per environment.")
+        wrench_scale = getattr(env.cfg.actions.arm_action, "wrench_scale", None)
+        self.position_control_action = None
+        axes = ("Fx", "Fy", "Fz", "Tx", "Ty", "Tz")
+        arm_channels = axes
+        if wrench_scale is None:
+            self.position_control_action = env.action_manager.get_term("arm_action")
+            arm_channels = getattr(self.position_control_action, "command_channel_names", tuple(arm))
+            arm_scales = (1.0,) * 6
+        else:
+            arm_scales = (wrench_scale,) * 6 if isinstance(wrench_scale, (int, float)) else wrench_scale
+            if len(arm_scales) != 6 or any(not math.isfinite(value) or value <= 0 for value in arm_scales):
+                raise ValueError("Action monitoring requires six finite positive wrench scales.")
         self.num_steps, self.num_envs, self.count = num_steps, env.num_envs, 0
         self.arm_velocity_limit = None
         manager = getattr(env, "termination_manager", None)
@@ -204,19 +211,20 @@ class TensorboardSensorMonitor:
                                               device=state.history.device, dtype=torch.bool)
             self.scales = torch.cat((self.samples.new_full((12,), state.cfg.joint_velocity_scale),
                                      self.samples.new_ones(6), state.bindings.ranges.clone(),
-                                     self.samples.new_ones(12), self.samples.new_tensor(wrench_scale),
+                                     self.samples.new_ones(12), self.samples.new_tensor(arm_scales),
                                      self.samples.new_ones(6)))
-        axes = ("Fx", "Fy", "Fz", "Tx", "Ty", "Tz")
         channels = ([f"JointVelocity/{{}}/{name}" for name in arm + hand]
                     + [f"FT/Measured/{{}}/{axis}" for axis in axes]
                     + [f"FT/CompensatedObservation/{{}}/{axis}" for axis in axes]
-                    + [f"Action/PolicyRaw/{{}}/{name}" for name in axes + tuple(hand)]
-                    + [f"Action/Applied/{{}}/{name}" for name in axes + tuple(hand)])
+                    + [f"Action/PolicyRaw/{{}}/{name}" for name in arm_channels + tuple(hand)]
+                    + [f"Action/Applied/{{}}/{name}" for name in arm_channels + tuple(hand)])
         self.tags = tuple(channel.format(stat) for stat in ("Mean", "RMS", "AbsMax") for channel in channels)
         self.tags += ("TensorboardMonitor/ValidFraction", "FT/OverrangeFraction")
         if self.arm_velocity_limit is not None:
             self.tags += ("JointVelocity/ArmOverLimitFraction",)
-        self.tags += ("Action/ValidFraction", "Action/WrenchClippedFraction")
+        self.tags += ("Action/ValidFraction",)
+        if self.position_control_action is None:
+            self.tags += ("Action/WrenchClippedFraction",)
 
     @torch.no_grad()
     def record(self, batch):
@@ -229,6 +237,8 @@ class TensorboardSensorMonitor:
         row[:, 18:24].copy_(batch.sample[:, 31:37])
         row[:, 24:36].copy_(self.policy_actions)
         row[:, 36:48].copy_(batch.sample[:, 54:66])
+        if self.position_control_action is not None:
+            row[:, 36:42].copy_(self.position_control_action.processed_actions)
         self.valid[self.count].copy_(batch.state_valid)
         self.range_exceeded[self.count].copy_(batch.sensor_range_exceeded)
         self.count += 1
@@ -267,9 +277,10 @@ class TensorboardSensorMonitor:
         # transition is invalid. Compare normalized inputs before SI scaling.
         commands = self.samples[:self.count, :, 24:48]
         action_valid = torch.isfinite(commands).all(-1)
-        clipped = (commands[..., :6] != commands[..., 12:18]).any(-1)
-        fractions.extend((action_valid.to(values.dtype).mean(),
-                          (clipped & action_valid).sum() / action_valid.sum().clamp_min(1)))
+        fractions.append(action_valid.to(values.dtype).mean())
+        if self.position_control_action is None:
+            clipped = (commands[..., :6] != commands[..., 12:18]).any(-1)
+            fractions.append((clipped & action_valid).sum() / action_valid.sum().clamp_min(1))
         packed = torch.cat((torch.stack((mean, rms, maximum)).flatten(), torch.stack(fractions))).cpu().tolist()
         self.discard()
         for tag, value in zip(self.tags, packed):
@@ -1264,7 +1275,10 @@ def _bind_scene(env, state, scene):
     # the task-specific attributes previously supplied by our subclasses.
     arm_ids, _ = robot.find_joints(env.cfg.actions.arm_action.joint_names, preserve_order=True)
     hand_ids, _ = robot.find_joints(env.cfg.actions.hand_action.joint_names, preserve_order=True)
-    tcp_ids, _ = robot.find_bodies(env.cfg.actions.arm_action.body_name)
+    arm_action = env.cfg.actions.arm_action
+    projected_action = (env.action_manager.get_term("arm_action")
+                        if hasattr(arm_action, "max_tcp_linear_speed") else None)
+    tcp_ids, _ = robot.find_bodies(getattr(arm_action, "body_name", scene.sensor_body_name))
     if len(arm_ids) != 6 or len(hand_ids) != 6 or len(tcp_ids) != 1:
         raise ValueError("Resolve six arm joints, six hand joints, and one TCP body.")
     names = robot.body_names
@@ -1296,14 +1310,14 @@ def _bind_scene(env, state, scene):
     state.bindings = SimpleNamespace(
         robot=robot, objects=env.scene["object_collection"], shelf=env.scene["shelf"],
         joint_ids=joint_ids, tcp_id=tcp_ids[0],
+        arm_joint_ids=arm_ids, projected_arm_action=projected_action,
         sensor_id=names.index(scene.sensor_body_name), object_com_local=object_com_local,
         payload_ids=payload_ids, payload_mass=payload_mass, payload_inertia=payload_inertia,
         payload_com_local=payload_com_local, gravity=torch.tensor(env.sim.cfg.gravity, device=env.device),
         ranges=torch.tensor(SI_200_8_RANGES, device=env.device),
         resolution=torch.tensor(SI_200_8_RESOLUTION, device=env.device),
-        # Mirror the arm's accepted wrench and the hand's native scaled [-1,1]
-        # saturation. Both are represented in raw policy units for history/cost.
-        action_limits=torch.tensor(action_input_limits(env.cfg.actions.arm_action.wrench_scale,
+        # Arm inputs and the hand's scaled [-1,1] saturation use raw policy units.
+        action_limits=torch.tensor(action_input_limits(getattr(arm_action, "wrench_scale", None),
                                                       env.cfg.actions.hand_action.scale), device=env.device),
         object_ids=torch.zeros(n, o, dtype=torch.long, device=env.device),
         local_center=torch.zeros(n, o, 3, device=env.device),
@@ -1406,7 +1420,7 @@ def _transition_tensors(env, state, rows, values):
     (object_pose, object_velocity, body_position, body_rotation,
      root_position, root_rotation, joint_position,
      joint_velocity, ideal_wrench, wrench_valid_all, tactile_force_all, tactile_valid_all,
-     shelf_pose, actions, joint_effort, body_acceleration, body_angular_velocity) = values
+     shelf_pose, actions, joint_effort, body_acceleration, body_angular_velocity, *projected_actions) = values
     ids = b.object_ids[rows]
     origins = env.scene.env_origins[rows, None, :]
     pose = object_pose[rows].gather(1, ids[..., None].expand(-1, -1, 7))
@@ -1447,6 +1461,8 @@ def _transition_tensors(env, state, rows, values):
     joint_vel = joint_velocity[rows].index_select(1, b.joint_ids)
     tactile_valid = tactile_valid_all[rows] & torch.isfinite(tactile_force).all(-1)
     accepted_actions = actions[rows].clamp(-b.action_limits, b.action_limits)
+    if projected_actions:
+        accepted_actions[:, :6] = projected_actions[0][rows]
     sample = dynamic_sample(
         joint_pos, joint_vel, tcp_pose, observation_wrench,
         torch.linalg.vector_norm(tactile_force, dim=-1) > state.cfg.tactile_threshold,
@@ -1472,6 +1488,9 @@ def _read_transition(env, state, env_ids=None):
               sensors.ideal_wrench, sensors.wrench_valid, sensors.tactile_force, sensors.tactile_valid,
               b.shelf.data.root_link_pose_w, env.action_manager.action, data.applied_torque,
               data.body_com_acc_w, data.body_com_ang_vel_w)
+    projected_action = getattr(b, "projected_arm_action", None)
+    if projected_action is not None:
+        values += (projected_action.accepted_normalized_actions,)
     rows = slice(None) if env_ids is None else env_ids
     if (env_ids is not None or not values[0].is_cuda
             or not getattr(env.cfg, "transition_cuda_graph", True)):
@@ -1703,11 +1722,17 @@ def get_task_state(env):
     if env.common_step_counter != state.last_step:
         if not state.ready:
             raise RuntimeError("reset_task must initialize the scene before stepping.")
-        # The public native property reads the CURRENT post-physics wrist/arm
-        # Jacobian. OSC's private cached buffer belongs to the preceding step.
-        # Shared once here for reward and termination; no matrix is read on CPU.
+        # Read the current post-physics Jacobian for reward and termination.
+        # Joint-position actions do not expose the OSC's Jacobian property.
         arm = env.action_manager.get_term("arm_action")
-        margin = singularity_margin(arm.jacobian_w, characteristic_length=state.cfg.singularity_characteristic_length)
+        jacobian = getattr(arm, "jacobian_w", None)
+        if jacobian is None:
+            bindings = state.bindings
+            fixed_base = bindings.robot.is_fixed_base
+            body_index = bindings.tcp_id - int(fixed_base)
+            joint_indices = bindings.arm_joint_ids if fixed_base else [index + 6 for index in bindings.arm_joint_ids]
+            jacobian = bindings.robot.root_physx_view.get_jacobians()[:, body_index, :, joint_indices]
+        margin = singularity_margin(jacobian, characteristic_length=state.cfg.singularity_characteristic_length)
         # Read the manager's resolved SceneEntityCfg, not env.cfg's unresolved
         # copy. The official function reuses the native joint-velocity buffer.
         velocity_failure = None
@@ -6592,7 +6617,11 @@ def _robot_start_singularity_settings(env):
     enabled, _ = configured_terminations(termination_cfg, device='cpu')
     if not bool(enabled[FAILURE_REASON_NAMES.index('singularity')]):
         return None
-    body_name = env.cfg.actions.arm_action.body_name
+    body_name = getattr(env.cfg.actions.arm_action, "body_name", None)
+    if body_name is None:
+        from ..config.ur5e.scene import FORCE_TORQUE_BODY_NAME
+
+        body_name = FORCE_TORQUE_BODY_NAME
     try:
         body_index = env.robot_pose_model.body_names.index(body_name)
     except ValueError as error:

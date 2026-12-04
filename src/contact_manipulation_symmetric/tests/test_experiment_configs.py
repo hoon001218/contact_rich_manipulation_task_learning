@@ -26,6 +26,14 @@ EXPERIMENTS = {
     "access_back_wall": ("AccessBackWallEnvCfg", "AccessBackWall"),
     "small_wrench": ("SmallWrenchEnvCfg", "SmallWrench"),
 }
+CONTROL_PROJECTS = {
+    "contact_manipulation_joint_position": (
+        "Isaac-Contact-Manipulation-JointPosition-UR5e-v0", "JointPositionEnvCfg", "JointPositionPPORunnerCfg",
+    ),
+    "contact_manipulation_diffik": (
+        "Isaac-Contact-Manipulation-DiffIK-UR5e-v0", "DiffIKEnvCfg", "DiffIKPPORunnerCfg",
+    ),
+}
 
 
 def execute_classes(path, namespace, names=None):
@@ -111,7 +119,8 @@ def load_configs():
                     {"ActionsCfg", "RewardsCfg", "TerminationsCfg", "ShelfManipulationEnvCfg"})
     namespace.update(
         UR5eContactSceneCfg=lambda **kwargs: record(
-            **kwargs, robot=record(actuators={"arm": record(stiffness=100.0, damping=10.0)})),
+            **kwargs, robot=record(actuators={"arm": record(
+                stiffness=100.0, damping=10.0, effort_limit_sim=150.0, velocity_limit_sim=3.14)})),
         OperationalSpaceControllerActionCfg=record, OperationalSpaceControllerCfg=record,
         JointPositionToLimitsActionCfg=record, SensorFrameWrenchAction=type("SensorFrameWrenchAction", (), {}),
         UrdfCoupledHandAction=type("UrdfCoupledHandAction", (), {}),
@@ -121,6 +130,7 @@ def load_configs():
                     {"UR5eContactManipulationEnvCfg"})
     namespace.update(
         asdict=asdict, ModelCfg=ModelCfg, CRITIC_OBSERVATION_CONTRACT="unchanged critic contract",
+        ACTION_CONTRACT="osc", JOINT_POSITION_ACTION_CONTRACT="joint_position",
         RslRlMLPModelCfg=RunnerBase, RslRlOnPolicyRunnerCfg=RunnerBase, RslRlPpoAlgorithmCfg=record,
     )
     execute_classes(PACKAGE / "config/ur5e/agents/rsl_rl_ppo_cfg.py", namespace)
@@ -131,14 +141,57 @@ def load_configs():
         local = dict(namespace)
         execute_classes(PACKAGE / f"experiments/{variant}/env_cfg.py", local)
         variants[variant] = (local[class_name], local["ExperimentPPORunnerCfg"])
+    position_drive = ast.parse((PACKAGE / "config/ur5e/position_drive.py").read_text())
+    position_drive.body = [node for node in position_drive.body if isinstance(node, ast.FunctionDef)]
+    drive_namespace = dict(ImplicitActuatorCfg=record)
+    exec(compile(position_drive, "position_drive", "exec"), drive_namespace)
+    controllers = {}
+    for project, (_, env_cfg, agent_cfg) in CONTROL_PROJECTS.items():
+        local = dict(namespace, JointPositionActionCfg=record,
+                     SensorRelativeDiffIKActionCfg=record, DifferentialIKControllerCfg=record,
+                     DIFF_IK_ACTION_CONTRACT="diffik", make_position_arm_drive=drive_namespace["make_position_arm_drive"])
+        execute_classes(PROJECT.parent / project / project / "env_cfg.py", local)
+        controllers[project] = (local[env_cfg], local[agent_cfg])
     return (namespace["UR5eContactManipulationEnvCfg"], baseline_runner,
-            namespace["BackgroundAttentionPPORunnerCfg"], variants, mdp)
+            namespace["BackgroundAttentionPPORunnerCfg"], variants, mdp, controllers)
 
 
 class ExperimentConfigurationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.baseline_env, cls.baseline_runner, cls.background_runner, cls.variants, cls.mdp = load_configs()
+        (cls.baseline_env, cls.baseline_runner, cls.background_runner, cls.variants,
+         cls.mdp, cls.controllers) = load_configs()
+
+    def test_position_control_projects_reuse_task_settings(self):
+        baseline = freeze(self.baseline_env())
+        axes = baseline["actions"]["arm_action"]["joint_names"]
+        for project, (env_cfg, runner_cfg) in self.controllers.items():
+            with self.subTest(project=project):
+                position = freeze(env_cfg())
+                arm = position["actions"]["arm_action"]
+                self.assertEqual(arm["joint_names"], axes)
+                if project.endswith("joint_position"):
+                    self.assertEqual(arm, {
+                        "asset_name": "robot", "joint_names": axes, "preserve_order": True,
+                        "scale": 0.5, "use_default_offset": True,
+                    })
+                else:
+                    self.assertEqual(arm["body_name"], "ToolForceTorqueLink")
+                    self.assertEqual(arm["controller"]["ik_method"], "dls")
+                    self.assertTrue(arm["controller"]["use_relative_mode"])
+                drive = position["scene"]["robot"]["actuators"]["arm"]
+                self.assertEqual(drive["joint_names_expr"], axes)
+                self.assertEqual(drive["stiffness"]["wrist_3_joint"], 3032.4)
+                self.assertEqual(drive["damping"]["wrist_3_joint"], 345.0)
+                baseline["actions"]["arm_action"] = arm
+                baseline["scene"]["robot"]["actuators"]["arm"] = drive
+                self.assertEqual(position, baseline)
+
+                baseline_runner = freeze(self.baseline_runner())
+                baseline_runner["experiment_name"] = project
+                for role in ("actor", "critic"):
+                    baseline_runner[role]["action_contract"] = project.removeprefix("contact_manipulation_")
+                self.assertEqual(freeze(runner_cfg()), baseline_runner)
 
     def test_variants_change_only_their_declared_baseline_fields(self):
         baseline = freeze(self.baseline_env())
@@ -250,6 +303,17 @@ class ExperimentConfigurationTests(unittest.TestCase):
             self.assertEqual(registered["kwargs"], {
                 "env_cfg_entry_point": f"{module}:{class_name}",
                 "rsl_rl_cfg_entry_point": f"{module}:ExperimentPPORunnerCfg",
+            })
+
+        for project, (task_id, env_cfg, agent_cfg) in CONTROL_PROJECTS.items():
+            registration = PROJECT.parent / project / project / "__init__.py"
+            tree = ast.parse(registration.read_text())
+            tree.body = [node for node in tree.body if not isinstance(node, (ast.Import, ast.ImportFrom))]
+            exec(compile(tree, str(registration), "exec"), dict(__name__=project, gym=scope["gym"]))
+            self.assertEqual(registrations[-1]["id"], task_id)
+            self.assertEqual(registrations[-1]["kwargs"], {
+                "env_cfg_entry_point": f"{project}.env_cfg:{env_cfg}",
+                "rsl_rl_cfg_entry_point": f"{project}.env_cfg:{agent_cfg}",
             })
 
 

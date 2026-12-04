@@ -1,5 +1,12 @@
 # Contact Manipulation Symmetric
 
+## UR5e 제어 프로젝트
+
+이 프로젝트의 기본 팔 제어는 센서 프레임 OSC다. 같은 배치, 관측, 보상으로 비교하는
+위치 제어는 각 프로젝트의 학습·재생 진입점과 로그를 사용한다.
+[관절 위치 제어](../contact_manipulation_joint_position/README.md) ·
+[DiffIK](../contact_manipulation_diffik/README.md)
+
 ## 주변 물체 전용 Attention 실험
 
 `background_attention` 모드는 기존 역할 조건부 128D에 주변 물체 전용 64D를

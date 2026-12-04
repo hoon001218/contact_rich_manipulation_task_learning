@@ -5,12 +5,13 @@ from dataclasses import asdict
 from isaaclab.utils import configclass
 from isaaclab_rl.rsl_rl import RslRlMLPModelCfg, RslRlOnPolicyRunnerCfg, RslRlPpoAlgorithmCfg
 
-from .model import CRITIC_OBSERVATION_CONTRACT, ModelCfg
+from .model import ACTION_CONTRACT, CRITIC_OBSERVATION_CONTRACT, ModelCfg
 
 
 @configclass
 class ContactActorCfg(RslRlMLPModelCfg):
     class_name: str = "contact_manipulation_symmetric.config.ur5e.agents.model:NativeContactActor"
+    action_contract: str = ACTION_CONTRACT
     # Inherited by the independent Critic as well; swap these lines to revert.
     # model_cfg: dict = asdict(ModelCfg(scene_readout="attention"))  # 128D
     model_cfg: dict = asdict(ModelCfg(scene_readout="background_attention"))  # 192D

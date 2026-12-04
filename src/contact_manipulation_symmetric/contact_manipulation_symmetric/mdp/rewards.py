@@ -755,19 +755,23 @@ def hand_action_limits(env, *, soft_limit_fraction):
 
 
 def motion_action_rate(env):
-    """Sum squared changes of the six accepted arm wrench inputs.
+    """Sum squared changes of the six arm inputs in raw action units.
 
-    Clip both samples with the observation's cached native-input bounds, while
-    leaving the PPO/manager raw history untouched. The units remain raw action
-    units; native RewardManager applies weight and dt once.
+    Use input bounds matching the observation and the arm action term.
+    Native RewardManager applies weight and dt once.
     """
     action, previous = env.action_manager.action, env.action_manager.prev_action
     if action.ndim != 2 or action.shape[1] != 12 or previous.shape != action.shape:
-        raise ValueError("Action-rate requires matching [N,12] current/previous wrench-hand actions.")
+        raise ValueError("Action-rate requires matching [N,12] current/previous arm-hand actions.")
     from .events import get_task_state
 
-    limits = get_task_state(env).bindings.action_limits[:6]
-    change = action[:, :6].clamp(-limits, limits) - previous[:, :6].clamp(-limits, limits)
+    bindings = get_task_state(env).bindings
+    projected_action = getattr(bindings, "projected_arm_action", None)
+    if projected_action is None:
+        limits = bindings.action_limits[:6]
+        change = action[:, :6].clamp(-limits, limits) - previous[:, :6].clamp(-limits, limits)
+    else:
+        change = projected_action.accepted_normalized_actions - projected_action.previous_accepted_normalized_actions
     return torch.nan_to_num(change.square().sum(-1), nan=0.0, posinf=0.0, neginf=0.0)
 
 

@@ -26,6 +26,8 @@ import triton.language as tl
 
 
 ACTION_CONTRACT = "isaaclab_ur5e_sensor_osc_wrench_compensated_ft_v5"
+JOINT_POSITION_ACTION_CONTRACT = "isaaclab_ur5e_default_offset_joint_position_compensated_ft_v2"
+DIFF_IK_ACTION_CONTRACT = "isaaclab_ur5e_sensor_diff_ik_axis_clipped_pose_compensated_ft_v2"
 CRITIC_OBSERVATION_CONTRACT = "actor_observation_v1"
 
 
@@ -348,7 +350,11 @@ class _NativeContactModel(MLPModel):
         obs_normalization: bool = False, distribution_cfg: dict | None = None,
         stochastic: bool = False, hidden_dims: list[int] | tuple[int, ...] | None = None,
         activation: str | None = None, observation_contract: str | None = None,
+        action_contract: str = ACTION_CONTRACT,
     ):
+        if action_contract not in (ACTION_CONTRACT, JOINT_POSITION_ACTION_CONTRACT, DIFF_IK_ACTION_CONTRACT):
+            raise ValueError("Unsupported UR5e action contract.")
+        self._action_contract = action_contract
         self._observation_group = "policy"
         self._observation_contract = None
         if self._role == "Critic":
@@ -398,7 +404,7 @@ class _NativeContactModel(MLPModel):
     def get_extra_state(self):
         """Store the research input/action contract through native state_dict."""
         state = {
-            "architecture": self._architecture, "action_contract": ACTION_CONTRACT,
+            "architecture": self._architecture, "action_contract": self._action_contract,
             "model_cfg": asdict(self.cfg), f"{self._role.lower()}_model": deepcopy(self.native_model_cfg),
         }
         if self._role == "Critic" and self._observation_contract == CRITIC_OBSERVATION_CONTRACT:

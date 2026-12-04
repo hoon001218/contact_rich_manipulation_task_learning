@@ -38,7 +38,9 @@ if "isaaclab.utils.math" not in sys.modules:
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from contact_manipulation_symmetric.config.ur5e.agents.model import (
-    ContactManipulationEncoder, NativeContactActor, NativeContactCritic, build_policy_masks,
+    DIFF_IK_ACTION_CONTRACT, JOINT_POSITION_ACTION_CONTRACT,
+    ContactManipulationEncoder, NativeContactActor, NativeContactCritic,
+    build_policy_masks,
 )
 from contact_manipulation_symmetric.config.ur5e.agents.model import ModelCfg, _masked_softmax
 from contact_manipulation_symmetric.config.ur5e.agents.ppo import (
@@ -1472,6 +1474,46 @@ class NativeLearningTests(unittest.TestCase):
                 prepare_inference_checkpoint(agent_cfg, invalid)
             with self.assertRaisesRegex(ValueError, "action contract"):
                 load_checkpoint(restored, invalid)
+
+    def test_controller_checkpoints_require_the_matching_action_contract(self):
+        cfg = runner_config()
+        env = SmallVectorEnv(ModelCfg(**cfg["actor"]["model_cfg"]))
+        for contract, other in ((ACTION_CONTRACT, JOINT_POSITION_ACTION_CONTRACT),
+                                (JOINT_POSITION_ACTION_CONTRACT, DIFF_IK_ACTION_CONTRACT),
+                                (DIFF_IK_ACTION_CONTRACT, ACTION_CONTRACT)):
+            with self.subTest(contract=contract), tempfile.TemporaryDirectory() as directory, \
+                    redirect_stdout(io.StringIO()):
+                selected, mismatched = deepcopy(cfg), deepcopy(cfg)
+                for role in ("actor", "critic"):
+                    selected[role]["action_contract"] = contract
+                    mismatched[role]["action_contract"] = other
+                source = OnPolicyRunner(env, deepcopy(selected), log_dir=None, device="cpu")
+                saved = source.alg.save()
+                saved.update(iter=4, infos=None)
+                path = Path(directory) / "checkpoint.pt"
+                torch.save(saved, path)
+                for role in ("actor", "critic"):
+                    self.assertEqual(saved[f"{role}_state_dict"]["_extra_state"]["action_contract"], contract)
+
+                agent = SimpleNamespace(obs_groups=deepcopy(cfg["obs_groups"]),
+                                        actor=SimpleNamespace(**mismatched["actor"]),
+                                        critic=SimpleNamespace(**mismatched["critic"]))
+                target = OnPolicyRunner(env, deepcopy(mismatched), log_dir=None, device="cpu")
+                with self.assertRaisesRegex(ValueError, "action contract"):
+                    prepare_inference_checkpoint(agent, path)
+                with self.assertRaisesRegex(ValueError, "action contract"):
+                    load_checkpoint(target, path, checkpoint=saved)
+
+                agent.actor.action_contract = agent.critic.action_contract = contract
+                prepared = prepare_inference_checkpoint(agent, path)
+                restored = OnPolicyRunner(env, deepcopy(selected), log_dir=None, device="cpu")
+                load_checkpoint(restored, path, inference=True, checkpoint=prepared)
+                for role in ("actor", "critic"):
+                    source_model = getattr(source.alg, role)
+                    restored_model = getattr(restored.alg, role)
+                    with torch.no_grad():
+                        obs = env.get_observations()
+                        torch.testing.assert_close(source_model(obs), restored_model(obs), atol=0, rtol=0)
 
     def test_previous_native_actor_mlp_critic_checkpoint_still_plays_without_resuming_graph_critic(self):
         legacy_cfg = runner_config()
