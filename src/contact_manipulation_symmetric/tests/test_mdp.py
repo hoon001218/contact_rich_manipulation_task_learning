@@ -1391,7 +1391,7 @@ class RewardTests(unittest.TestCase):
             torch.testing.assert_close(native.joint_vel_l2(env, arm), action.new_tensor([6., 0., 0.]))
             torch.testing.assert_close(native.joint_vel_l2(env, hand), action.new_tensor([0., 24., 0.]))
 
-    def test_grouped_action_cost_and_native_joint_velocity_sanitize_invalid_rows_only(self):
+    def test_arm_action_cost_and_native_joint_velocity_sanitize_invalid_rows_only(self):
         for dtype in (torch.float32, torch.float64):
             action = torch.arange(12, dtype=dtype).expand(5, -1).clone() / 10
             velocity = torch.ones(5, 18, dtype=dtype)
@@ -1406,7 +1406,7 @@ class RewardTests(unittest.TestCase):
             state = clipped_action_state(action)
             with native_motion_rewards() as native, patch.object(task, 'get_task_state', return_value=state):
                 accepted = action.clamp(-state.bindings.action_limits, state.bindings.action_limits)
-                expected_action = accepted.square().sum(-1)
+                expected_action = accepted[:, :6].square().sum(-1)
                 expected_velocity = native.joint_vel_l2(env, asset_cfg)
                 with patch.object(native, 'action_rate_l2', wraps=native.action_rate_l2) as action_call, \
                      patch.object(native, 'joint_vel_l2', wraps=native.joint_vel_l2) as velocity_call:
@@ -1414,7 +1414,7 @@ class RewardTests(unittest.TestCase):
                     actual_velocity = rewards.motion_joint_velocity(env, asset_cfg)
                 action_call.assert_not_called()
                 velocity_call.assert_called_once_with(env, asset_cfg)
-            # Grouped wrench/hand L2 and native joint L2 retain each finite row.
+            # Arm wrench L2 and native joint L2 retain each finite row.
             torch.testing.assert_close(actual_action[:2], expected_action[:2])
             torch.testing.assert_close(actual_velocity[:3], expected_velocity[:3])
             torch.testing.assert_close(actual_action[2], action.new_zeros(()))
@@ -1439,7 +1439,7 @@ class RewardTests(unittest.TestCase):
                                   _episode_sums={'action': torch.zeros(3), 'velocity': torch.zeros(3)})
         with native_motion_rewards(), patch.object(task, 'get_task_state', return_value=clipped_action_state(action)):
             actual = native_reward_compute()(manager, .01)
-        torch.testing.assert_close(actual, -.01 * .01 * torch.tensor([24., 12., 12.]))
+        torch.testing.assert_close(actual, -.01 * .01 * torch.tensor([18., 12., 6.]))
         self.assertTrue(torch.isfinite(manager._step_reward).all())
 
     def test_dense_terms_use_native_manager_dt_but_terminal_success_and_failure_are_one_off_payments(self):
@@ -1760,17 +1760,19 @@ class HandActionLimitsRewardTests(unittest.TestCase):
 
         with patch.object(task, "get_task_state", return_value=state):
             cost = rewards.hand_action_limits(env, soft_limit_fraction=0.9)
+            full_range_cost = rewards.hand_action_limits(env, soft_limit_fraction=1.0)
             state.bindings.action_limits[6:] = 1.0
             rescaled_cost = rewards.hand_action_limits(env, soft_limit_fraction=0.9)
 
         torch.testing.assert_close(cost, action.new_tensor([0.0, 0.2, 0.4, 0.6, 0.0]))
+        torch.testing.assert_close(full_range_cost, action.new_tensor([0.0, 0.0, 0.0, 0.2, 0.0]))
         torch.testing.assert_close(rescaled_cost[2], action.new_tensor(2.2))
 
 
 class ActionRateRewardTests(unittest.TestCase):
-    """Grouped L2 change uses accepted wrench/hand inputs, preserving PPO raw data."""
+    """Arm wrench L2 change uses accepted inputs and preserves PPO raw data."""
 
-    def test_wrench_and_hand_accepted_changes_are_separate_without_si_scaling(self):
+    def test_only_wrench_changes_are_charged_without_si_scaling(self):
         previous = torch.zeros(4, 12, dtype=torch.float64)
         action = previous.clone()
         action[0, :3], action[1, 3:6], action[2, 6:] = 1., 1., 1.
@@ -1781,7 +1783,7 @@ class ActionRateRewardTests(unittest.TestCase):
              patch.object(native, 'action_rate_l2', wraps=native.action_rate_l2) as compute:
             actual = rewards.motion_action_rate(env)
         compute.assert_not_called()
-        torch.testing.assert_close(actual, action.new_tensor([3., 3., 6., 48.]))
+        torch.testing.assert_close(actual, action.new_tensor([3., 3., 0., 24.]))
         torch.testing.assert_close(action, original)
         # Force scale 10 and torque scale 1 belong to OSC, not the accepted-input cost.
         self.assertEqual(float(actual[0]), float(actual[1]))
@@ -1803,8 +1805,8 @@ class ActionRateRewardTests(unittest.TestCase):
             action = torch.arange(1024 * 12, dtype=dtype).reshape(1024, 12) / 1000
             previous = action.flip(0).clone()
             state = clipped_action_state(action)
-            limits = state.bindings.action_limits
-            expected = (action.clamp(-limits, limits) - previous.clamp(-limits, limits)).square().sum(-1)
+            limits = state.bindings.action_limits[:6]
+            expected = (action[:, :6].clamp(-limits, limits) - previous[:, :6].clamp(-limits, limits)).square().sum(-1)
             env = SimpleNamespace(action_manager=SimpleNamespace(action=action, prev_action=previous))
             manager = SimpleNamespace(_env=env, _term_names=['action'], _term_cfgs=[SimpleNamespace(
                 func=rewards.motion_action_rate, weight=-.03, params={})],
@@ -1826,17 +1828,16 @@ class ActionRateRewardTests(unittest.TestCase):
         for dtype in (torch.float32, torch.float64):
             action = torch.ones(5, 12, dtype=dtype)
             previous = torch.zeros_like(action)
-            action[1, 0], previous[2, 11], action[3, 6] = math.nan, math.inf, -math.inf
+            action[1, 0], previous[2, 11], action[3, 6] = math.nan, math.inf, math.nan
             action[4, 0] = torch.finfo(dtype).max
             env = SimpleNamespace(action_manager=SimpleNamespace(action=action, prev_action=previous))
             with native_motion_rewards(), patch.object(task, 'get_task_state', return_value=clipped_action_state(action)):
                 cost = rewards.motion_action_rate(env)
-            # Infinite inputs saturate to the same accepted value as the native action;
-            # a NaN remains invalid, and finite values cannot overflow the squared cost.
-            torch.testing.assert_close(cost, action.new_tensor([12., 0., 12., 15., 411.]))
+            # Hand inputs are excluded. Invalid arm rows are sanitized and clipping bounds the cost.
+            torch.testing.assert_close(cost, action.new_tensor([6., 0., 6., 6., 405.]))
             self.assertTrue(torch.isfinite(cost).all())
 
-    def test_extreme_finite_outputs_use_all_channel_limits_and_do_not_mutate_ppo_buffers(self):
+    def test_extreme_finite_outputs_use_wrench_limits_and_do_not_mutate_ppo_buffers(self):
         for dtype in (torch.float32, torch.float64):
             action = torch.full((3, 12), torch.finfo(dtype).max, dtype=dtype)
             previous = action.clone()
@@ -1846,11 +1847,11 @@ class ActionRateRewardTests(unittest.TestCase):
             env = SimpleNamespace(action_manager=SimpleNamespace(action=action, prev_action=previous))
             with patch.object(task, 'get_task_state', return_value=clipped_action_state(action)):
                 cost = rewards.motion_action_rate(env)
-            torch.testing.assert_close(cost, action.new_tensor([9248., 0., 0.]))
+            torch.testing.assert_close(cost, action.new_tensor([9152., 0., 0.]))
             torch.testing.assert_close(action, before_action, rtol=0, atol=0)
             torch.testing.assert_close(previous, before_previous, rtol=0, atol=0)
 
-    def test_both_current_and_previous_are_clipped_before_difference_including_hand(self):
+    def test_both_current_and_previous_wrench_inputs_are_clipped_before_difference(self):
         action = torch.zeros(4, 12, dtype=torch.float64)
         previous = torch.zeros_like(action)
         action[0, 0], previous[0, 0] = 21., 19.
@@ -1860,7 +1861,7 @@ class ActionRateRewardTests(unittest.TestCase):
         env = SimpleNamespace(action_manager=SimpleNamespace(action=action, prev_action=previous))
         with patch.object(task, 'get_task_state', return_value=clipped_action_state(action)):
             cost = rewards.motion_action_rate(env)
-        torch.testing.assert_close(cost, action.new_tensor([1., 1., 1., 6.]))
+        torch.testing.assert_close(cost, action.new_tensor([1., 1., 1., 0.]))
 
     def test_hand_accepted_input_preserves_actual_native_joint_position_targets(self):
         source = Path(__file__).resolve().parents[3] / (
@@ -1896,7 +1897,7 @@ class ActionRateRewardTests(unittest.TestCase):
             env = SimpleNamespace(action_manager=SimpleNamespace(action=selected, prev_action=selected_previous))
             with patch.object(task, 'get_task_state', return_value=clipped_action_state(selected)):
                 cost = rewards.motion_action_rate(env)
-            torch.testing.assert_close(cost, action.new_tensor([0., 2312., 0.])[rows])
+            torch.testing.assert_close(cost, action.new_tensor([0., 2288., 0.])[rows])
 
     def test_reward_configuration_removes_obsolete_stiffness_parameter(self):
         source = Path(__file__).resolve().parents[1] / 'contact_manipulation_symmetric/shelf_manipulation_env_cfg.py'

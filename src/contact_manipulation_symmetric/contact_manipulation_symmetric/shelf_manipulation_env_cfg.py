@@ -173,12 +173,12 @@ class RewardsCfg:
     object_collision = RewardTermCfg(func=mdp.object_collision, weight=-0.5)
     # Restore the previous penalty with hand_action_l2.weight=-0.003 and hand_action_limits.weight=0.0.
     # hand_action_l2 = RewardTermCfg(func=mdp.hand_action_l2, weight=-0.03)
-    # Match the previous weighted cost at the current raw clipping boundary (|a| = 2).
+    # Charge raw Hand input only for exceeding the native clipping boundary.
     hand_action_limits = RewardTermCfg(
         func=mdp.hand_action_limits, weight=-0.06,
-        params={"soft_limit_fraction": 0.9},
+        params={"soft_limit_fraction": 1.0},
     )
-    # Command variation and actual speed are different control objectives.
+    # Penalize arm wrench variation and measured arm velocity separately.
     motion_action_rate = RewardTermCfg(func=mdp.motion_action_rate, weight=-0.03)
     motion_joint_velocity = RewardTermCfg(
         func=mdp.motion_joint_velocity, weight=-0.03,

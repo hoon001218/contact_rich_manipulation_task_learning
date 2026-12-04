@@ -755,7 +755,7 @@ def hand_action_limits(env, *, soft_limit_fraction):
 
 
 def motion_action_rate(env):
-    """Separate accepted wrench/hand input variation for the 12D action.
+    """Sum squared changes of the six accepted arm wrench inputs.
 
     Clip both samples with the observation's cached native-input bounds, while
     leaving the PPO/manager raw history untouched. The units remain raw action
@@ -766,11 +766,9 @@ def motion_action_rate(env):
         raise ValueError("Action-rate requires matching [N,12] current/previous wrench-hand actions.")
     from .events import get_task_state
 
-    limits = get_task_state(env).bindings.action_limits
-    change = action.clamp(-limits, limits) - previous.clamp(-limits, limits)
-    wrench_cost = change[:, :6].square().sum(-1)
-    hand_cost = change[:, 6:12].square().sum(-1)
-    return torch.nan_to_num(wrench_cost + hand_cost, nan=0.0, posinf=0.0, neginf=0.0)
+    limits = get_task_state(env).bindings.action_limits[:6]
+    change = action[:, :6].clamp(-limits, limits) - previous[:, :6].clamp(-limits, limits)
+    return torch.nan_to_num(change.square().sum(-1), nan=0.0, posinf=0.0, neginf=0.0)
 
 
 def motion_joint_velocity(env, asset_cfg):
