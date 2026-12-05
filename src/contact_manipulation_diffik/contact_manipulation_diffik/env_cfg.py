@@ -7,7 +7,7 @@ import torch
 import isaaclab.sim as sim_utils
 from isaaclab.assets import AssetBaseCfg, RigidObjectCfg
 from isaaclab.controllers import DifferentialIKControllerCfg
-from isaaclab.envs.mdp import JointPositionToLimitsActionCfg
+from isaaclab.envs.mdp import DifferentialInverseKinematicsActionCfg, JointPositionToLimitsActionCfg
 from isaaclab.envs.mdp.actions.joint_actions_to_limits import JointPositionToLimitsAction
 from isaaclab.managers import EventTermCfg
 from isaaclab.sensors import FrameTransformerCfg
@@ -26,7 +26,7 @@ from .config.ur5e.scene import (
     make_ur5e_hand_cfg,
     spawn_shelf,
 )
-from .controller import SensorRelativeDiffIKActionCfg
+from .controller import SensorRelativeDiffIKAction
 from .mdp.events import configure_hand_action_limits
 from .mdp.sensors import make_tactile_contact_cfg
 from .shelf_manipulation_env_cfg import ShelfManipulationEnvCfg, ShelfManipulationSceneCfg
@@ -96,13 +96,18 @@ class DiffIKEnvCfg(ShelfManipulationEnvCfg):
     def __post_init__(self):
         super().__post_init__()
         arm_joints = list(ARM_JOINT_NAMES)
-        self.actions.arm_action = SensorRelativeDiffIKActionCfg(
+        self.actions.arm_action = DifferentialInverseKinematicsActionCfg(
+            class_type=SensorRelativeDiffIKAction,
             asset_name="robot",
             joint_names=arm_joints,
             body_name=FORCE_TORQUE_BODY_NAME,
             controller=DifferentialIKControllerCfg(
-                command_type="pose", use_relative_mode=True, ik_method="dls", ik_params={"lambda_val": 0.05},
+                command_type="pose",
+                use_relative_mode=True,
+                ik_method="dls",
+                ik_params={"lambda_val": 0.05},
             ),
+            scale=0.5,
         )
         self.actions.hand_action = JointPositionToLimitsActionCfg(
             class_type=UrdfCoupledHandAction,

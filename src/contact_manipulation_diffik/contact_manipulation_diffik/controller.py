@@ -3,9 +3,7 @@
 import math
 
 import torch
-from isaaclab.envs.mdp import DifferentialInverseKinematicsActionCfg
 from isaaclab.envs.mdp.actions.task_space_actions import DifferentialInverseKinematicsAction
-from isaaclab.utils import configclass
 from isaaclab.utils.math import quat_apply, quat_conjugate, quat_mul, skew_symmetric_matrix
 
 
@@ -18,20 +16,10 @@ class SensorRelativeDiffIKAction(DifferentialInverseKinematicsAction):
         if cfg.controller.command_type != "pose" or not cfg.controller.use_relative_mode:
             raise ValueError("Sensor-frame DiffIK requires relative pose commands.")
         if cfg.body_offset is not None or cfg.clip is not None:
-            raise ValueError("Sensor-frame DiffIK uses the sensor origin and its own per-axis command limits.")
-        speeds = (cfg.max_tcp_linear_speed, cfg.max_tcp_angular_speed)
-        if any(not math.isfinite(value) or value <= 0.0 for value in speeds):
-            raise ValueError("DiffIK speed limits must be finite and positive.")
-        if not 0.0 < cfg.scale <= 1.0:
-            raise ValueError("DiffIK command scale must be in (0, 1].")
+            raise ValueError("Sensor-frame DiffIK expects the sensor origin and direct scaled commands.")
+        if not math.isfinite(cfg.scale) or cfg.scale <= 0.0:
+            raise ValueError("DiffIK command scale must be finite and positive.")
         super().__init__(cfg, env)
-        self.linear_displacement_limit = cfg.max_tcp_linear_speed * env.step_dt
-        self.angular_displacement_limit = cfg.max_tcp_angular_speed * env.step_dt
-        self.accepted_normalized_actions = torch.zeros_like(self.raw_actions)
-        self.previous_accepted_normalized_actions = torch.zeros_like(self.raw_actions)
-        self._delta_limits = self.raw_actions.new_tensor(
-            [self.linear_displacement_limit] * 3 + [self.angular_displacement_limit] * 3
-        )
         self._sensor_com_offset = self._asset.data.body_com_pos_b[:, self._body_idx].clone()
 
     @property
@@ -45,24 +33,19 @@ class SensorRelativeDiffIKAction(DifferentialInverseKinematicsAction):
         descriptor.body_name = self._body_name
         descriptor.joint_names = self._joint_names
         descriptor.scale = self.cfg.scale
-        descriptor.clip = [(-1.0, 1.0)] * self.action_dim
+        descriptor.clip = None
         descriptor.extras.update(
             controller_cfg=self.cfg.controller.__dict__,
             body_offset=None,
             command_frame="sensor_link",
             channel_names=self.command_channel_names,
-            linear_displacement_limit_m=self.linear_displacement_limit,
-            angular_displacement_limit_rad=self.angular_displacement_limit,
         )
         return descriptor
 
     def process_actions(self, actions: torch.Tensor):
         self._raw_actions.copy_(actions)
-        self.previous_accepted_normalized_actions.copy_(self.accepted_normalized_actions)
         finite_actions = torch.nan_to_num(actions, nan=0.0, posinf=0.0, neginf=0.0)
-        accepted = (finite_actions * self.cfg.scale).clamp(-1.0, 1.0)
-        self.accepted_normalized_actions.copy_(accepted)
-        self._processed_actions.copy_(accepted * self._delta_limits)
+        self._processed_actions.copy_(finite_actions * self._scale)
 
         current_position, current_orientation = self._compute_frame_pose()
         # Isaac Lab's relative pose API consumes both vectors in robot base axes.
@@ -87,15 +70,3 @@ class SensorRelativeDiffIKAction(DifferentialInverseKinematicsAction):
         rows = slice(None) if env_ids is None else env_ids
         super().reset(rows)
         self._processed_actions[rows] = 0.0
-        self.accepted_normalized_actions[rows] = 0.0
-        self.previous_accepted_normalized_actions[rows] = 0.0
-
-
-@configclass
-class SensorRelativeDiffIKActionCfg(DifferentialInverseKinematicsActionCfg):
-    class_type: type = SensorRelativeDiffIKAction
-    scale: float = 0.5
-    # UR5e Technical Specification lists a maximum TCP linear speed of 4 m/s.
-    max_tcp_linear_speed: float = 4.0
-    # Use the 180 deg/s joint specification as the reference for each rotation-vector component.
-    max_tcp_angular_speed: float = math.pi

@@ -1,6 +1,8 @@
-"""Exercise bounded DiffIK with Isaac Lab math and a CPU articulation view."""
+"""Exercise relative DiffIK with Isaac Lab math and a CPU articulation view."""
 
 import ast
+from dataclasses import MISSING, dataclass
+from functools import partial
 import logging
 import math
 import os
@@ -8,9 +10,19 @@ from pathlib import Path
 import runpy
 import sys
 from types import ModuleType, SimpleNamespace
+from typing import Literal
 from unittest.mock import patch
 
 import torch
+
+
+def execute_class(path, name, scope):
+    tree = ast.parse(path.read_text())
+    tree.body = [node for node in tree.body if (
+        isinstance(node, ast.ImportFrom) and node.module == "__future__"
+        or isinstance(node, ast.ClassDef) and node.name == name
+    )]
+    exec(compile(tree, str(path), "exec"), scope)
 
 
 def load_action():
@@ -33,29 +45,37 @@ def load_action():
 
     # The native action imports Kit at module scope. Execute its actual class
     # with the lightweight manager base above and the real DiffIK controller.
-    path = lab / "envs/mdp/actions/task_space_actions.py"
-    tree = ast.parse(path.read_text())
-    tree.body = [node for node in tree.body if (
-        isinstance(node, ast.ImportFrom) and node.module == "__future__"
-        or isinstance(node, ast.ClassDef) and node.name == "DifferentialInverseKinematicsAction"
-    )]
     scope = dict(torch=torch, math_utils=math_module, logger=logging.getLogger(__name__),
-                 ActionTerm=ActionTerm, DifferentialIKController=native_controller)
-    exec(compile(tree, str(path), "exec"), scope)
+                 ActionTerm=ActionTerm, DifferentialIKController=native_controller,
+                 configclass=partial(dataclass, kw_only=True), MISSING=MISSING, Literal=Literal)
+    execute_class(lab / "envs/mdp/actions/task_space_actions.py", "DifferentialInverseKinematicsAction", scope)
+    execute_class(lab / "controllers/differential_ik_cfg.py", "DifferentialIKControllerCfg", scope)
+    execute_class(lab / "managers/manager_term_cfg.py", "ActionTermCfg", scope)
+    scope["task_space_actions"] = SimpleNamespace(
+        DifferentialInverseKinematicsAction=scope["DifferentialInverseKinematicsAction"],
+    )
+    execute_class(lab / "envs/mdp/actions/actions_cfg.py", "DifferentialInverseKinematicsActionCfg", scope)
 
-    path = project / "contact_manipulation_diffik/controller.py"
-    tree = ast.parse(path.read_text())
-    tree.body = [node for node in tree.body if not isinstance(node, ast.ImportFrom)]
-    scope.update(DifferentialInverseKinematicsActionCfg=object, configclass=lambda cls: cls)
     scope.update({name: getattr(math_module, name) for name in (
         "quat_apply", "quat_conjugate", "quat_mul", "skew_symmetric_matrix",
     )})
-    exec(compile(tree, str(path), "exec"), scope)
-    return scope["SensorRelativeDiffIKAction"], scope["SensorRelativeDiffIKActionCfg"], math_module
+    scope["math"] = math
+    package = project / "contact_manipulation_diffik"
+    execute_class(package / "controller.py", "SensorRelativeDiffIKAction", scope)
+
+    # Build the production action configuration without importing Kit's scene classes.
+    env_cfg = package / "env_cfg.py"
+    scope.update(arm_joints=list("abcdef"), FORCE_TORQUE_BODY_NAME="ToolForceTorqueLink")
+    arm_config = next(node for node in ast.walk(ast.parse(env_cfg.read_text()))
+                      if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "self.actions.arm_action")
+    cfg = eval(compile(ast.Expression(arm_config.value), str(env_cfg), "eval"), scope)
+    assert type(cfg) is scope["DifferentialInverseKinematicsActionCfg"]
+    assert cfg.class_type is scope["SensorRelativeDiffIKAction"]
+    return cfg, math_module
 
 
-def test_diffik_axis_limits_sensor_frame_jacobian_and_history():
-    action_type, action_cfg, math_utils = load_action()
+def test_diffik_scales_raw_sensor_frame_commands_and_resets_selected_rows():
+    cfg, math_utils = load_action()
     orientations = torch.tensor([[math.sqrt(0.5), 0.0, 0.0, math.sqrt(0.5)]]).expand(3, 4)
     robot_data = SimpleNamespace(
         root_pos_w=torch.zeros(3, 3), root_quat_w=torch.tensor([[1.0, 0.0, 0.0, 0.0]]).expand(3, 4),
@@ -71,40 +91,37 @@ def test_diffik_axis_limits_sensor_frame_jacobian_and_history():
     for name in ("body_pos_w", "body_quat_w", "body_link_quat_w", "body_com_pos_b"):
         setattr(robot_data, name, getattr(robot_data, name).repeat(1, 2, 1))
 
-    cfg = action_cfg()
     assert cfg.scale == 0.5
-    cfg.joint_names, cfg.body_name = list("abcdef"), "ToolForceTorqueLink"
-    cfg.body_offset, cfg.clip = None, None
-    cfg.controller = SimpleNamespace(command_type="pose", use_relative_mode=True, ik_method="dls",
-                                     ik_params={"lambda_val": 0.05})
-    policy_dt = 0.02
-    arm = action_type(cfg, SimpleNamespace(robot=robot, num_envs=3, step_dt=policy_dt))
+    assert cfg.controller.command_type == "pose" and cfg.controller.use_relative_mode
+    assert cfg.controller.ik_method == "dls" and cfg.controller.ik_params == {"lambda_val": 0.05}
+    arm = cfg.class_type(cfg, SimpleNamespace(robot=robot, num_envs=3))
     raw = torch.tensor([
         [1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-        [2.0, -2.0, 2.0, -2.0, 2.0, -2.0],
-        [3.4e38, 0.125, -0.25, 0.4, -3.4e38, -0.2],
+        [2.75, -2.5, 0.625, -2.125, 2.5, -0.5],
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
     ])
     arm.process_actions(raw)
 
-    # Raw +/-2 reaches each axis bound independently. Inputs close to the
-    # float32 limit still leave the remaining channels on their scaled values.
-    accepted = torch.tensor([
-        [0.5, 0.0, 0.0, 0.0, 0.5, 0.0],
-        [1.0, -1.0, 1.0, -1.0, 1.0, -1.0],
-        [1.0, 0.0625, -0.125, 0.2, -1.0, -0.1],
-    ])
-    torch.testing.assert_close(arm.accepted_normalized_actions, accepted)
-    per_axis_limit = torch.tensor([0.08] * 3 + [math.pi * policy_dt] * 3)
-    torch.testing.assert_close(arm.processed_actions, accepted * per_axis_limit)
-    torch.testing.assert_close(arm._ik_controller.ee_pos_des[0], torch.tensor([0.0, 0.04, 0.0]))
+    command = 0.5 * raw
+    torch.testing.assert_close(arm.raw_actions, raw)
+    torch.testing.assert_close(arm.processed_actions, command)
+    torch.testing.assert_close(arm._ik_controller.ee_pos_des, torch.tensor([
+        [0.0, 0.5, 0.0],
+        [1.25, 1.375, 0.3125],
+        [0.0, 0.0, 0.0],
+    ]))
     _, rotation_error = math_utils.compute_pose_error(
         robot_data.root_pos_w, orientations, arm._ik_controller.ee_pos_des, arm._ik_controller.ee_quat_des,
     )
-    torch.testing.assert_close(rotation_error[0], torch.tensor([-0.5 * math.pi * policy_dt, 0.0, 0.0]))
+    torch.testing.assert_close(rotation_error[0], torch.tensor([-0.5, 0.0, 0.0]))
+    torch.testing.assert_close(rotation_error[2], torch.zeros(3))
     torch.testing.assert_close(arm._compute_frame_jacobian()[:, 0, 5], torch.full((3,), 0.1))
-    assert math.isclose(arm.IO_descriptor.extras["linear_displacement_limit_m"], 0.08)
+    descriptor = arm.IO_descriptor
+    assert descriptor.scale == 0.5
+    assert descriptor.clip is None
 
-    arm.process_actions(torch.zeros_like(raw))
     arm.reset(torch.tensor([0, 2]))
-    torch.testing.assert_close(arm.previous_accepted_normalized_actions[1], accepted[1])
-    assert not arm.previous_accepted_normalized_actions[[0, 2]].any()
+    torch.testing.assert_close(arm.raw_actions[1], raw[1])
+    torch.testing.assert_close(arm.processed_actions[1], command[1])
+    assert not arm.raw_actions[[0, 2]].any()
+    assert not arm.processed_actions[[0, 2]].any()

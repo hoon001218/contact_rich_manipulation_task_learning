@@ -6,20 +6,12 @@ Joint Position 비교에서 사용한 UR5e PD drive가 추종한다. Hand 제어
 종료 조건, PPO, 학습·재생 진입점을 이 프로젝트에 포함한다. Isaac Lab과 로봇·선반·물체
 에셋을 외부 의존성으로 사용한다.
 
-| 정책 명령 | 축별 속도 기준 | 50 Hz에서 축별 범위 |
-|---|---:|---:|
-| 센서 기준 위치 변위 (m) | 4 m/s | −0.080 ~ +0.080 m |
-| 센서 기준 회전 벡터 (rad) | 180°/s | −0.06283 ~ +0.06283 rad |
-
-정책 출력에 기본 스케일 `0.5`를 곱한 뒤 축마다 독립적으로 `[-1, 1]` 범위로 제한한다.
-50 Hz에서 raw action `±1`은 이동 `±40 mm` 또는 회전 `±1.8°`이며, `±2`부터 축별 상한에
-도달한다. 여러 축에 동시에 최대 입력을
-줄 수 있으며, 세 이동 축이 모두 최대이면 명령 변위의 크기는 약 139 mm다. 각 축의 물리
-범위는 속도 기준에 정책 스텝 시간 `env.step_dt`를 곱해 정한다. 이동에는 프로젝트에서
-채택한 UR5e 공식 정격의 최대 TCP 속도를 축별 기준으로 사용하고, 회전에는 제조사가 표기한
-개별 관절 최고 속도 180°/s를 적용한다. 기존 팔 과속 종료는 관측된 관절 속도에 적용된다.
-[UR5e 공식 명세](https://www.universal-robots.com/media/1807465/ur5e_e-series_datasheets_web.pdf) ·
-[프로젝트의 제조사 명세 근거](../../docs/UR5E_RELOCATION_REFERENCE_DISTANCE.md)
+`env_cfg.py`에서 Isaac Lab의 `DifferentialInverseKinematicsActionCfg`에 상대 자세 모드와
+`scale=0.5`를 지정한다. 팔의 raw action에 scale을 곱한 결과는 앞 3축이 m, 뒤 3축이 rad이다.
+raw action `1.0`은 해당 이동축에서 `0.5 m`, 회전축에서 `0.5 rad`를 명령한다. DiffIK는
+센서 축에서 로봇 베이스 축으로 변환한 목표를 관절 각도로 변환한다. 관측 이력과 action-rate
+보상은 팔의 raw action을 사용하며, 팔 과속 종료는 관측된 관절 속도를 검사한다.
+[공식 Franka 상대 IK 예제](https://raw.githubusercontent.com/isaac-sim/IsaacLab/v2.3.2/source/isaaclab_tasks/isaaclab_tasks/manager_based/manipulation/lift/config/franka/ik_rel_env_cfg.py)
 
 PPO는 비교 실험에서 사용한 설정을 이 프로젝트의 `config/ur5e/agents/rsl_rl_ppo_cfg.py`에
 둔다. 팔과 Hand의 Gaussian 초기 표준편차는 모든 채널에서 `1.0`이다. 보상 기본값은 이
@@ -39,9 +31,9 @@ PPO는 비교 실험에서 사용한 설정을 이 프로젝트의 `config/ur5e/
 
 Gym task는 `Isaac-Contact-Manipulation-DiffIK-UR5e-v0`이다. TensorBoard의
 `Action/Applied`는 센서 기준 위치 변위 m와 회전 벡터 rad를 기록한다.
-기존 축별 클리핑 DiffIK 체크포인트는 기존 로그 경로에서 그대로 로드한다. 재개 시에는
-학습에 사용한 reward weight를 명령에 지정한다. 스케일 `1.0`으로 학습한 체크포인트는
-재개·재생 명령에 `env.actions.arm_action.scale=1.0`을 추가하면 당시 민감도를 사용한다.
+직접 스케일 방식의 비교는 새로 학습을 시작한다. 이전 축별 클리핑으로 학습한 체크포인트는
+당시 action 변환을 사용해야 한다. 같은 방식으로 학습을 재개할 때는 당시 reward weight를
+명령에 지정한다.
 
 다른 코드에서 Gym task를 불러올 때는 이 패키지를 설치한다.
 

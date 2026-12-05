@@ -25,7 +25,7 @@ import triton
 import triton.language as tl
 
 
-DIFF_IK_ACTION_CONTRACT = "isaaclab_ur5e_sensor_diff_ik_axis_clipped_pose_compensated_ft_v2"
+DIFF_IK_ACTION_CONTRACT = "isaaclab_ur5e_sensor_diff_ik_scaled_pose_compensated_ft_v3"
 CRITIC_OBSERVATION_CONTRACT = "actor_observation_v1"
 
 

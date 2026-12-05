@@ -1276,8 +1276,6 @@ def _bind_scene(env, state, scene):
     arm_ids, _ = robot.find_joints(env.cfg.actions.arm_action.joint_names, preserve_order=True)
     hand_ids, _ = robot.find_joints(env.cfg.actions.hand_action.joint_names, preserve_order=True)
     arm_action = env.cfg.actions.arm_action
-    projected_action = (env.action_manager.get_term("arm_action")
-                        if hasattr(arm_action, "max_tcp_linear_speed") else None)
     tcp_ids, _ = robot.find_bodies(getattr(arm_action, "body_name", scene.sensor_body_name))
     if len(arm_ids) != 6 or len(hand_ids) != 6 or len(tcp_ids) != 1:
         raise ValueError("Resolve six arm joints, six hand joints, and one TCP body.")
@@ -1310,7 +1308,7 @@ def _bind_scene(env, state, scene):
     state.bindings = SimpleNamespace(
         robot=robot, objects=env.scene["object_collection"], shelf=env.scene["shelf"],
         joint_ids=joint_ids, tcp_id=tcp_ids[0],
-        arm_joint_ids=arm_ids, projected_arm_action=projected_action,
+        arm_joint_ids=arm_ids,
         sensor_id=names.index(scene.sensor_body_name), object_com_local=object_com_local,
         payload_ids=payload_ids, payload_mass=payload_mass, payload_inertia=payload_inertia,
         payload_com_local=payload_com_local, gravity=torch.tensor(env.sim.cfg.gravity, device=env.device),
@@ -1420,7 +1418,7 @@ def _transition_tensors(env, state, rows, values):
     (object_pose, object_velocity, body_position, body_rotation,
      root_position, root_rotation, joint_position,
      joint_velocity, ideal_wrench, wrench_valid_all, tactile_force_all, tactile_valid_all,
-     shelf_pose, actions, joint_effort, body_acceleration, body_angular_velocity, *projected_actions) = values
+     shelf_pose, actions, joint_effort, body_acceleration, body_angular_velocity) = values
     ids = b.object_ids[rows]
     origins = env.scene.env_origins[rows, None, :]
     pose = object_pose[rows].gather(1, ids[..., None].expand(-1, -1, 7))
@@ -1461,8 +1459,6 @@ def _transition_tensors(env, state, rows, values):
     joint_vel = joint_velocity[rows].index_select(1, b.joint_ids)
     tactile_valid = tactile_valid_all[rows] & torch.isfinite(tactile_force).all(-1)
     accepted_actions = actions[rows].clamp(-b.action_limits, b.action_limits)
-    if projected_actions:
-        accepted_actions[:, :6] = projected_actions[0][rows]
     sample = dynamic_sample(
         joint_pos, joint_vel, tcp_pose, observation_wrench,
         torch.linalg.vector_norm(tactile_force, dim=-1) > state.cfg.tactile_threshold,
@@ -1488,9 +1484,6 @@ def _read_transition(env, state, env_ids=None):
               sensors.ideal_wrench, sensors.wrench_valid, sensors.tactile_force, sensors.tactile_valid,
               b.shelf.data.root_link_pose_w, env.action_manager.action, data.applied_torque,
               data.body_com_acc_w, data.body_com_ang_vel_w)
-    projected_action = getattr(b, "projected_arm_action", None)
-    if projected_action is not None:
-        values += (projected_action.accepted_normalized_actions,)
     rows = slice(None) if env_ids is None else env_ids
     if (env_ids is not None or not values[0].is_cuda
             or not getattr(env.cfg, "transition_cuda_graph", True)):
