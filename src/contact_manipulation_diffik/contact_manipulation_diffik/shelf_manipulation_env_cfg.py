@@ -116,7 +116,7 @@ class RewardsCfg:
     # Grasp-only ablation. Restore clearance=37.5 and blocker_relocation=56.25 for the full task.
     # Use contact_exponent=1.0 on both progress terms to restore linear pad weighting.
     clearance = RewardTermCfg(
-        func=mdp.clearance_contact_improvement, weight=37.5, params={"contact_exponent": 1.2},
+        func=mdp.clearance_contact_improvement, weight=0.0, params={"contact_exponent": 1.2},
     )
     blocker_distance = RewardTermCfg(
         func=mdp.blocker_distance, weight=5.0, params={"decay": 10.0},
@@ -134,7 +134,7 @@ class RewardsCfg:
     #     func=mdp.blocker_relocation, weight=3.0, params={"decay": 10.0},
     # )
     blocker_relocation = RewardTermCfg(
-        func=mdp.blocker_relocation_distance_improvement, weight=56.25,
+        func=mdp.blocker_relocation_distance_improvement, weight=0.0,
         params={"reference_speed": 4.0, "threshold": 0.01, "contact_exponent": 1.2},
     )
     blocker_contact_hold = RewardTermCfg(func=BlockerContactHold, weight=3.0)
