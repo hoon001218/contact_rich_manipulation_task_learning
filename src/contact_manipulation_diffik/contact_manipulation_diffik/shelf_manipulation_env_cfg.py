@@ -119,7 +119,7 @@ class RewardsCfg:
         func=mdp.clearance_contact_improvement, weight=0.0, params={"contact_exponent": 1.2},
     )
     blocker_distance = RewardTermCfg(
-        func=mdp.blocker_distance, weight=5.0, params={"decay": 10.0},
+        func=mdp.blocker_distance, weight=3.0, params={"decay": 10.0},
     )
     blocker_normal_alignment = RewardTermCfg(
         func=mdp.blocker_normal_alignment, weight=1.0,
@@ -137,6 +137,7 @@ class RewardsCfg:
         func=mdp.blocker_relocation_distance_improvement, weight=0.0,
         params={"reference_speed": 4.0, "threshold": 0.01, "contact_exponent": 1.2},
     )
+    # Two held pads exceed the combined distance and alignment ceiling (3 + 1).
     blocker_contact_hold = RewardTermCfg(func=BlockerContactHold, weight=3.0)
     blocker_pose_hold = RewardTermCfg(
         func=mdp.blocker_pose_hold, weight=0.0,   # 3.0
