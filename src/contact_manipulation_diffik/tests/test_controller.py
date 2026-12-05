@@ -72,6 +72,7 @@ def test_diffik_axis_limits_sensor_frame_jacobian_and_history():
         setattr(robot_data, name, getattr(robot_data, name).repeat(1, 2, 1))
 
     cfg = action_cfg()
+    assert cfg.scale == 0.5
     cfg.joint_names, cfg.body_name = list("abcdef"), "ToolForceTorqueLink"
     cfg.body_offset, cfg.clip = None, None
     cfg.controller = SimpleNamespace(command_type="pose", use_relative_mode=True, ik_method="dls",
@@ -85,21 +86,21 @@ def test_diffik_axis_limits_sensor_frame_jacobian_and_history():
     ])
     arm.process_actions(raw)
 
-    # Diagonal requests can reach every axis bound at the same time. Inputs
-    # close to the float32 limit do not change the other channels' commands.
+    # Raw +/-2 reaches each axis bound independently. Inputs close to the
+    # float32 limit still leave the remaining channels on their scaled values.
     accepted = torch.tensor([
-        [1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        [0.5, 0.0, 0.0, 0.0, 0.5, 0.0],
         [1.0, -1.0, 1.0, -1.0, 1.0, -1.0],
-        [1.0, 0.125, -0.25, 0.4, -1.0, -0.2],
+        [1.0, 0.0625, -0.125, 0.2, -1.0, -0.1],
     ])
     torch.testing.assert_close(arm.accepted_normalized_actions, accepted)
     per_axis_limit = torch.tensor([0.08] * 3 + [math.pi * policy_dt] * 3)
     torch.testing.assert_close(arm.processed_actions, accepted * per_axis_limit)
-    torch.testing.assert_close(arm._ik_controller.ee_pos_des[0], torch.tensor([0.0, 0.08, 0.0]))
+    torch.testing.assert_close(arm._ik_controller.ee_pos_des[0], torch.tensor([0.0, 0.04, 0.0]))
     _, rotation_error = math_utils.compute_pose_error(
         robot_data.root_pos_w, orientations, arm._ik_controller.ee_pos_des, arm._ik_controller.ee_quat_des,
     )
-    torch.testing.assert_close(rotation_error[0], torch.tensor([-math.pi * policy_dt, 0.0, 0.0]))
+    torch.testing.assert_close(rotation_error[0], torch.tensor([-0.5 * math.pi * policy_dt, 0.0, 0.0]))
     torch.testing.assert_close(arm._compute_frame_jacobian()[:, 0, 5], torch.full((3,), 0.1))
     assert math.isclose(arm.IO_descriptor.extras["linear_displacement_limit_m"], 0.08)
 

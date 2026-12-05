@@ -8,7 +8,10 @@ version = "0.0.1"
 description = "UR5e sensor-frame differential-IK contact manipulation experiment for Isaac Lab"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["contact-manipulation-symmetric>=0.0.1"]
+dependencies = ["gymnasium", "numba>=0.59", "trimesh", "warp-lang"]
 
 [tool.setuptools.packages.find]
 include = ["contact_manipulation_diffik*"]
+
+[tool.setuptools.package-data]
+contact_manipulation_diffik = ["data/hand_reset_geometry.npz"]

@@ -94,7 +94,7 @@ class SensorRelativeDiffIKAction(DifferentialInverseKinematicsAction):
 @configclass
 class SensorRelativeDiffIKActionCfg(DifferentialInverseKinematicsActionCfg):
     class_type: type = SensorRelativeDiffIKAction
-    scale: float = 1.0
+    scale: float = 0.5
     # UR5e Technical Specification lists a maximum TCP linear speed of 4 m/s.
     max_tcp_linear_speed: float = 4.0
     # Use the 180 deg/s joint specification as the reference for each rotation-vector component.

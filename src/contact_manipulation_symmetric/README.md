@@ -2,8 +2,8 @@
 
 ## UR5e 제어 프로젝트
 
-이 프로젝트의 기본 팔 제어는 센서 프레임 OSC다. 같은 배치, 관측, 보상으로 비교하는
-위치 제어는 각 프로젝트의 학습·재생 진입점과 로그를 사용한다.
+이 프로젝트의 기본 팔 제어는 센서 프레임 OSC다. 두 위치 제어 비교는 각 프로젝트의
+학습·재생 진입점과 로그를 사용한다. DiffIK의 실험 설정은 DiffIK 프로젝트에 있다.
 [관절 위치 제어](../contact_manipulation_joint_position/README.md) ·
 [DiffIK](../contact_manipulation_diffik/README.md)
 

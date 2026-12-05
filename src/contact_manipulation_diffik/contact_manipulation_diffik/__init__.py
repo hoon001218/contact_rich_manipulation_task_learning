@@ -10,6 +10,6 @@ gym.register(
     disable_env_checker=True,
     kwargs={
         "env_cfg_entry_point": f"{__name__}.env_cfg:DiffIKEnvCfg",
-        "rsl_rl_cfg_entry_point": f"{__name__}.env_cfg:DiffIKPPORunnerCfg",
+        "rsl_rl_cfg_entry_point": f"{__name__}.config.ur5e.agents.rsl_rl_ppo_cfg:DiffIKPPORunnerCfg",
     },
 )

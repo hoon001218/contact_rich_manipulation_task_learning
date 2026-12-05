@@ -30,9 +30,6 @@ CONTROL_PROJECTS = {
     "contact_manipulation_joint_position": (
         "Isaac-Contact-Manipulation-JointPosition-UR5e-v0", "JointPositionEnvCfg", "JointPositionPPORunnerCfg",
     ),
-    "contact_manipulation_diffik": (
-        "Isaac-Contact-Manipulation-DiffIK-UR5e-v0", "DiffIKEnvCfg", "DiffIKPPORunnerCfg",
-    ),
 }
 
 
@@ -148,8 +145,7 @@ def load_configs():
     controllers = {}
     for project, (_, env_cfg, agent_cfg) in CONTROL_PROJECTS.items():
         local = dict(namespace, JointPositionActionCfg=record,
-                     SensorRelativeDiffIKActionCfg=record, DifferentialIKControllerCfg=record,
-                     DIFF_IK_ACTION_CONTRACT="diffik", make_position_arm_drive=drive_namespace["make_position_arm_drive"])
+                     make_position_arm_drive=drive_namespace["make_position_arm_drive"])
         execute_classes(PROJECT.parent / project / project / "env_cfg.py", local)
         controllers[project] = (local[env_cfg], local[agent_cfg])
     return (namespace["UR5eContactManipulationEnvCfg"], baseline_runner,
@@ -170,15 +166,10 @@ class ExperimentConfigurationTests(unittest.TestCase):
                 position = freeze(env_cfg())
                 arm = position["actions"]["arm_action"]
                 self.assertEqual(arm["joint_names"], axes)
-                if project.endswith("joint_position"):
-                    self.assertEqual(arm, {
-                        "asset_name": "robot", "joint_names": axes, "preserve_order": True,
-                        "scale": 0.5, "use_default_offset": True,
-                    })
-                else:
-                    self.assertEqual(arm["body_name"], "ToolForceTorqueLink")
-                    self.assertEqual(arm["controller"]["ik_method"], "dls")
-                    self.assertTrue(arm["controller"]["use_relative_mode"])
+                self.assertEqual(arm, {
+                    "asset_name": "robot", "joint_names": axes, "preserve_order": True,
+                    "scale": 0.5, "use_default_offset": True,
+                })
                 drive = position["scene"]["robot"]["actuators"]["arm"]
                 self.assertEqual(drive["joint_names_expr"], axes)
                 self.assertEqual(drive["stiffness"]["wrist_3_joint"], 3032.4)
