@@ -164,6 +164,10 @@ class RewardsCfg:
             "angular_velocity_threshold": 0.05,
         },
     )
+    shelf_proximity = RewardTermCfg(
+        func=mdp.shelf_proximity, weight=-0.5,
+        params={"hand_margin": 0.005, "sensor_margin": 0.020, "wrist_margin": 0.020},
+    )
     target_collision = RewardTermCfg(
         func=mdp.target_collision, weight=-0.5,
         params={
