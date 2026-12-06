@@ -137,8 +137,10 @@ class RewardsCfg:
         func=mdp.blocker_relocation_distance_improvement, weight=0.0,
         params={"reference_speed": 4.0, "threshold": 0.01, "contact_exponent": 1.2},
     )
-    # Two held pads exceed the combined distance and alignment ceiling (3 + 1).
-    blocker_contact_hold = RewardTermCfg(func=BlockerContactHold, weight=3.0)
+    # Set held_contact_exponent to 1.0 for the linear baseline.
+    blocker_contact_hold = RewardTermCfg(
+        func=BlockerContactHold, weight=3.0, params={"held_contact_exponent": 1.2},
+    )
     blocker_pose_hold = RewardTermCfg(
         func=mdp.blocker_pose_hold, weight=0.0,   # 3.0
         params={"half_distance": 0.001, "success_confirmation_steps": 3},

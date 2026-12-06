@@ -1,6 +1,6 @@
 # 연구와 Isaac Lab 개발 맥락
 
-최종 갱신: **2026-11-20, Asia/Seoul**.
+최종 갱신 **2026-12-06, Asia/Seoul**.
 
 밀집 선반에서 Target 접근 공간을 확보하는 비파지 재배치 연구의 목적, 설계가
 바뀐 이유, 현재 구현과 검증 결과, 미결 질문을 유지한다. 새 대화와 개발 작업은
@@ -10,7 +10,216 @@
 이다. 해당 페이지의 연구 기준일은 2026-10-08이며, 2026-10-09에 다시 확인했다.
 이 문서는 그 맥락과 이후 이 저장소에서의 개발을 통합한다.
 
-## 최신 진입점 — 2026-11-20
+## 최신 진입점 — 2026-12-06
+
+연구 목표는 선반 정면에서 Target으로 이어지는 접근 공간에서 지정된 Blocker를 옮기는 것이다.
+상위 판단기가 Target과 이번에 옮길 Blocker를 지정한다. 정책은 전방에서 얻은 관측으로 재배치
+방향과 조작을 결정하며, 특정 목적지 좌표는 관측에 주어지지 않는다. 다중 촉각 접촉은 좌·우·앞
+경로를 활용하기 위한 수단으로 실험한다. 연구 가정과 도식은 [학습 방향](LEARNING_DIRECTION.md)에 있다.
+
+| 프로젝트 | 팔 명령 | 현재 쓰임 |
+|---|---|---|
+| `contact_manipulation_symmetric` | F/T 센서 기준 6축 OSC wrench | 기존 제어와 재배치 실험의 기준 |
+| `contact_manipulation_diffik` | F/T 센서 기준 6축 상대 pose | 현재 접촉 형성·유지 비교를 진행하는 독립 프로젝트 |
+| `contact_manipulation_joint_position` | 기본 자세에 `0.5 rad × raw`를 더한 관절 위치 | 로컬 Sweeping Policy 예제 방식의 비교 구현 |
+
+아래 값은 현재 소스 기본값, 날짜가 붙은 진단, 사용자와 정한 비교 조건을 함께 정리한다.
+실행 중인 학습의 설정은 당시 Git 버전과 해당 런의 `params/env.yaml`·`params/agent.yaml`을 기준으로
+판단한다. 11월 20일 이하는 당시 설계와 검증의 기록이다.
+
+### 12월 6일 — 로컬 DiffIK의 CUDA 실패와 Xid 69
+
+- 로컬 런 `2026-12-05_23-04-31`은 GPU RTX 3090, 드라이버 `580.173.02`, 1,024환경,
+  seed 42에서 실행했다. 유지 접촉 지수 `1.2`, Distance·Alignment·Hold `3/1/3`, Clearance·Relocation
+  `0/0`이 저장돼 있다. 12월 6일 `01:38:40 KST`에 2,171 iteration까지 TensorBoard가 기록됐고,
+  마지막 체크포인트는 `model_2150.pt`다. 마지막 value loss는 약 `0.00859`였고 중단 전 기록에서
+  loss·reward·std의 비유한 값은 확인되지 않았다. 당시 공통 장면 물체는 2개였다.
+  [저장된 학습 설정](../logs/rsl_rl/contact_manipulation_diffik/2026-12-05_23-04-31/params/env.yaml)
+- `01:38:43 KST`에 런과 같은 PID `724671`의 NVIDIA `Xid 69`가 기록됐다. 클래스 `0xC7C0`과
+  메서드 `0x01B0`은 `AMPERE_COMPUTE_B`의 `LAUNCH_DMA`에 해당한다. 콘솔에서는 PPO의
+  `value_loss.item()` 동기화 지점에서 `unspecified launch failure`가 보고됐다. Kit에서는
+  `01:38:44`에 종료를 시작했고, 그 뒤 PhysX allocator 경고가 남았다. 실패 명령을 발행한
+  구성요소는 미확정이다. 이번 기록과 12월 5일의 Xid 32 기록은 PID가 다른 별도 실행이다.
+  [커널 원문](../logs/diagnostics/diffik_xid69_2026-12-06/kernel.log) · [Kit 종료 로그](../logs/diagnostics/diffik_xid69_2026-12-06/kit_shutdown.log) · [NVIDIA Xid 분류](https://docs.nvidia.com/deploy/xid-errors/latest/analyzing-xid-catalog.html) · [Ampere 명령 정의](https://github.com/NVIDIA/open-gpu-doc/blob/master/classes/compute/clc7c0.h#L179-L189)
+- 저장된 체크포인트에서 같은 설정으로 재개할 수 있다. 재현되는 경우에는 콘솔·Kit·커널 시각을
+  같이 수집하고 `CUDA_LAUNCH_BLOCKING=1` 진단이나 단계별 동기화로 실패 구간을 좁힌다.
+  Torch 모델 컴파일과 시뮬레이션 CUDA graph 옵션은 독립적으로 비교한다.
+  [PyTorch CUDA 비동기 실행](https://docs.pytorch.org/docs/stable/notes/cuda.html#asynchronous-execution)
+- **13:37:53 KST 재발.** 로컬의 새 런 `2026-12-06_12-51-30`은 직전 Xid 69 런과 학습 설정이
+  같았다. 마지막 기록은 iteration 578, 마지막 체크포인트는 `model_550.pt`다. 같은 GPU에서 PID
+  `876176`에 `Xid 69`가 났고 클래스 `0xC7C0`, 메서드 `0x01B0`, Data `0x41`, ErrorCode
+  `0x53`이 01:38의 오류와 일치했다. Kit의 최초 관련 오류는 `NpScene.cpp`의 CUDA 719였다.
+  1 ms 뒤 PhysX context·DOF 속도 조회 오류가 이어졌다. 두 실행의 traceback 위치는 달랐고
+  최초 실패 작업은 아직 특정하지 못했다. [두 번째 커널 로그](../logs/diagnostics/diffik_xid69_2026-12-06_133753/kernel.log) · [두 번째 Kit 로그](../logs/diagnostics/diffik_xid69_2026-12-06_133753/kit_error.log) · [CUDA 719 정의](https://docs.nvidia.com/cuda/cuda-runtime-api/cuda_runtime_api/group__CUDART__TYPES.html)
+- 두 번째 런의 마지막 value loss는 `0.00593`, 과속 전이는 `0.266%`였고 저장 지표는 유한했다.
+  두 실행 모두 물체 두 개로 시작하는 단계였다. 최신 런에서 `Reset/layout_near_side`는
+  576–578 iteration에 `−1 → −0.5 → +1`로 바뀌었다. 이전 런에서도 2,166–2,167에 방향
+  전환을 기록했다. 장면 전환이 오류 직전의 공통 단서이며 스텝 단위의 인과관계는 미확정이다.
+  다음 진단에서는 공통 장면 reset, 물리 step·상태 조회, PPO update 경계를 동기화 로그로 확인한다.
+  [두 번째 학습 런](../logs/rsl_rl/contact_manipulation_diffik/2026-12-06_12-51-30)
+- **우회 비교 후보.** 같은 Xid 상세값은 10–11월 OSC 런에도 있었다. 11월 6일 OSC에서 모델
+  컴파일을 끈 대조는 iteration 183까지 진행됐고 사용자 요청으로 종료됐다. 약 21분의 기록으로
+  장시간 재발 여부는 확인하지 못했다. DiffIK의 첫 우회 후보는 `model_550.pt`에서 1,024환경과
+  보상 조건을 유지해 재개하고, Actor·Critic의 `compile_model`만 `false`로 두는 것이다. 이 플래그는
+  체크포인트 모델 계약에 포함되지 않는다. 재발하면 프로젝트의 `robot_start_cuda_graph`,
+  `transition_cuda_graph`, `support_cuda_graph`를 끄는 대조를 다음으로 둔다. 이 스위치는 CUDA
+  graph 재생을 우회하며 PhysX getter·setter와 센서 view 생성은 여전히 실행된다. 두 DiffIK 대조는
+  실행 전이다. [이전 Xid 69 검증](TRAINING_LOG.md#105-모델-컴파일-분리와-gpu-검증-2026-11-06)
+
+### 12월 6일 — 세 PC의 DiffIK 팔 과속 비교
+
+`hand_velocity`는 50 Hz의 정책 스텝 끝에서 UR5e 6관절 중 하나라도 `|q̇| > 1 rad/s`인지
+검사한다. `Episode_Termination/hand_velocity`는 환경별 마지막 종료에 과속이 포함됐는지를
+전체 환경에 대해 평균한 snapshot이다. `JointVelocity/ArmOverLimitFraction`은 유효한 정책
+전이 중 과속 비율이다. 아래 값은 구간의 iteration 로그 중앙값이며 Server와 Base는 TensorBoard가
+반환한 표본 기준이다. [종료 집계](../IsaacLab/source/isaaclab/isaaclab/managers/termination_manager.py) · [전이 집계](../src/contact_manipulation_diffik/contact_manipulation_diffik/mdp/events.py)
+
+| 런 | 비교 구간 | 과속 전이 | 과속 종료 snapshot |
+|---|---:|---:|---:|
+| Server `2026-12-05_22-25-07` | 21,407–22,407 | 1.12% | 84.4% |
+| Base `2026-12-05_15-16-48` | 20,947–21,865 | 0.98% | 76.2% |
+| 로컬 `2026-12-06_12-51-30` | 229–278 | 1.23% | 81.1% |
+
+Server·Base는 물체 추가가 시작된 5,000–6,000 부근에서 과속 전이 중앙값이 각각 0.25%,
+0.32%였으며, 최신 구간의 물체 수 평균은 약 19개·18개다. 로컬 최신 런은 `resume=false`로
+시작한 별개 런이다. 물체 2개인 0–49 iteration에서 과속 전이 중앙값이 96.5%, 평균 episode
+길이 로그의 중앙값은 1.04스텝이었다. 중단된 이전 로컬 런의 1,922–2,171에서는 물체 2개,
+과속 전이 0.42%, 종료 snapshot 51.1%였다. 초반 탐색의 과속과 밀집 장면에서의 재증가는
+각각 확인할 문제다. Server·로컬 최신 런의 Clearance·Relocation 로그는 0이며, Base에서는
+두 항 모두 비제로였다. 세 런의 종료 비율에는 배치 단계와 보상 조건의 차이가 함께 반영된다.
+[Server TensorBoard](http://192.168.0.36:6006/#scalars) · [Base TensorBoard](http://192.168.0.202:6006/#scalars) · [로컬 최신 런](../logs/rsl_rl/contact_manipulation_diffik/2026-12-06_12-51-30)
+
+세 런은 팔의 raw action을 직접 `0.5`로 스케일하는 방식과 일치한다. DiffIK의 DLS는 자세
+오차에서 관절 위치 목표를 풀며, 최종 drive에는 어깨·팔꿈치 3.14, 손목 6.28 rad/s의 시뮬레이션
+속도 한계가 설정돼 있다. 실제 속도 1 rad/s는 학습 종료 한계다. 후속 진단에서 같은 시작 자세와
+명령을 비접촉과 접촉 조건에 적용하고, 요청 TCP 변위·IK 관절 목표·실제 관절 속도·손과 환경의
+접촉 시점을 맞춰 본다. 비접촉에서도 큰 목표로 과속이 재현되면 관절 목표 변화량을 제한하는 안을
+비교하고, 접촉 시점에만 증가하면 drive와 접촉 반력을 중심으로 확인한다.
+[DiffIK 설정](../src/contact_manipulation_diffik/contact_manipulation_diffik/env_cfg.py) · [팔 drive 설정](../src/contact_manipulation_diffik/contact_manipulation_diffik/config/ur5e/scene.py)
+
+### 12월 4–5일 — 팔 접촉 과속 진단과 DiffIK 비교
+
+- **OSC 접촉 과속을 재현했다.** 동일한 시작 자세와 센서 기준 wrench를 적용한 대표 캔 시험에서
+  UR5e 6관절의 최대 절대속도는 자유 이동 `0.900 rad/s`, 물체 접촉 `1.303 rad/s`였다. 캔 접촉은
+  `0.66초`, 정책 주기에서 처음 `1 rad/s`를 넘은 시점은 `0.78초`였고 선반 반력은 `0`이었다.
+  같은 명령으로 캔 위치만 바꾼 손바닥·손끝 대조에서도 각각 `1.310`, `1.287 rad/s`였다. 손끝 접촉의
+  과속 회피 여부는 접촉 조건에 따라 달라지며, 밀집 장면의 조기 종료와 왼쪽 편향의 기여도는 미확정이다.
+  [자유 이동·접촉 비교 영상](videos/osc_contact_overspeed_2026-12-04/osc_contact_comparison.mp4) · [손바닥·손끝 영상](videos/osc_contact_overspeed_2026-12-04/palm_vs_fingertip.mp4) · [원자료](videos/osc_contact_overspeed_2026-12-04/measurements.json)
+- **DiffIK를 독립 패키지로 분리했다.** Isaac Lab의 상대 pose+DLS(`lambda_val=0.05`)를 사용하며,
+  제어점은 F/T 센서 원점이다. 센서 축의 3축 위치·3축 회전 벡터를 로봇 기준으로 변환하고, 관절
+  목표를 PD drive로 추종한다. 초기형은 UR5e 기준의 축별 상한을 썼고, 현재형은 공식 예제와 유사하게
+  raw action에 `0.5`를 직접 곱한다. Raw 1의 명령은 각 이동축 `0.5 m`, 각 회전축 `0.5 rad`이며
+  유한한 팔 action은 이 변환으로 얻은 상대 pose로 전달한다. 현재 PPO는 rollout 36, 할인율
+  `0.95`, adaptive learning rate 초기값 `0.001`, 초기 action std `1.0`을 사용한다. 공유 에셋과
+  Isaac Lab을 사용하며, train/play와 MDP는 DiffIK 프로젝트 내부에 있다. 체크포인트를 비교할 때는
+  당시 제어 스케일과 모델 readout을 확인한다. [DiffIK 실행·설정](../src/contact_manipulation_diffik/README.md)
+- **실행 오류 기록.** 12월 4일 DiffIK 비교 런에서 reset 경로의 CUDA launch failure가 보고됐다.
+  12월 5일 `05:26:27 KST`에는 로컬 커널에 Python PID와 함께 NVIDIA Xid 32가 남았다. CUDA의
+  비동기 실패가 처음 발생한 호출은 미확정이다. 재발 시 Kit 첫 오류, 커널 시각·PID, 런 설정과
+  GPU·드라이버 정보를 대조한다. [로컬 Xid 원자료](../logs/diagnostics/diffik_xid32_2026-12-05/kernel.log)
+- **현재 접촉 보상 비교.** 기본 실험에서 Clearance·Relocation과 두 마무리 보상 weight는 `0`이다.
+  Symmetric의 기본 Distance·Alignment·Hold는 `5.0 / 1.0 / 3.0`이다. 이전 전체 조작 비교를
+  다시 켤 때는 Clearance `37.5`, Relocation `56.25`를 명시한다.
+  서버에 돌릴 선형 기준과 로컬 거듭제곱 비교 모두 Distance `3.0`, Normal Alignment `1.0`,
+  Contact Hold `3.0`을 사용한다. 선형은 `3.0 × (H + 0.5N)`, 로컬은 `3.0 × (H^1.2 + 0.5N)`이다.
+  `H`는 이전 스텝부터 유지된 접촉 패드 수, `N`은 새 접촉 패드 수다. Reward Manager가 50 Hz에서
+  매 스텝 `0.02초`를 곱한다. `env.rewards.blocker_contact_hold.params.held_contact_exponent=1.0`으로
+  선형 기준을 복원한다. 수식·Target 보호 gate·원시 접촉 수 보존을 CPU에서 검사했다. 정책 성능은
+  학습 후 평가한다. 같은 배치 난이도에서 2개·4개 이상 패드의 연속 접촉 시간과 팔 과속·Target 이동
+  종료를 비교한다. 비선형 Hold 로그에서 기존 선형 역산으로 평균 접촉 개수를 구할 수 없다.
+  [DiffIK 보상 설정](../src/contact_manipulation_diffik/contact_manipulation_diffik/shelf_manipulation_env_cfg.py)
+- **최근 비교 런의 해석.** 로컬 `2026-12-05_13-05-23`은 축별 상한을 쓴 DiffIK에서 Clearance·
+  Relocation을 활성화한 런이다. Server `2026-12-04_20-29-38`은 접촉 형성 실험이고, Base
+  `2026-12-05_15-16-48`은 action 로그에서 direct `0.5` 스케일과 양의 Clearance·Relocation이 확인됐다.
+  Base의 전체 환경 설정은 별도 확인이 필요하다. 로컬 4,996–5,995 iteration의 `Episode_Reward`
+  중앙값은 Distance `+0.3086`, Alignment `+0.0330`, Hold `+0.0042`, Hand 경계 비용 `−0.0916`,
+  Target 이동 비용 `−0.0227`이었다. 이 값은 종료 episode의 항별 누적 보상을 설정된 최대 길이
+  `8초`로 나눈 로그다. 적은 접촉과 큰 경계 비용이 같은 구간에 관찰됐으며, 어느 동작이 비용을 더
+  냈는지는 접촉 시점과 action을 맞춰 봐야 한다. [로컬 비교 런](../logs/rsl_rl/contact_manipulation_diffik/2026-12-05_13-05-23)
+- **학습 지표와 재생 방법.** `Task_Rate/valid_success`는 종료 시 유효 성공인 episode의 누적 비율이다.
+  최근 구간은 `Task_Count`의 유효 성공 증가분을 완료 episode 증가분으로 나눠 계산하고, 현재 정책은
+  같은 난이도의 재생으로 평가한다. Raw/applied action과 채널별 std를 구분해 Hand 포화가 탐색에
+  미치는 영향을 본다. Play의 `--video --video_length N`은 정책 스텝 N개의 영상 한 편을 만들며,
+  `--real-time`은 가능할 때 시뮬레이션 시간에 맞춰 재생한다. 같은 seed의 재생과 여러 seed의 새
+  장면 평가를 구분한다. [누적 지표 집계](../src/contact_manipulation_diffik/contact_manipulation_diffik/mdp/events.py) · [DiffIK 재생 옵션](../src/contact_manipulation_diffik/scripts/play.py)
+
+### 11월 25일–12월 4일 — 난이도·관측·손 제어 변경
+
+- **장면 난이도는 가능한 재배치 경로로 정의한다.** Blocker에 가까운 Access 경계와 반대 경계의
+  상태를 `direct`(옆으로 바로 이동), `front`(앞 공간을 거쳐 이동), `blocked`(경로 없음)로 평가한다.
+  쉬움은 가까운 쪽 `direct`가 가능한 3조합, 어려움은 가까운 쪽이 막히고 반대쪽으로 앞을 거쳐야
+  하는 1조합, 중간은 그 사이 4조합이다. 양쪽이 막힌 조합은 생성하지 않는다. 목표 쪽 전방은
+  관측과 조작을 위해 비워 둔다. 경로를 구분하는 장애물은 학습 에셋에서 선택한다. 난이도별 30개씩
+  총 90개의 top view를 생성했고 생성 시간 중앙값은 쉬움 `30.0 ms`, 중간 `37.2 ms`, 어려움
+  `32.8 ms`였다. [난이도 생성기](../src/contact_manipulation_symmetric/contact_manipulation_symmetric/mdp/layout_generator.py) · [로컬 90개 배치 기록](../outputs/contact_manipulation_symmetric/layout_curriculum/manifest.json)
+- **Access와 Relocation 기하.** 난이도 생성기의 Access 폭은 `max(Target 정면 폭, Hand 최대 폭)
+  + 2 × 여유`로 정한다. Hand 폭 기준은 `0.202 m`이고, 평가용 Access는 선반 뒷벽까지 연결된다.
+  Relocation은 Blocker 중심에서 생성 시 확보한 목적지와 그 전방 통로의 합집합까지의 최소 거리를
+  사용한다. 거리 감소량 기준은 `4.0 m/s × 0.02초 = 80 mm`다. 예약 밖 공간도 포함하는 후속 안은
+  Blocker footprint가 들어갈 수 있고 Access에서 연결되는 공간을 검증한 뒤 비교한다.
+  [배치·영역 구현](../src/contact_manipulation_symmetric/contact_manipulation_symmetric/mdp/events.py) · [거리 정규화 근거](UR5E_RELOCATION_REFERENCE_DISTANCE.md)
+- **현재 커리큘럼.** 최초 5,000 iteration은 Target·Blocker와 양쪽 `direct` 경로만 둔다. 이후
+  15,000까지 난이도 확률을 `85/10/5% → ⅓/⅓/⅓`로 보간한다. 새 공통 장면마다 독립적으로
+  난이도를 뽑고 가까운 경계는 좌우 균등으로 샘플링한다. 필수 경로 장애물을 먼저 놓은 뒤 목표
+  수량 15–25개까지 채울 배경 물체의 비율을 같은 구간에서 늘린다. 부분 reset은 공통 장면을
+  공유하며, seed와 장면 번호가 같으면 공통 장면 순서를 재현할 수 있다. Play는 기본적으로
+  체크포인트 시점의 배치 단계를 사용한다. `env.layout_two_object_warmup_iterations=0`은 초기 모델을
+  전체 밀도에서 평가할 때 사용한다. 12월 1일의 즉시 밀집 전환·45,000 균등안은 당시 시험 설정이다.
+  [현재 커리큘럼 구현](../src/contact_manipulation_symmetric/contact_manipulation_symmetric/mdp/curriculums.py) · [12월 1일 검증](TRAINING_LOG.md#194-2026-12-01--초기-두-물체-커리큘럼과-후속-실험-후보)
+- **주변 물체용 Attention을 12월 2일에 추가했다.** 현재 Symmetric과 DiffIK의 독립 Actor·Critic은
+  각각 같은 192D scene readout 구조를 사용한다. 기존 Target·Blocker query의 64D씩에 학습 가능한
+  주변 물체 전용 query의 64D를 붙인다. 전용 query에는 Target·Blocker와 빈 슬롯을 마스킹하고,
+  주변 물체가 0개면 출력은 0이다. 과거 128D `attention`, 320D `full`은 보존돼 있다. 두 모델은
+  동일한 232D 관측을 받는다. 현재 `actor_vision_update_interval=0`은 reset에서 비전을 갱신하고,
+  `10`은 50 Hz 정책에서 매 10스텝마다 갱신하는 비교 설정이다. 192D가 밀집 장면에서 실제로
+  회피와 방향 선택을 개선하는지는 동일 배치·학습 조건에서 비교할 문제다.
+  [모델 구현](../src/contact_manipulation_symmetric/contact_manipulation_symmetric/config/ur5e/agents/model.py) · [현재 PPO 설정](../src/contact_manipulation_symmetric/contact_manipulation_symmetric/config/ur5e/agents/rsl_rl_ppo_cfg.py)
+- **Hand 초기 자세와 경계 비용.** 11월 25일에 엄지 1→엄지 2→나머지 손가락 순으로 허용 후보를
+  GPU에서 검사하는 랜덤화를 적용했다. 64환경의 전체·부분 reset 288개를 검증했다. 이후 고정
+  중립과 완전 펴기(raw `−2`)를 비교했고 12월 1일에 raw `0`(URDF 연동 범위의 중간)으로 복원했다.
+  랜덤화 기본값은 `False`이며 구현은 보존했다. Hand action은 scale `0.5`의 ToLimits를 사용해 raw
+  `±2`에서 포화된다. Hand raw L2를 시험한 뒤 경계 밖 초과량을 합산하는 비용을 사용한다. 현재
+  `soft_limit_fraction=1.0`, weight `−0.02`다. 12월 3–4일에 joint velocity와 action rate 비용을
+  UR5e 6관절·6채널 기준으로 좁혔다. `hand_velocity` 종료도 UR5e 관절 `|속도| > 1 rad/s`를 검사한다.
+  [Hand 랜덤화 검증](TRAINING_LOG.md#187-2026-11-25--symmetric-학습-reset에서-gpu-조건부-hand-랜덤화) · [현재 Symmetric 보상·종료](../src/contact_manipulation_symmetric/contact_manipulation_symmetric/shelf_manipulation_env_cfg.py)
+
+### 11월 20–30일 — 성공 이후 보상과 접촉 보상 검토
+
+- **특이점 조건을 11월 22일에 다시 연결했다.** 11월 20일에는 실행 중 특이점 종료를 끄고 초기
+  IK의 특이점 검사를 유지했다. 이후 `fefc1e6`에서 같은 `singularity` term 활성 여부가 초기 IK의
+  특이점 검사에도 반영되도록 복원했다. 현재 기본 설정에서 이 term은 주석 상태이며 IK의 충돌
+  검사와 별개다. 사용자 제공 성공 런 `2026-11-19_18-49-12`의 저장 설정은 커밋 `af416b4`, seed
+  `42`, 128D, 특이점 종료 활성, 스폰 유격 `0.1 mm`였다. 당시 Distance·Alignment·Hold는 `5/1/3`,
+  Clearance·Relocation은 `30/30`이었다. 특이점 종료와 겹침 보정 상한만 맞춘 실험에서는 그 런의
+  Hand 다양성이 재현되지 않았다. 같은 커밋·런 설정으로 시작한 재현과 초기 탐색의 분산을 구분해 본다.
+  [초기 IK 조건 구현](../src/contact_manipulation_symmetric/contact_manipulation_symmetric/mdp/events.py)
+- **성공 후 마무리 보상.** 11월 22일 커밋의 초기 구현은 유효 성공 후 Distance·Contact Hold·
+  Alignment를 최대치로 지급했다. 이후 조작 보상 수식을 유지하고 두 마무리 항을 별도 gate에
+  연결했다. 확인 길이는 11월 24일에 3스텝으로 도입했고 25일에 26스텝으로 늘렸다. 유효 성공과
+  촉각 접촉이 26스텝(`0.52초`) 연속이면 열리며, 성공을 유지하면 손을 떼어도 열린 상태가 유지된다.
+  성공을 잃으면 다시 확인한다. `blocker_pose_hold`는 연속 스텝 사이 대응 OBB 8코너의 평균
+  변위가 1 mm일 때 절반인 지수 점수다. `eef_access_front`는 이 점수에 F/T 센서 원점과 선반
+  앞쪽 Access 중앙 목표 사이의 XY 근접도를 곱한다. `finish_contact_confirmation_steps>0`이면
+  각 reward의 `success_confirmation_steps` 대신 이 연속 접촉 기준을 사용한다. 현재 두 weight는
+  0이다. 조작이 충분히 학습된 뒤 마무리 항을 활성화하는 커리큘럼은 후속 비교 후보다.
+  [실험 이력](TRAINING_LOG.md#183-2026-11-20--성공-상태에서-blocker-자세-유지-보상-적용) · [마무리 수식](../src/contact_manipulation_symmetric/contact_manipulation_symmetric/mdp/rewards.py)
+- **Normal Alignment와 감싸기.** 11월 26일 최근접 표면 법선 비교 후, 27일에 Blocker 중심을
+  향하는 비손끝 12패드의 평균과 weight `1.0`을 기본값으로 복원했다. 표면 기준 함수는 보존했다.
+  고정 캔·컵·크래커 상자에서 감기 전 대비 정렬 점수는 감소했지만 실제 유지 접촉은 3–4개였다.
+  컵에서는 세 패드가 접촉한 두 후보 중 엄지 대립 자세가 대립 없는 자세보다 정렬 점수가 낮았다.
+  Alignment 증량 전에 감싸기 준비 자세가 실제 다중 접촉 증가로 연결되는지 확인한다.
+  [접근부터 감싸기까지](TRAINING_LOG.md#190-2026-11-26--접근부터-감싸기까지의-보상-타임라인) · [컵 엄지 대립 비교](TRAINING_LOG.md#191-2026-11-26--컵에서-접촉을-유지하는-자세의-normal-alignment-탐색)
+- **재배치 가중치와 이상치.** 11월 27일에 양의 Clearance·Relocation 개선량에 곱하는 현재 접촉
+  수를 `n^1.2`로 변경했다. Clearance의 기준 품질은 `1 − 현재 겹침 / 초기 겹침`이다. 양의
+  변화만 보상하므로 이미 확보한 면적을 잃고 다시 얻는 왕복에서
+  반복 수익이 생길 수 있다. `2026-11-29_17-22-24`의 13,275 iteration Clearance `80,742.43`은
+  별개 이상치로 보존한다. 초기 겹침 `A₀`가 작을 때의 증폭은 가능한 원인이며 당시 원시 면적이
+  기록되지 않아 확정하지 못했다. 재발 시 스텝별 `A₀`, 현재·직전 겹침, 접촉 수, 장면 seed를
+  대조한다. 왼쪽으로 주변 물체를 밀거나 앞쪽 우회를 피하는 현상은 초기 노출, 장면 표현, 주변
+  물체 비용, 접촉 과속이 각각 기여할 수 있다. 좌우를 대응시킨 장면과 앞쪽 우회가 필요한 장면에서
+  접촉 전후 과속, 실제 Blocker 이동, 주변 물체 변위를 함께 평가한다. [Clearance 이상치 연구 기록](TRAINING_LOG.md#193-2026-11-30--특정-장면의-clearance-이상치)
+
+### 11월 20일까지의 기록
 
 **2026-11-20 — Symmetric Hand 분리 보정 상한 5.0 m/s 적용.**
 Hand URDF의 기본 상한을 0.1에서 5.0 m/s로 변경했다. 이전과 같은 지지판 위 캔을
@@ -44,7 +253,8 @@ Blocker를 치운 뒤에도 계속 밀거나 잡는 행동이 관찰됐다. 재�
 1,024환경에서 스폰 유격 0.1 mm와 1.0 mm를 비교했으며, 로봇 접촉 없는 전체·부분 reset에서
 두 조건 모두 낙하 0건이었다. 고정 구에 대한 손 접촉 시험은 물리 100/200 Hz, 손 닫기 1/4초를
 비교해 접촉점과 반력을 기록했다. 동적 Blocker에서의 관통은 미확정이다. 학습·재생의
-`singularity` 종료 기본값은 껐고, 초기 IK에서는 margin 0.005 초과 기준을 적용한다.
+`singularity` 종료 기본값은 당시 껐고, 초기 IK에서는 margin 0.005 초과 기준을 적용했다.
+11월 22일 이후 동작은 위의 특이점 조건 기록을 따른다.
 그래프·영상과 실험 한계는 [학습 기록 178절](TRAINING_LOG.md#178-2026-11-20--관통-재현과-실행-중-특이점-종료-분리)에 있다.
 
 **2026-11-19 — Symmetric Hand 초기 자세를 raw action 0에 맞춤.**
@@ -3230,16 +3440,18 @@ checkpoint는 `outputs/contact_rearrangement/native_flow_validation/model_1.pt`�
 
 ## 10. 이 맥락을 갱신하는 방법
 
-개발 진행, 중요한 연구 결정·사용자 교정·검증 결과가 생기면 이 문서에 반영한다.
-대화 전문을 누적하거나 질문마다 별도 보고서로 분리하지 않는다.
+주요 코드·설정 변경, 사용자가 확정한 연구 결정, 다음 실험에 영향을 주는 검증 결과는 **같은 작업에서
+최종 응답 전에** 이 문서에 반영한다. 학습 로그 분석에서 재현할 단서나 미결 가설을 발견한 경우에도
+해당 런과 함께 기록한다.
 
-- **현재 상태부터 수정:** 1절과 해당 설계·구현 절을 먼저 갱신한다. 과거 문장을 그대로 두고 로그만 추가하지 않는다.
-- **이유와 이전 상태 보존:** 무엇을 선택했고 왜 바꿨는지, 이전 선택이 폐기·대체·보류 중 무엇인지 간결하게 남긴다.
-- **제안의 상태 유지:** 승인 전에는 미채택으로 두고 사용자 확인 질문을 도입 승인으로 승격하지 않는다.
-- **검증 근거 기록:** 날짜, 코드/명령, 버전·환경·asset, 검사 범위와 결과를 남긴다. 미실행 계획을 성공 결과로 기록하지 않는다.
-- **주기와 상태 일관성 확인:** Scene, action/observation, reward, termination, reset 간 전제를 확인한다. 복제 환경의 부분 reset과 actor 입력의 GT 유출도 해당 구현에서 확인한다.
-- **세부 문서 연결:** 실행·asset 설정은 패키지 README, 큰 MDP/실험 명세는 관련 세부 문서로 연결하고 여기에는 현재 판단을 복원할 핵심을 유지한다.
-- **출처 충돌 처리:** 나중의 명시적 사용자 변경을 우선하고 연구 작업안·실제 코드·과거 자료의 차이를 적는다. Notion과 로컬 문서의 동기화는 별도 요청 범위에 따라 수행한다.
+- 최신 진입점과 해당 설계 절을 먼저 갱신한다. 문서 상단 날짜도 함께 맞추고, 이전 결정은 적용 당시
+  날짜와 대체된 이유를 남긴다.
+- 적용한 프로젝트, 변경값, 기준 조건, 실험 범위를 기록한다. 학습 런의 설정은 당시 커밋과 저장된
+  YAML을 기준으로 읽는다. 계획·코드 반영·검증 결과는 각 상태가 드러나게 적는다.
+- 관측·제어·reward·termination·reset에 걸친 변경은 서로의 전제와 검증 범위를 함께 적는다.
+  명령, 표, 영상과 원자료는 패키지 README 및 `TRAINING_LOG.md`의 해당 항목에 연결한다.
+- 작업을 마치기 전에 코드와 최신 진입점의 주요 값이 맞는지 확인한다. 문서와 소스가 다르면 현재
+  기본값과 당시 런의 값이 각각 어디에 적용되는지 적는다. Notion 동기화는 별도 요청 범위를 따른다.
 
 ## 11. 기준 자료
 
