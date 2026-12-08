@@ -636,7 +636,7 @@ class TaskContactSensor(ContactSensor):
 
 
 class BlockerContactHold(ManagerTermBase):
-    """Native reward term: half credit for new contact, full credit for holding.
+    """Reward maintained Blocker contacts and give half credit to new contacts.
 
     RewardManager owns episode-history resets. Observation remains the original
     any-object binary contact; only this privileged reward reads pair forces.
@@ -680,10 +680,12 @@ class BlockerContactHold(ManagerTermBase):
         # Keep the global timestamp: resetting one row cannot advance another
         # row's contact history or re-read the previous episode's last sample.
 
-    def __call__(self, env, threshold=0.01, *, stop_on_success=False):
+    def __call__(self, env, threshold=0.01, *, stop_on_success=False, held_contact_exponent=1.0):
         from .events import get_task_state
         from .rewards import blocker_contact_hold
 
+        if not math.isfinite(held_contact_exponent) or held_contact_exponent <= 0.0:
+            raise ValueError("Held contact exponent must be finite and positive.")
         state = get_task_state(env)
         # A timeline PLAY recreates sensor views without necessarily resetting
         # the environment. Reconnect from the retained host ID in that case.
@@ -703,7 +705,10 @@ class BlockerContactHold(ManagerTermBase):
             self.last_step = env.common_step_counter
         # Keep consecutive samples current across both reward phases.
         eligible = (state.target_protected & ~state.success) if stop_on_success else state.target_protected
-        return (self.held_count + 0.5 * self.new_count) * eligible
+        held_score = self.held_count
+        if held_contact_exponent != 1.0:
+            held_score = held_score.pow(held_contact_exponent)
+        return (held_score + 0.5 * self.new_count) * eligible
 
 
 def make_tactile_contact_cfg(body_names: tuple[str, ...]) -> ContactSensorCfg:

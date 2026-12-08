@@ -101,6 +101,7 @@ def main(env_cfg, agent_cfg):
     layout_phase, object_count_phase = prepare_scene_curriculum(
         env_cfg, agent_cfg, completed_iterations=checkpoint_completed_iterations(saved_checkpoint), advance=False,
     )
+    env_cfg.curriculum.progress_rewards = None
     if layout_phase is not None:
         if env_cfg.layout_curriculum_resume_steps < env_cfg.layout_two_object_warmup_end_step:
             print("[INFO] Playback layout: Target + Blocker only, both side routes open.", flush=True)

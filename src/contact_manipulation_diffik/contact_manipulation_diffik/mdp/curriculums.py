@@ -1,4 +1,4 @@
-"""Shared-scene layout and legacy object-count curriculum schedules."""
+"""Schedules for task rewards and shared-scene layout."""
 
 from dataclasses import replace
 import math
@@ -25,6 +25,59 @@ def checkpoint_completed_iterations(checkpoint):
     if checkpoint is None:
         return 0
     return _nonnegative_integer(checkpoint.get("iter"), "checkpoint 'iter'") + 1
+
+
+def progress_reward_fraction(start_iteration, end_iteration, *, completed_iterations):
+    """Linearly scale the configured progress rewards by completed rollouts."""
+    start = _nonnegative_integer(start_iteration, "progress_rewards.start_iteration")
+    end = _nonnegative_integer(end_iteration, "progress_rewards.end_iteration")
+    completed = _nonnegative_integer(completed_iterations, "completed_iterations")
+    if end <= start:
+        raise ValueError("The progress reward curriculum must end after it starts.")
+    return min(max(completed - start, 0), end - start) / (end - start)
+
+
+def progress_reward_curriculum(
+    env, env_ids, *, start_iteration, end_iteration,
+    num_steps_per_env=None, resume_completed_iterations=0, target_weights=None,
+):
+    """Update the two progress terms globally from the training rollout clock."""
+    del env_ids
+    if num_steps_per_env is None:
+        return None  # The training entry point binds the rollout clock and weights.
+    completed = resume_completed_iterations + env.common_step_counter // num_steps_per_env
+    fraction = progress_reward_fraction(start_iteration, end_iteration, completed_iterations=completed)
+    manager = env.reward_manager
+    for name, target in target_weights.items():
+        term = manager.get_term_cfg(name)
+        weight = target * fraction
+        if term.weight != weight:
+            manager.set_term_cfg(name, term.replace(weight=weight))
+    return fraction
+
+
+def prepare_progress_reward_curriculum(env_cfg, agent_cfg, *, completed_iterations):
+    """Bind the declared curriculum to the runner before the first environment reset."""
+    term = env_cfg.curriculum.progress_rewards
+    if term is None:
+        return 1.0
+    fraction = progress_reward_fraction(
+        term.params["start_iteration"], term.params["end_iteration"],
+        completed_iterations=completed_iterations,
+    )
+    rollout_steps = _nonnegative_integer(agent_cfg.num_steps_per_env, "num_steps_per_env")
+    if rollout_steps == 0:
+        raise ValueError("The progress reward curriculum requires a positive rollout length.")
+    targets = {}
+    for name in ("clearance", "blocker_relocation"):
+        reward = getattr(env_cfg.rewards, name)
+        if reward is not None:
+            targets[name] = reward.weight
+    term.params.update(
+        num_steps_per_env=rollout_steps, resume_completed_iterations=completed_iterations,
+        target_weights=targets,
+    )
+    return fraction
 
 
 def layout_difficulty(near_status, far_status):

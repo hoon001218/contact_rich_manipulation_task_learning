@@ -64,7 +64,7 @@ from isaaclab_tasks.utils.hydra import hydra_task_config
 import contact_manipulation_diffik  # Register the local task after AppLauncher.
 from contact_manipulation_diffik.config.ur5e.agents.ppo import load_checkpoint
 from contact_manipulation_diffik.mdp.curriculums import (
-    checkpoint_completed_iterations, prepare_scene_curriculum,
+    checkpoint_completed_iterations, prepare_progress_reward_curriculum, prepare_scene_curriculum,
 )
 from contact_manipulation_diffik.mdp.events import SensorMonitoringLogger, TensorboardSensorMonitor
 
@@ -110,6 +110,28 @@ def sync_time_penalty_curriculum(env, env_cfg, *, completed_iterations=0, num_st
     manager.compute()
 
 
+class ProgressRewardCurriculumWrapper(RslRlVecEnvWrapper):
+    """Call the registered progress term at rollout boundaries during the ramp."""
+
+    def __init__(self, env, *, clip_actions):
+        super().__init__(env, clip_actions=clip_actions)
+        self._progress_term = self.unwrapped.curriculum_manager.cfg.progress_rewards
+        params = self._progress_term.params
+        self._rollout_steps = params["num_steps_per_env"]
+        start = params["start_iteration"]
+        completed = params["resume_completed_iterations"]
+        self._next_update_step = max(1, start + 1 - completed) * self._rollout_steps
+
+    def step(self, actions):
+        steps = self.unwrapped.common_step_counter
+        if steps >= self._next_update_step:
+            rollouts = steps // self._rollout_steps
+            term = self._progress_term
+            fraction = term.func(self.unwrapped, None, **term.params)
+            self._next_update_step = math.inf if fraction == 1.0 else (rollouts + 1) * self._rollout_steps
+        return super().step(actions)
+
+
 @hydra_task_config(args_cli.task, args_cli.agent)
 def main(env_cfg, agent_cfg):
     """Configure, create, wrap, and train with the standard managers and runner."""
@@ -140,6 +162,9 @@ def main(env_cfg, agent_cfg):
     resume_completed = checkpoint_completed_iterations(
         torch.load(resume_path, map_location="cpu", weights_only=False) if resume_path is not None else None,
     )
+    initial_progress = prepare_progress_reward_curriculum(
+        env_cfg, agent_cfg, completed_iterations=resume_completed,
+    )
     layout_phase, object_count_phase = prepare_scene_curriculum(
         env_cfg, agent_cfg, completed_iterations=resume_completed,
     )
@@ -154,7 +179,10 @@ def main(env_cfg, agent_cfg):
                 step_trigger=lambda step: step % args_cli.video_interval == 0,
                 video_length=args_cli.video_length, disable_logger=True,
             )
-        env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
+        if initial_progress < 1.0:
+            env = ProgressRewardCurriculumWrapper(env, clip_actions=agent_cfg.clip_actions)
+        else:
+            env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
         runner = OnPolicyRunner(env, agent_cfg.to_dict(), log_dir=str(log_dir), device=agent_cfg.device)
         runner.add_git_repo_to_log(__file__)
         if resume_path is not None:
@@ -164,6 +192,9 @@ def main(env_cfg, agent_cfg):
         completed = int(runner.current_learning_iteration) + 1 if resume_path is not None else 0
         if completed != resume_completed:
             raise RuntimeError("Loaded checkpoint clock differs from the scene curriculum's initial clock.")
+        # The native runner starts from this label. Do not repeat the loaded
+        # rollout's label, which would undercount progress after another resume.
+        runner.current_learning_iteration = completed
         sync_time_penalty_curriculum(
             env, env_cfg, completed_iterations=completed, num_steps_per_env=agent_cfg.num_steps_per_env,
         )
@@ -175,6 +206,11 @@ def main(env_cfg, agent_cfg):
             target_weight = env_cfg.curriculum.time_penalty.params["weight"]
             print(f"[INFO] Time penalty: 0 -> {target_weight} at iteration {time_penalty_start_iteration}"
                   f" (completed rollouts: {completed}; applied at reset).", flush=True)
+        if env_cfg.curriculum.progress_rewards is not None:
+            params = env_cfg.curriculum.progress_rewards.params
+            print(f"[INFO] Clearance and Relocation weight fraction: 0 at {params['start_iteration']}, "
+                  f"1 at {params['end_iteration']} completed rollouts (launch at {completed}, "
+                  f"fraction={initial_progress:.4f}).", flush=True)
         if object_count_phase is not None:
             start, end = object_count_phase
             print(f"[INFO] Scene object curriculum: Target + Blocker only through iteration {start}; "

@@ -113,13 +113,13 @@ class RewardsCfg:
     """Raw task scores/costs, integrated by the native RewardManager."""
 
     # clearance = RewardTermCfg(func=mdp.clearance, weight=12.0)
-    # Grasp-only ablation. Restore clearance=37.5 and blocker_relocation=56.25 for the full task.
+    # Set clearance.weight and blocker_relocation.weight to 0.0 for the grasp-only ablation.
     # Use contact_exponent=1.0 on both progress terms to restore linear pad weighting.
     clearance = RewardTermCfg(
-        func=mdp.clearance_contact_improvement, weight=0.0, params={"contact_exponent": 1.2},
+        func=mdp.clearance_contact_improvement, weight=37.5, params={"contact_exponent": 1.2},
     )
     blocker_distance = RewardTermCfg(
-        func=mdp.blocker_distance, weight=5.0, params={"decay": 10.0},
+        func=mdp.blocker_distance, weight=3.0, params={"decay": 10.0},
     )
     blocker_normal_alignment = RewardTermCfg(
         func=mdp.blocker_normal_alignment, weight=1.0,
@@ -134,10 +134,13 @@ class RewardsCfg:
     #     func=mdp.blocker_relocation, weight=3.0, params={"decay": 10.0},
     # )
     blocker_relocation = RewardTermCfg(
-        func=mdp.blocker_relocation_distance_improvement, weight=0.0,
+        func=mdp.blocker_relocation_distance_improvement, weight=56.25,
         params={"reference_speed": 4.0, "threshold": 0.01, "contact_exponent": 1.2},
     )
-    blocker_contact_hold = RewardTermCfg(func=BlockerContactHold, weight=3.0)
+    # Set held_contact_exponent to 1.0 for the linear baseline.
+    blocker_contact_hold = RewardTermCfg(
+        func=BlockerContactHold, weight=3.0, params={"held_contact_exponent": 1.2},
+    )
     blocker_pose_hold = RewardTermCfg(
         func=mdp.blocker_pose_hold, weight=0.0,   # 3.0
         params={"half_distance": 0.001, "success_confirmation_steps": 3},
@@ -160,6 +163,10 @@ class RewardsCfg:
             "linear_velocity_threshold": 0.005,
             "angular_velocity_threshold": 0.05,
         },
+    )
+    shelf_proximity = RewardTermCfg(
+        func=mdp.shelf_proximity, weight=-0.5,
+        params={"hand_margin": 0.005, "sensor_margin": 0.020, "wrist_margin": 0.020},
     )
     target_collision = RewardTermCfg(
         func=mdp.target_collision, weight=-0.5,

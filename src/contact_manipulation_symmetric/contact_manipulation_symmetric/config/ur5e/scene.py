@@ -1119,6 +1119,10 @@ class RobotPoseModel:
         shelf_path = env.scene.cfg.shelf.prim_path.format(ENV_REGEX_NS=origin_path).replace(
             env.scene.env_regex_ns, origin_path, 1
         )
+        shelf_body_path = str(env.scene["shelf"].root_physx_view.prim_paths[0])
+        shelf_transform = _gf_column(xforms.GetLocalToWorldTransform(stage.GetPrimAtPath(shelf_body_path)))
+        model.shelf_root_position = shelf_transform[:3, 3]
+        model.shelf_root_rotation = _rotation_part(shelf_transform)
         model.shelf_boxes = []
         for prim in Usd.PrimRange(stage.GetPrimAtPath(shelf_path), Usd.TraverseInstanceProxies()):
             if not prim.HasAPI(UsdPhysics.CollisionAPI):

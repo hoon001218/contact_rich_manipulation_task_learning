@@ -15,6 +15,7 @@ from isaaclab.sensors import FrameTransformerCfg
 from isaaclab.utils import configclass
 
 from . import mdp
+from .mdp.curriculums import progress_reward_curriculum
 from .mdp.events import MdpCfg, SpawnRules, RobotStartRules
 from .mdp.sensors import BlockerContactHold, InitialVisionCfg
 from .mdp.materials import SceneFrictionRandomization
@@ -106,6 +107,10 @@ class CurriculumCfg:
 
     time_penalty: CurriculumTermCfg | None = None
     scene_object_count: CurriculumTermCfg | None = None
+    progress_rewards: CurriculumTermCfg | None = CurriculumTermCfg(
+        func=progress_reward_curriculum,
+        params={"start_iteration": 15000, "end_iteration": 20000},
+    )
 
 
 @configclass
@@ -113,10 +118,10 @@ class RewardsCfg:
     """Raw task scores/costs, integrated by the native RewardManager."""
 
     # clearance = RewardTermCfg(func=mdp.clearance, weight=12.0)
-    # Grasp-only ablation. Restore clearance=37.5 and blocker_relocation=56.25 for the full task.
+    # Final weights for the training curriculum. Set both to zero for the grasp-only ablation.
     # Use contact_exponent=1.0 on both progress terms to restore linear pad weighting.
     clearance = RewardTermCfg(
-        func=mdp.clearance_contact_improvement, weight=0.0, params={"contact_exponent": 1.2},
+        func=mdp.clearance_contact_improvement, weight=37.5, params={"contact_exponent": 1.2},
     )
     blocker_distance = RewardTermCfg(
         func=mdp.blocker_distance, weight=3.0, params={"decay": 10.0},
@@ -134,7 +139,7 @@ class RewardsCfg:
     #     func=mdp.blocker_relocation, weight=3.0, params={"decay": 10.0},
     # )
     blocker_relocation = RewardTermCfg(
-        func=mdp.blocker_relocation_distance_improvement, weight=0.0,
+        func=mdp.blocker_relocation_distance_improvement, weight=56.25,
         params={"reference_speed": 4.0, "threshold": 0.01, "contact_exponent": 1.2},
     )
     # Set held_contact_exponent to 1.0 for the linear baseline.

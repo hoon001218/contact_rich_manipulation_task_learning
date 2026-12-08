@@ -9331,7 +9331,7 @@ class BlockerContactManagerTests(unittest.TestCase):
         path = Path(__file__).resolve().parents[1] / 'contact_manipulation_symmetric/mdp/sensors.py'
         node = next(n for n in ast.parse(path.read_text()).body
                     if isinstance(n, ast.ClassDef) and n.name == 'BlockerContactHold')
-        namespace = dict(torch=torch, ManagerTermBase=ManagerTermBase,
+        namespace = dict(math=math, torch=torch, ManagerTermBase=ManagerTermBase,
                          __name__='contact_manipulation_symmetric.mdp.sensors', __package__='contact_manipulation_symmetric.mdp')
         exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), 'exec'), namespace)
         cls.term_type = namespace['BlockerContactHold']
@@ -9402,6 +9402,18 @@ class BlockerContactManagerTests(unittest.TestCase):
             env.common_step_counter = 2
             state.success[0] = False
             torch.testing.assert_close(term(env, stop_on_success=True), torch.tensor([2., 1., 1.]))
+
+    def test_exponent_applies_to_held_pads_only(self):
+        env, sensor, _, term = self.fixture()
+        self.seed_contacts(sensor)
+        state = SimpleNamespace(target_protected=torch.ones(3, dtype=torch.bool))
+        with patch.object(task, 'get_task_state', return_value=state):
+            env.common_step_counter = 1
+            torch.testing.assert_close(term(env, held_contact_exponent=1.2), torch.tensor([1., .5, .5]))
+            sensor.contact(0, 1, 3)
+            env.common_step_counter = 2
+            expected = torch.tensor([2**1.2 + .5, 1., 1.])
+            torch.testing.assert_close(term(env, held_contact_exponent=1.2), expected)
 
     def test_lazy_registration_and_single_column_native_pad_order_and_step_cache(self):
         env, sensor, _, term = self.fixture(configure=False)

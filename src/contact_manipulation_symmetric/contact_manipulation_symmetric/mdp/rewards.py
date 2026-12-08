@@ -8,15 +8,16 @@ Shared physical snapshots avoid duplicate geometry, sensor reads and histories.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import math
 
 import torch
-from isaaclab.utils.math import quat_error_magnitude
+from isaaclab.utils.math import matrix_from_quat, quat_error_magnitude
 
 __all__ = [
     "clearance_quality", "clearance", "clearance_contact_progress",
     "clearance_contact_improvement", "clearance_regression",
-    "shelf_collision", "target_collision", "object_collision",
+    "shelf_collision", "shelf_proximity", "target_collision", "object_collision",
     "object_motion_cost", "shelf_motion_cost",
     "tactile_pad_points", "tactile_pad_frames", "blocker_distance_quality", "blocker_contact_hold", "blocker_distance",
     "blocker_normal_alignment_quality", "blocker_normal_alignment", "blocker_surface_normal_alignment",
@@ -697,6 +698,106 @@ def shelf_collision(env, asset_cfg, *, translation_threshold=0.005,
         linear_velocity_threshold=linear_velocity_threshold,
         angular_velocity_threshold=angular_velocity_threshold,
     )
+
+
+@dataclass(frozen=True)
+class _ShelfProximityGeometry:
+    link_ids: torch.Tensor
+    centers: torch.Tensor
+    rotations: torch.Tensor
+    half_extents: torch.Tensor
+    group_sizes: tuple[int, int, int]
+    panel_center: torch.Tensor
+    panel_rotation: torch.Tensor
+    panel_half_extents: torch.Tensor
+
+
+def _shelf_proximity_geometry(env):
+    """Bind enabled collider boxes in link frames once for the reward."""
+    import numpy as np
+    from ..config.ur5e.scene import FORCE_TORQUE_BODY_NAME, FORCE_TORQUE_PROXIMAL_BODY_NAME
+
+    model = env.robot_pose_model
+    sensor_links = {FORCE_TORQUE_BODY_NAME, FORCE_TORQUE_PROXIMAL_BODY_NAME}
+    wrist_links = {"wrist_1_link", "wrist_2_link", "wrist_3_link"}
+    groups = (
+        [box for box in model.colliders if "/ROASRightHand/" in box.path],
+        [box for box in model.colliders if box.body_name in sensor_links],
+        [box for box in model.colliders if box.body_name in wrist_links],
+    )
+    if not all(groups):
+        raise RuntimeError("Shelf proximity requires colliders on the Hand, F/T sensor, and wrist.")
+    boxes = [box for group in groups for box in group]
+    link_index = {name: index for index, name in enumerate(model.body_names)}
+
+    # Select the full collision panel at the measured working height. The
+    # spawn workspace clips around the posts and is narrower than this panel.
+    top = env.spawn_rules.shelf_top + float(env.scene.env_origins[0, 2])
+    panels = []
+    for box in model.shelf_boxes:
+        world_half_extents = np.abs(box.rotation) @ box.half_extents
+        width, length = sorted(2.0 * world_half_extents[:2])
+        thickness = 2.0 * world_half_extents[2]
+        if width > 0.25 and length > 0.5 and thickness < 0.06:
+            panels.append((abs(box.center[2] + world_half_extents[2] - top), box))
+    if not panels:
+        raise RuntimeError("Shelf proximity requires the working shelf collision panel.")
+    panel = min(panels, key=lambda entry: entry[0])[1]
+    world_to_shelf = model.shelf_root_rotation.T
+    panel_center = world_to_shelf @ (panel.center - model.shelf_root_position)
+    panel_rotation = world_to_shelf @ panel.rotation
+
+    positions = env.scene["robot"].data.body_link_pos_w
+    return _ShelfProximityGeometry(
+        link_ids=torch.tensor([link_index[box.body_name] for box in boxes], device=positions.device),
+        centers=positions.new_tensor(np.stack([box.center_local for box in boxes])),
+        rotations=positions.new_tensor(np.stack([box.rotation_local for box in boxes])),
+        half_extents=positions.new_tensor(np.stack([box.half_extents for box in boxes])),
+        group_sizes=tuple(len(group) for group in groups),
+        panel_center=positions.new_tensor(panel_center),
+        panel_rotation=positions.new_tensor(panel_rotation),
+        panel_half_extents=positions.new_tensor(panel.half_extents),
+    )
+
+
+def _collider_panel_gap(center, rotation, half_extents, panel_half_extents):
+    """Conservative box clearance using the separating gaps in both local frames."""
+    inverse = rotation.transpose(-1, -2)
+    projected_collider = (rotation.abs() @ half_extents.unsqueeze(-1)).squeeze(-1)
+    projected_panel = (inverse.abs() @ panel_half_extents.unsqueeze(-1)).squeeze(-1)
+    panel_to_collider = (inverse @ center.unsqueeze(-1)).squeeze(-1)
+    panel_gap = (center.abs() - panel_half_extents - projected_collider).clamp_min(0.0)
+    collider_gap = (panel_to_collider.abs() - half_extents - projected_panel).clamp_min(0.0)
+    return torch.maximum(
+        torch.linalg.vector_norm(panel_gap, dim=-1),
+        torch.linalg.vector_norm(collider_gap, dim=-1),
+    )
+
+
+def shelf_proximity(env, *, hand_margin=0.005, sensor_margin=0.020, wrist_margin=0.020):
+    """Sum one linear approach cost per robot part against the finite working slab."""
+    geometry = getattr(env, "_shelf_proximity_geometry", None)
+    if geometry is None:
+        geometry = _shelf_proximity_geometry(env)
+        env._shelf_proximity_geometry = geometry
+
+    robot = env.scene["robot"].data
+    shelf_pose = env.scene["shelf"].data.root_link_pose_w
+    shelf_rotation = matrix_from_quat(shelf_pose[:, 3:])
+    panel_center = shelf_pose[:, :3] + shelf_rotation @ geometry.panel_center
+    world_to_panel = (shelf_rotation @ geometry.panel_rotation).transpose(-1, -2).unsqueeze(1)
+    link_positions = robot.body_link_pos_w.index_select(1, geometry.link_ids)
+    link_rotations = matrix_from_quat(robot.body_link_quat_w.index_select(1, geometry.link_ids))
+    link_to_panel = world_to_panel @ link_rotations
+    center = ((world_to_panel @ (link_positions - panel_center.unsqueeze(1)).unsqueeze(-1))
+              + (link_to_panel @ geometry.centers.unsqueeze(-1))).squeeze(-1)
+    rotation = link_to_panel @ geometry.rotations
+    gap = _collider_panel_gap(center, rotation, geometry.half_extents, geometry.panel_half_extents)
+    gap = torch.nan_to_num(gap, nan=math.inf, posinf=math.inf, neginf=math.inf)
+    hand, sensor, wrist = (group.amin(-1) for group in gap.split(geometry.group_sizes, dim=-1))
+    return ((1.0 - hand / hand_margin).clamp(0.0, 1.0)
+            + (1.0 - sensor / sensor_margin).clamp(0.0, 1.0)
+            + (1.0 - wrist / wrist_margin).clamp(0.0, 1.0))
 
 
 def target_collision(env, *, translation_threshold=0.005,
