@@ -161,7 +161,7 @@ class RewardsCfg:
     # Per-step norm increases are squared directly, without rate conversion or exp.
     # motion_force_growth = RewardTermCfg(func=mdp.motion_force_growth, weight=-0.03)
     # motion_torque_growth = RewardTermCfg(func=mdp.motion_torque_growth, weight=-0.03)
-    # motion_singularity = RewardTermCfg(func=mdp.motion_singularity, weight=0.30)
+    motion_singularity = RewardTermCfg(func=mdp.motion_singularity, weight=0.30)
     object_stability = RewardTermCfg(func=mdp.object_stability, weight=0.5)
     # Training schedules this target weight; valid success keeps the native waiver.
     time_penalty = RewardTermCfg(func=mdp.time_penalty, weight=-0.3)
