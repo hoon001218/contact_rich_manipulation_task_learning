@@ -25,6 +25,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--task", default="Isaac-Contact-Manipulation-Symmetric-UR5e-v0")
 parser.add_argument("--agent", default="rsl_rl_cfg_entry_point")
 parser.add_argument("--seed", type=int, default=None)
+parser.add_argument("--start-scene", type=int, help="First zero-based shared layout index to record for the seed.")
 length = parser.add_mutually_exclusive_group()
 length.add_argument("--num-scenes", type=int, default=1, help="Number of shared scenes to save in separate folders.")
 length.add_argument("--max-steps", type=int, help="Stop after this many policy steps.")
@@ -37,6 +38,8 @@ AppLauncher.add_app_launcher_args(parser)
 args_cli, hydra_args = parser.parse_known_args()
 if args_cli.num_scenes <= 0 or (args_cli.max_steps is not None and args_cli.max_steps <= 0):
     parser.error("Scene and step counts must be positive.")
+if args_cli.start_scene is not None and args_cli.start_scene < 0:
+    parser.error("Start scene must be nonnegative.")
 if args_cli.resolution is not None and any(value <= 0 or value % 2 for value in args_cli.resolution):
     parser.error("Video width and height must be positive even integers.")
 if not 1.0 < args_cli.zoom < float("inf"):
@@ -134,6 +137,8 @@ def main(env_cfg, agent_cfg):
     env_cfg.scene_object_curriculum_start_iteration = None
     env_cfg.scene.num_envs = 1
     env_cfg.seed = agent_cfg.seed
+    if args_cli.start_scene is not None:
+        env_cfg.initial_scene_index = args_cli.start_scene
     if args_cli.device is not None:
         env_cfg.sim.device = args_cli.device
     agent_cfg.device = env_cfg.sim.device
@@ -200,12 +205,13 @@ def main(env_cfg, agent_cfg):
         # render so the recorder can render once at the pre-reset capture point.
         raw_env.cfg.sim.render_interval = 2**31 - 1
         dt = raw_env.step_dt
+        start_scene = raw_env._episode_reset.scene_generation
         limit = args_cli.max_steps or args_cli.num_scenes * raw_env.max_episode_length
         resolution = tuple(args_cli.resolution or env_cfg.viewer.resolution)
 
         metadata = {
             "checkpoint": str(checkpoint), "iteration": runner.current_learning_iteration,
-            "seed": raw_env.cfg.seed, "step_dt_s": dt, "video_fps": 1.0 / dt,
+            "seed": raw_env.cfg.seed, "start_scene": start_scene, "step_dt_s": dt, "video_fps": 1.0 / dt,
             "steps_per_scene": raw_env.max_episode_length, "requested_frames": limit,
             "frame_clock": "Recorded after each policy step, before any reset. frame_index is the global HDF5 row; "
                            "scene_frame_index is the zero-based video frame in the scene folder.",
@@ -213,7 +219,7 @@ def main(env_cfg, agent_cfg):
         }
         metadata_path = out_dir / "metadata.json"
         cameras = None
-        print(f"[INFO] Recording {limit} policy steps in {out_dir}", flush=True)
+        print(f"[INFO] Recording {limit} policy steps starting at scene {start_scene:04d} in {out_dir}", flush=True)
         try:
             with (h5py.File(out_dir / "telemetry.h5", "w") as handle,
                   MultiViewCameras(raw_env, out_dir, 1.0 / dt, resolution, args_cli.zoom) as cameras):

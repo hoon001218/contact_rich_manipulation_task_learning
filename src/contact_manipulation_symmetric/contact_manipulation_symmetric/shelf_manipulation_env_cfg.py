@@ -230,6 +230,7 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     scene_object_curriculum_end_iteration: int = 45000
     # Runtime sampling bounds only. Never resize the physical pool/observation.
     spawn_object_count_range: tuple[int, int] | None = None
+    initial_scene_index: int = 0  # First shared layout index for the configured seed.
     mdp: MdpCfg = MdpCfg()
     # Construct one shared layout directly; partial resets reuse its vision.
     spawn_rules: SpawnRules = SpawnRules(

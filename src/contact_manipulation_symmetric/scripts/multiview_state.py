@@ -92,6 +92,7 @@ def capture_state(env, policy_action) -> dict[str, np.ndarray]:
     if policy.shape != (12,):
         raise ValueError(f"Playback policy action must have 12 channels, got {policy.shape}.")
 
+    origin = _row(env.scene.env_origins)
     arrays = {
         "control_step": np.asarray(env.common_step_counter, dtype=np.int64),
         "simulation_time_s": np.asarray(env.sim.current_time, dtype=np.float64),
@@ -100,7 +101,8 @@ def capture_state(env, policy_action) -> dict[str, np.ndarray]:
         "episode_elapsed_s": _row(state.elapsed_time),
         "episode_reset_count": _optional(runtime, "reset_counts", (), dtype=np.float64),
         "scene_generation": np.asarray(getattr(runtime, "scene_generation", -1), dtype=np.int64),
-        "env_origin_w": _row(env.scene.env_origins),
+        "env_origin_w": origin,
+        "access_region_xy_w": _row(state.access_region) + origin[[0, 0, 1, 1]],
         "object_link_pose_w": _row(object_data.object_link_pose_w),
         "object_com_velocity_w": _row(object_data.object_com_vel_w),
         "object_active": np.zeros(count, dtype=bool),
@@ -108,6 +110,7 @@ def capture_state(env, policy_action) -> dict[str, np.ndarray]:
         "object_blocker": np.zeros(count, dtype=bool),
         "object_obb_center_w": np.full((count, 3), np.nan, dtype=np.float32),
         "object_initial_obb_center_w": np.full((count, 3), np.nan, dtype=np.float32),
+        "object_initial_obb_rotation_w": np.full((count, 4), np.nan, dtype=np.float32),
         "object_obb_rotation_w": np.full((count, 4), np.nan, dtype=np.float32),
         "object_obb_corners_w": np.full((count, 8, 3), np.nan, dtype=np.float32),
         "object_obb_valid": np.zeros(count, dtype=bool),
@@ -171,6 +174,7 @@ def capture_state(env, policy_action) -> dict[str, np.ndarray]:
     corners = poses[:, None, :3] + _quat_apply(rotation[:, None, :], _row(binding.local_corners)[slots])
     arrays["object_obb_center_w"][pool] = centers
     arrays["object_initial_obb_center_w"][pool] = _row(state.initial_center)[slots]
+    arrays["object_initial_obb_rotation_w"][pool] = _row(state.initial_rotation)[slots]
     arrays["object_obb_rotation_w"][pool] = rotation
     arrays["object_obb_corners_w"][pool] = corners
     arrays["object_obb_valid"][pool] = np.isfinite(corners).all(axis=(1, 2)) & np.isfinite(centers).all(axis=1)
@@ -225,11 +229,17 @@ def state_metadata(env) -> dict:
     termination = getattr(env, "termination_manager", None)
     reward = getattr(env, "reward_manager", None)
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "env_index": 0,
         "capture_phase": "native RecorderTerm.record_post_step, after reward/done computation and before auto-reset",
         "pose_layout": "xyz + quaternion wxyz; right-handed world axes; SI units",
         "object_indexing": "Fixed object-collection index; inactive OBB entries are NaN and object_active is false",
+        "geometry_semantics": {
+            "access_region_xy_w": "Recorded evaluation Access rectangle in world XY (xmin, xmax, ymin, ymax)",
+            "object_initial_obb_center_w": "Reset center relative to env_origin_w (legacy field name)",
+            "object_initial_obb_rotation_w": "Reset OBB orientation in world axes, quaternion wxyz",
+            "object_obb_corners_w": "Order ---, --+, -+-, -++, +--, +-+, ++-, +++",
+        },
         "object_names": list(binding.objects.object_names),
         "robot_joint_names": list(binding.robot.joint_names),
         "robot_body_names": list(binding.robot.body_names),

@@ -9161,7 +9161,13 @@ def reset_scene(env, env_ids=None):
     if refresh:
         if ids.numel() != env.num_envs:
             raise RuntimeError("A shared scene can only change when all environments reset together.")
-        generation = getattr(runtime, "scene_generation", -1) + 1
+        previous_generation = getattr(runtime, "scene_generation", None)
+        if previous_generation is None:
+            generation = getattr(env.cfg, "initial_scene_index", 0)
+            if type(generation) is not int or generation < 0:
+                raise ValueError("initial_scene_index must be a nonnegative integer.")
+        else:
+            generation = previous_generation + 1
         # Only env_0 prepares the new layout/vision. All environments reset at
         # this boundary; the temporary robot-only check validates native FK.
         template, sample = _build_episode_batch(

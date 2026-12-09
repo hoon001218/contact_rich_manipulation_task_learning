@@ -1,6 +1,6 @@
 # 연구와 Isaac Lab 개발 맥락
 
-최종 갱신일 **2026-12-09, Asia/Seoul**.
+최종 갱신일 **2026-12-10, Asia/Seoul**.
 
 밀집 선반에서 Target 접근 공간을 확보하는 비파지 재배치 연구의 목적, 설계가
 바뀐 이유, 현재 구현과 검증 결과, 미결 질문을 유지한다. 새 대화와 개발 작업은
@@ -10,12 +10,104 @@
 이다. 해당 페이지의 연구 기준일은 2026-10-08이며, 2026-10-09에 다시 확인했다.
 이 문서는 그 맥락과 이후 이 저장소에서의 개발을 통합한다.
 
+## 2026-12-10 멀티뷰 지표 교차 분석
+
+주변 물체 교란에 대한 본문 해석은 최초 유효 확보를 만든 성공 에피소드에 한정했다. 실패 Scene의 Target 보호 기록은 종료까지 관측된 보조 집계로 보관하며, 과속 등 다른 종료 후의 행동을 추정하는 근거로 사용하지 않는다. 최대 변위 50 mm 이상인 42개 주변 물체 중 22개는 첫 Blocker tactile 및 이동 전에 50 mm에 도달했고, 26개는 자기 누적 거리의 과반이 그 접근 단계에 발생했다. 시간적 관측과 정책의 의도는 구분한다.
+
+Target 보호는 성공 에피소드의 최초 확보까지 210/210개에서 유지됐다. 성공 전 재시도까지 보면 203/210개, 성공 이후까지 포함한 전체 8초에서는 196/210개에서 보호가 유지됐다. 실패 114개를 전체 8초로 보면 91개에서 보호가 유지됐고 23개에서 위반을 관측했다. 실패에서는 3D 위치 20 mm 초과가 12개, 위치 범위 내 회전 0.15 rad 초과가 11개였다. [관측 구간별 집계](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/target_protection_by_window.json)
+
+성공 에피소드 리셋→최초 확보 구간으로 통일한 거리 분석에서 주변 물체 3,675개 중 312개가 10 mm 이상 움직였고, 이들이 주변 물체 누적 XY 거리의 79.5%를 차지했다. 해당 물체가 있었던 성공은 127/210개이며, 도착 전 실패한 재시도까지 포함한 132/210개와 측정 범위가 다르다. Blocker 이동 전부터 움직인 주변 물체(129개)와 조작 중 움직이기 시작한 물체(157개)의 도착까지 최대 변위 중앙값은 32.0 mm와 22.3 mm였다. 개시 직후 0.10초의 변위는 14.9 mm와 14.6 mm로 유사했다. 동기화 영상 854/0013, 42/0030에서 손 접근 중 머그가 밀린 동작과 Blocker를 통해 머그가 밀린 동작을 각각 확인했다. [재계산 방법과 세부 결과](MULTIVIEW_RELOCATION_DISCUSSION.md#성공을-만든-동작에서-이동-크기를-비교한-결과)
+
+성공을 만든 에피소드 안에서 최초 확보까지의 물체 변위를 짝지어 비교했다. 205/210개에서 Blocker의 도착 순변위가 Target과 개별 주변 물체의 전 구간 최대 XY 변위를 모두 넘었다. Target 1 mm·모든 주변 물체 10 mm 이하를 유지하며 성공한 장면은 73/324개였다. 이 73개에서 Blocker 경로 중앙값은 60.9 mm였고 60개에서 세 패드 이상이 0.10초 이상 연속 반응했다. 1 mm와 10 mm는 이 비교의 설명용 상한이다.
+
+[단계별 재분석](MULTIVIEW_RELOCATION_MANUSCRIPT_DRAFT.md#접근에서-조작까지-성공과-실패가-갈리는-시점)에서 실패 114개 중 48개는 tactile 미검출, 37개는 접촉 후 겹침 50% 미만 제거, 29개는 50% 이상 제거 후 미확보로 나뉘었다. 첫 1초에 아직 성공하지 않은 283개에서 접촉 1–2패드와 5패드 이상의 이후 성공률은 63.2%와 82.8%였다. 접촉 지속 시간에는 같은 증가 경향이 없었다. 첫 접촉 뒤 0.20초의 비교에서 오른쪽 경계가 가까웠던 성공은 겹침 제거율이 중앙값 36.7%p 감소하면서 왼쪽으로 50.1 mm 이동했다. 초기 겹침 증가가 반대쪽 경계를 향한 조작 과정에서 나타날 수 있음을 확인했다. 근사 축대칭과 비축대칭의 전체 성공률은 65.4%와 63.6%였으며 두 형상군 모두에서 경계 방향에 따른 차이가 더 컸다. 집계는 `analyze_multiview_stages.py`로 재생성한다.
+
+[논문용 Results·Discussion·Conclusion 초안](MULTIVIEW_RELOCATION_MANUSCRIPT_DRAFT.md)에 현 체크포인트의 성과와 한계를 정리했다. 재배치 방향 선택은 좌우 가용 경로를 통제한 배치 커리큘럼으로, 확보 후 종료 동작은 Blocker 자세 유지와 손 기준점 이동 보상으로 검토한다. 두 설계의 새 성능은 이번 평가에 포함되지 않는다.
+
+[지표 분석과 대표 장면](MULTIVIEW_RELOCATION_DISCUSSION.md)에 전체 지표의 분포, 배치에 따른 방향 선택, 실패 동작과 도착 후 상태를 정리했다. Scene 안의 리셋과 재시도를 같은 시행으로 묶으며, 성공은 210/324 Scene이다. 성공 방향은 왼쪽 209개, 오른쪽 1개였고, 처음에 오른쪽 경계가 가까운 장면의 성공률은 44.4%였다. 초기 주변 물체를 고정했을 때 오른쪽으로만 직선 이동 가능한 23개 장면에서도 왼쪽 성공이 17개였다.
+
+첫 도착 이후 1초간 조건을 유지한 127개에서도 Blocker의 최대 추가 XY 변위 중앙값은 67.1 mm였으며, 118개는 1초 시점에 tactile 접촉이 남아 있었다. 조작 종료를 평가할 때는 최초 확보, 확보 상태 유지, 접촉 해제를 각각 본다. 경로 비율은 성공 210개 중 참조 경로가 있는 150개에 한정하며, 5 mm·10° 격자의 민감도 사례도 기록했다.
+
+단계별 추가 분석에서는 주변 물체가 10 mm 이상 움직인 성공 Scene 132개 중 54개에서 Blocker tactile 검출과 이동 전에 최초 변위가 시작됐고, 63개에서는 Blocker 이동 시작 이후였음을 확인했다. 대상과 손의 직접 접촉, Blocker를 통한 연쇄 이동, 도착 후 교란은 동기화 영상에서 각각 확인했다. 참조와 도착 방향이 다른 성공의 평균 초과 경로 59.24 mm 중 50.88 mm는 순변위와 참조의 차이였다. 느린 성공 53개의 평균 도착 지연 중 약 86%는 최종 성공 구간이 시작되기 전에 쌓였다. 현행 판정과 분석의 시행 단위는 Scene이며, 세부 결과와 분석 코드 실행 방법은 [Discussion](MULTIVIEW_RELOCATION_DISCUSSION.md)에 있다.
+
 ## 2026-12-09 멀티뷰 재배치 평가
 
 [확정된 성공·실패·제외 기준](MULTIVIEW_RELOCATION_EVALUATION.md)을 기준으로
 [2026-11-19 학습의 멀티뷰 영상](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview)을 선별했다.
 초기 빈 공간에 Blocker가 처음 도착한 시점에 판단하도록 정착 시간과 속도 조건을 제거했다.
 최초 집계는 140개 중 35개 성공이었다. 리셋 직후 선반을 수직으로 통과한 5개 배치를 제외한 최종 집계는 135개 중 35개 성공이다.
+
+### 동작 중 물체 충돌 메시 검토
+
+완성된 330개 Scene의 132,000프레임에서 활성 물체 쌍을 검사했다. 녹화 11건의 본체 USD 라이브러리 해시가 모두 일치했다. 머스터드 병은 저장된 PhysX 볼록 조각 32개, 토마토 수프 캔은 저장된 볼록 메시, 크래커·설탕 상자는 실제 박스 collider를 사용했다. 나머지 여섯 종류는 저장된 원본 USD의 개별 볼록 collider를 재구성했다. 머스터드의 저장된 충돌 형상이 원본 OBB를 벗어나는 부분을 놓치지 않도록 검사 후보의 외곽도 충돌 형상에서 계산했다.
+
+Seed 42 Scene 0046은 주변 머그와 주변 토마토 캔의 겹침이 프레임 57부터 관측됐다. 첫 Access 확보 프레임 58에는 두 형상의 분리 깊이가 7.61 mm였으며, 이후 55.60 mm까지 커졌다. 같은 물체가 선반 위에서 다른 물체를 깊게 관통했고 대체 에피소드가 없어 Scene을 제외했다. Seed 8828 Scene 0016은 확보 프레임 59에서 머그와 설탕 상자의 분리 깊이가 0.64 mm였다. 1.74초 뒤인 프레임 146부터 5 mm를 넘더니 29.99 mm까지 깊어졌다. 첫 Access 확보는 관통 전에 달성했으므로 성공을 유지했다. 프레임 사이의 접촉은 관측할 수 없다.
+
+0.1 mm를 넘는 겹침은 283개 Scene에서, 5 mm를 넘는 겹침은 5개 Scene에서 관측됐다. 진단 최대치가 10 mm를 넘은 두 Scene은 영상에서도 깊어지는 관통을 확인했다. 나머지 세 Scene에서는 5.18–6.62 mm의 국소 겹침이 있었으며 영상에서 물체끼리 통과하는 동작은 확인되지 않았다.
+
+관통 확인 사례를 반영한 집계는 **210/324 성공(64.81%)**, 실패 114개, 제외 6개다. 이전 수직 낙하 제외 5개를 포함한다. [메시 검사 결과](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_metrics_qc_latest/mesh_overlap_events.csv) · [Scene 0046 영상 비교](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_metrics_qc_latest/mesh_review/seed_42_scene_0046.jpg) · [Scene 0016 영상 비교](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_metrics_qc_latest/mesh_review/seed_8828_scene_0016.jpg)
+
+### Scene 0120–0169 추가 및 물리 상태 검토
+
+23:12:55 KST까지 녹화된 400프레임 Scene 330개를 평가했다. 새로 저장된 Seed 42 Scene 0120–0169의 성공률은 32/50개(64.00%)다. Scene 0170은 331프레임만 기록돼 전체 지표의 비교 대상에서 제외했다. 전체는 211개 성공, 114개 실패, 5개 평가 제외로 211/325개(64.92%)였다.
+
+초기 자세는 물체별 충돌 외곽으로 대조했다. 초기 OBB가 겹치는 장면과 기울어진 OBB가 상판 아래에 걸친 장면을 추려 확인한 결과, 물체나 선반을 통과한 증거는 추가로 발견되지 않았다. Seed 8828의 Scene 0002, 0008, 0009, 0014, 0019는 로봇이 접촉하기 전에 같은 물체가 초기 위치에서 수직으로 떨어지는 현상이 반복되어 제외했다. Seed 42의 Scene 0140·0156에서 관측된 낙하는 첫 유효 도착 이후에 발생했다. Scene 0116·0162에는 저장된 Access 면적이 OBB 기하 계산과 다른 프레임이 각각 한 개 있었으며, 두 Scene의 성공 판정은 재계산으로 확인했다.
+
+CPU 평가 도구는 녹화의 프레임 정합성, 상태·지지, 충돌 외곽 후보, 성공 판정, 경로 및 이동량을 한 번에 검사한다. 같은 녹화와 평가 설정에서는 Scene 결과와 참조 경로를 캐시에서 불러온다. [실행 방법](MULTIVIEW_RELOCATION_EVALUATION.md#기록에서-계산하기) · [최신 보고서](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_metrics_qc_latest/report.md)
+
+### 새로 열린 공간 사용을 허용한 재집계
+
+주변 물체의 이동으로 생긴 공간을 사용하는 조건은 성공 판정에서 빼고 조작 경로 분석에 남겼다. 같은 280개 Scene에 기존 보호·완전 이탈·물리 조건을 적용하면 성공은 179/275개(65.09%), 실패 96개, 수직 낙하 제외 5개다. 기존에 성공한 Scene 중 6개에서는 더 이른 에피소드부터 성공으로 집계됐다.
+
+첫 성공 에피소드의 기존 OBB 진단 신호는 35개에서 검출됐다. 주변 물체의 도착 시 평균 XY 변위는 신호 검출 Scene에서 4.34 mm, 그 외 Scene에서 2.69 mm였다. 각 Scene에서 가장 많이 움직인 주변 물체의 최대 XY 변위 중앙값은 각각 34.80 mm와 16.18 mm였다. 이 집계는 초기 배치와 조작의 차이를 해석할 때 사용한다. [재집계 보고서](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_metrics_open_space_2026-12-09/report.md) · [성공 경로 진단](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_metrics_open_space_2026-12-09/route_diagnostics.csv)
+
+### Access region 확보 기준 재집계
+
+동일한 280개 Scene에서 도착 시 초기 OBB와의 3 mm 간격 및 현재 OBB와의 비겹침 조건을 삭제했다. 선반 안에서 Access 겹침이 0이 되는 것을 하나의 도착 조건으로 사용했다. 측면 경계를 별도로 확인해도 판정과 최초 도착 프레임은 모두 같았다. 나머지 자동 검사 기준을 유지하면 기존 68개와 추가 82개를 합쳐 150/275개가 성공(54.55%)한다. 초기 지지 문제로 수직 낙하한 5개는 제외했다.
+
+목표 여유를 0 mm로 둔 충돌 검사 참조 경로에 대해, 비율을 계산할 수 있는 성공 107개의 실제/참조 경로 길이는 평균 2.00배, 중앙값 1.63배였다. 성공 150개의 도착 시 평균 XY 변위는 Target 0.35 mm, 주변 물체 2.63 mm, 통합 2.50 mm였다. 남은 실패 125개 중 부분 개선이 있었던 116개의 최고 개선율 중앙값은 29.19%였다.
+
+기존 자동 경로 의존 검사는 현재 물체의 3D OBB 침범이 3 mm 이하일 때 반응한다. 두 도착 조건을 삭제한 집계에서 Seed 42 Scene 0030과 Seed 7078 Scene 0007은 해당 검사에 잡히지 않았지만, 영상과 충돌 외곽에서 Blocker가 주변 물체를 밀어 비워진 공간을 사용했음을 확인했다. 54.55%는 기존 자동 검사를 적용한 수치다. [재집계 보고서](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_metrics_access_clearance_2026-12-09/report.md) · [Scene별 판정 전후](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_metrics_access_clearance_2026-12-09/scene_comparison.csv)
+
+새 도착 기준에서 선반 안에서 Access 겹침이 0에 도달한 184개 Scene의 241개 에피소드 중, 첫 도착까지 기존 경로 의존 검사가 실패로 표시한 사례는 38개 Scene의 44개 에피소드였다. 해당 Scene 중 29개는 경로 검사만 빼면 성공이며, 8개는 다른 에피소드에서 이미 성공했고, 1개는 다른 조건에도 걸렸다. 경로 검사만 뺀 가상 집계는 179/275개(65.09%)다.
+
+### 완료 녹화 280개 Scene과 실패 면적 개선율
+
+Seed 42의 최종 Scene 0076–0119를 포함했다. 추가 44개 중 10개가 성공했다. 전체 280개 중 수직 낙하 5개를 제외해 68/275개 성공(24.73%)이다. 참조 경로가 유효한 성공 47개에서 실제/참조 경로 길이는 평균 2.01배, 중앙값 1.76배였다. 성공 68개의 도착 시 평균 XY 변위는 Target 0.52 mm, 주변 물체 2.65 mm, 통합 2.53 mm였다.
+
+실패 207개 중 116개는 유효 구간에서 초기 겹침을 일부 줄였다. 이들의 최고 개선율 중앙값은 29.19%이고 15개는 90% 이상 개선했다. 82개는 겹침을 0까지 줄였지만 초기 주변 물체 OBB의 3 mm 여유 조건을 충족하지 못했다. Scene 0117은 유효 구간에서 99.90% 개선하고 2.14 mm²가 남았다. 이후 겹침 0인 프레임의 원형 컵 충돌 외곽과 OBB가 서로 다른 평가를 준 사례다.
+
+겹침 0을 기록한 82개에서 Seed 42의 Scene 0088, 0042, 0020을 골라 초기 배치와 평가 프레임을 실제 Top View로 비교했다. 순서대로 초기 주변 OBB와 18.92 mm 겹침, 초기 OBB와 1.29 mm의 양의 간격, 그리고 같은 상자에 대한 초기 1.22 mm와 현재 5.76 mm의 간격을 보여 준다. [대표 장면](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_metrics_complete_2026-12-09/zero_overlap_examples/representative_cases.jpg)
+
+82개 전체를 Scene별로 같은 에피소드의 리셋 후 첫 프레임과 유효 구간에서 처음 겹침이 0이 된 프레임을 짝지어 한 장에 배치했다. [82개 Top View 비교](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_metrics_complete_2026-12-09/zero_overlap_examples/all_82_initial_vs_zero_overlap.jpg)
+
+Seed 42 Scene 0116의 67프레임에서 기록된 겹침 2109.47 mm²와 OBB로 재계산한 2326.66 mm²가 달랐다. 실패 Scene 4개에서 Clearance를 역산한 초기 겹침과 리셋 기하의 초기 겹침이 달랐다. 면적 개선율은 리셋과 현재 프레임 OBB로 독립 계산했다. [최종 집계](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_metrics_complete_2026-12-09/report.md) · [실패 Scene별 면적](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_metrics_complete_2026-12-09/failed_scene_clearance.csv)
+
+### 21:16 기준 전체 녹화 집계
+
+`model_88700.pt`의 완료 녹화 180개 Scene과 진행 중인 Seed 42의 Scene 0020–0075를 합쳤다. 236개 중 수직 낙하 사례 5개를 제외하고 성공 58개, 실패 173개로 성공률은 25.11%였다. 새로 포함한 Seed 854는 7/20, Seed 242는 3/20, Seed 42의 추가 녹화는 13/56 성공이었다. 실패 173개 중 168개는 도착 후보에 닿은 에피소드가 없었다.
+
+기존 녹화는 시드와 물체 형상으로 Access region과 초기 OBB를 복원했고, 추가 녹화는 직접 기록한 값을 사용했다. 성공 Scene 40개에서 실제 경로를 참조 경로로 나눈 값은 평균 1.98배, 중앙값 1.68배였다. 초기 투영 OBB가 겹친 성공 Scene 18개는 경로 비율 계산에서 제외했다. 성공 Scene의 도착 시 평균 XY 변위는 Target 0.56 mm, 주변 물체 2.39 mm, 통합 2.29 mm였다. [전체 집계](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_metrics_snapshot_2026-12-09_211625/report.md) · [Scene별 지표](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_metrics_snapshot_2026-12-09_211625/scenes.csv)
+
+### 평가지표 계산 검증
+
+[오프라인 계산 스크립트](../src/contact_manipulation_symmetric/scripts/evaluate_multiview_metrics.py)에 확정된 Scene 판정과 첫 성공 도착 프레임을 입력해 기존 기록에서 지표를 계산했다. 성공 Scene 35개에서 주변 물체의 도착 시 평균 XY 변위는 2.79 mm, Target은 0.42 mm였다. Scene별 중앙값은 각각 0.48 mm와 0.17 mm였다. 이 집계는 Scene마다 첫 성공 에피소드에 동일 가중치를 준다. 순변위, 도중 최대 변위, 누적 이동 거리를 모두 기록했다. [장면별 지표](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_metrics/scenes.csv) · [집계](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_metrics/summary.json)
+
+기존 성공 Scene 중 18개는 기록된 겹침 면적으로 Access 좌우 경계를 모두 확인할 수 없었다. 경계를 확인한 17개 중 11개는 초기 OBB 외곽이 이미 겹쳐 충돌 없는 참조 경로의 시작 자세를 만들 수 없었다. 나머지 6개에서 실제 경로 길이와 참조 경로 길이의 비율은 평균 2.56, 중앙값 2.19였다. 비율이 유효한 6개에 한정한 수치다. 새 녹화에서 Access 경계와 리셋 OBB 방향을 직접 저장하도록 기록 형식을 확장했다. 참조 계획은 선반 면에서 정해진 자세 격자를 사용하는 기하학적 비교다.
+
+후속 계산에서는 Target과 주변 물체 통합 평균을 추가했다. 성공 Scene 35개에서 통합 도착 변위 평균은 2.65 mm, 도중 최대 변위 평균은 2.69 mm, 누적 이동 거리 평균은 3.07 mm였다. 참조 경로는 충돌 없는 지름길과 2차 Bézier 곡선으로 보정하고, 연속 경로가 후보 영역에 처음 들어간 위치에서 잘랐다. 참조 경로가 유효한 6개 모두에서 평균 길이가 73.49 mm에서 69.65 mm로 줄었으며 2개에 곡선을 적용했다. 예를 들어 Seed 3566의 `scene_0001`에서 72.43 mm의 격자 경로가 65.67 mm로 줄었다. 같은 6개의 보정 후 경로 길이 비율 평균은 2.75였다. [보정 지표](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_metrics_refined/scenes.csv) · [연속 참조 경로](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_metrics_refined/reference_paths.json)
+
+우회가 필수인 검증용 배치를 추가했다. 양쪽 빈 공간으로 향하는 모든 직선 중심 경로가 장애물 내부를 통과하기 때문에 Blocker는 장애물 끝을 돌아야 한다. 격자 우회 경로 391.57 mm를 충돌 검사와 Bézier 구간 3개를 사용해 377.04 mm로 줄였다. 이 검증은 기존 멀티뷰 Scene의 집계와 별도로 수행했다. [직선과 우회 경로 비교](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_metrics_refined/reference_path_mandatory_detour.png)
+
+### 기존 영상의 참조 경로 예시
+
+완료된 녹화 9건의 초기 Top View에 Blocker의 재배치 참조 경로를 겹쳐 30개 장면을 정리했다. 녹화 시드와 저장된 물체의 시각 형상을 사용해 당시 배치 규칙으로 Access 양쪽 경계를 복원했다. 복원한 영역으로 다시 계산한 Blocker 겹침 면적은 30개 Scene 전체에서 기록값과 최대 0.0086 mm² 차이였다. 그림에 표시된 도착점까지 직선 이동이 막힌 4개를 앞에 배치했고, 11개 경로에 Bézier 곡선이 포함됐다. [전체 그림](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/reference_path_gallery_30/overview.jpg) · [개별 그림과 경로 데이터](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/reference_path_gallery_30/reference_paths.zip)
+
+보라색 점은 경로 계산에 쓰는 5 mm XY 격자에서 초기 자세로부터 도달할 수 있는 재배치 후보의 Blocker 중심이다. 각 후보에는 Blocker 전체가 선반 안쪽과 Access region 바깥에 있고, 초기 장애물과 3 mm 이상 떨어진 회전 자세가 하나 이상 있다. Seed 7078의 Scene 0015에서 겹침 면적만으로 복원했던 초기 그림은 왼쪽을 탐색에서 제외했다. 시드로 복원한 실제 Access 경계는 월드 Y 기준 −88.46 mm와 +7.20 mm다. 양쪽을 다시 탐색했을 때 왼쪽 190개와 오른쪽 331개의 후보 중심에 도달할 수 있었다. 표시된 오른쪽 경로는 32.4 mm이며, 왼쪽으로 갈 때의 참조 경로는 263.4 mm다.
+
+### 같은 시드의 후속 Scene 녹화
+
+`play_multiview.py --seed 42 --start-scene 20 --num-scenes 20`은 `scene_0020`부터 `scene_0039`까지 새 출력 경로에 저장한다. 물체 배치의 난수 스트림은 시드와 Scene 번호로 각각 결정되므로 0–19번을 실행하지 않고 첫 배치를 생성할 수 있다. 로봇 초기 자세와 마찰은 새 실행에서 샘플링한다. 녹화에는 시작 Scene 번호를 기록하고 프레임 인덱스는 새 파일의 0부터 시작한다. [녹화 스크립트](../src/contact_manipulation_symmetric/scripts/play_multiview.py#L24) · [배치 시드 생성](../src/contact_manipulation_symmetric/contact_manipulation_symmetric/mdp/events.py#L8772)
 
 ### 점유 변화율 비교
 

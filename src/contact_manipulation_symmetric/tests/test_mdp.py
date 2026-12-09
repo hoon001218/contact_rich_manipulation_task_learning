@@ -8317,6 +8317,24 @@ class EpisodeResetTests(unittest.TestCase):
         local = env.scene['object_collection'].state[..., :3] - env.scene.env_origins[:, None]
         torch.testing.assert_close(local, second.object_state[..., :3].expand(5, -1, -1))
 
+    def test_shared_scene_can_start_at_a_later_index(self):
+        env, template, sample = self.shared_fixture()
+        env.cfg.initial_scene_index = 20
+        relocation = (torch.empty((0, 4, 2)), torch.empty(0, dtype=torch.long),
+                      torch.empty(0, dtype=torch.bool))
+        with patch.object(task, '_build_episode_batch', return_value=(template, sample)) as build, \
+             patch.object(task, '_sample_robot_starts', side_effect=self.shared_starts), \
+             patch.object(task, 'build_initial_relocation_regions', return_value=relocation):
+            task.reset_scene(env)
+            self.assertEqual(env._episode_reset.scene_generation, 20)
+            env.common_step_counter = 17
+            task.reset_scene(env, torch.tensor([4, 1]))
+            self.assertEqual(env._episode_reset.scene_generation, 20)
+            env.common_step_counter = 400
+            task.reset_scene(env)
+        self.assertEqual(env._episode_reset.scene_generation, 21)
+        self.assertEqual([call.kwargs['scene_generation'] for call in build.call_args_list], [20, 21])
+
     def test_partial_reset_cannot_create_or_replace_a_shared_scene(self):
         env, _, _ = self.shared_fixture()
         with patch.object(task, '_build_episode_batch') as build:
