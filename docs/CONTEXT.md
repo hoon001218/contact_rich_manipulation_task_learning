@@ -1,6 +1,6 @@
 # 연구와 Isaac Lab 개발 맥락
 
-최종 갱신 **2026-12-08, Asia/Seoul**.
+최종 갱신 **2026-12-09, Asia/Seoul**.
 
 밀집 선반에서 Target 접근 공간을 확보하는 비파지 재배치 연구의 목적, 설계가
 바뀐 이유, 현재 구현과 검증 결과, 미결 질문을 유지한다. 새 대화와 개발 작업은
@@ -10,7 +10,7 @@
 이다. 해당 페이지의 연구 기준일은 2026-10-08이며, 2026-10-09에 다시 확인했다.
 이 문서는 그 맥락과 이후 이 저장소에서의 개발을 통합한다.
 
-## 최신 진입점 — 2026-12-08
+## 최신 진입점 — 2026-12-09
 
 연구 목표는 선반 정면에서 Target으로 이어지는 접근 공간에서 지정된 Blocker를 옮기는 것이다.
 상위 판단기가 Target과 이번에 옮길 Blocker를 지정한다. 정책은 전방에서 얻은 관측으로 재배치
@@ -26,6 +26,36 @@
 아래 값은 현재 소스 기본값, 날짜가 붙은 진단, 사용자와 정한 비교 조건을 함께 정리한다.
 실행 중인 학습의 설정은 당시 Git 버전과 해당 런의 `params/env.yaml`·`params/agent.yaml`을 기준으로
 판단한다. 11월 20일 이하는 당시 설계와 검증의 기록이다.
+
+### 12월 9일 — 로컬 Symmetric OSC의 CUDA 700과 Xid 31
+
+로컬 `2026-12-08_14-23-29`는 `d618c29`, 1,024환경, seed 42, 192D Actor·Critic,
+Clearance·Relocation 즉시 적용으로 실행됐다. RTX 3090과 드라이버 `580.173.02` 환경에서
+약 14시간 56분 후인 05:18:48.801 KST에 이 런과 동일한 PID `1348564`의 커널 `Xid 31`이
+기록됐다. `FAULT_PDE ACCESS_TYPE_VIRT_READ`이고, 이어 Kit의 `NpScene.cpp`가
+`CUDA 700`을 보고했다. DOF 속도와 rigid body 조회 실패는 그 직후 1–2ms 안에
+이어졌다. 전체 Kit 로그에 직전 OOM이나 contact buffer overflow 경고는 확인되지
+않았고 allocator 경고는 `SimulationApp.close()` 시작 이후 기록됐다. 12월 6일 DiffIK
+두 런의 `Xid 69`·CUDA 719와 오류 서명이 다르다. 12월 6일 별도 렌더 probe에서도
+같은 GPU의 `Xid 31`을 확인했으나 당시에는 Vulkan `ERROR_DEVICE_LOST`와 가상 주소
+쓰기 fault였다. 현재 확인된 범위는 GPU 가상 주소 읽기 fault이며, 최초 요청 커널과
+애플리케이션·드라이버·하드웨어의 기여는 미확정이다.
+
+TensorBoard 마지막 완료 iteration은 11,121이며 가장 늦게 저장된 `model_11100.pt`의
+ZIP 무결성 검사를 통과했다. crash 직전 약 48분의 이벤트 기록에 비유한 scalar는 없었다.
+마지막 50 iteration의 `mean_std` 평균은 2.757이며 직전 50 iteration의 2.737과
+비슷했다. 마지막 5개 rollout에서 팔 과속 전이는 1.07–1.30%였으며 action·상태 유효
+비율은 모두 1이었다. 마지막 8개 로그의 공통 장면은 물체 15개·중간 난이도였다. 마지막
+50 iteration에는 wrist 속도 6.58 rad/s까지 기록됐으나 현재 로그는 실패 rollout의
+개별 물리 스텝, action과 접촉을 담고 있지 않다. 따라서 과속 학습이나 다음 공통 장면
+전환과 이번 CUDA 실패의 인과는 미확정이다. 학습이 중단된 뒤에도 Kit 로그에는
+백그라운드 메시지가 남았으며 확인 시 동일 PID는 종료돼 있었다.
+
+체크포인트는 새 프로세스에서 재개할 수 있다. 특히 `compile_model`과 물리 경로의
+CUDA graph 옵션은 모두 켜져 있었으므로 서로 독립적으로 비교한다. 재발 시 정책 추론,
+reset, `sim.step()`, 물리 상태 조회 경계에서 마지막 성공 지점을 기록하면 원인 범위를
+좁힐 수 있다.
+[커널 로그](../logs/diagnostics/symmetric_xid31_2026-12-09/kernel.log) · [Kit 오류](../logs/diagnostics/symmetric_xid31_2026-12-09/kit_error.log) · [실행 설정](../logs/rsl_rl/contact_manipulation_symmetric/2026-12-08_14-23-29/params/env.yaml) · [NVIDIA Xid 분류](https://docs.nvidia.com/deploy/xid-errors/latest/analyzing-xid-catalog.html)
 
 ### 12월 8일 — DiffIK 진행 보상 커리큘럼과 OSC 비교 설정
 
