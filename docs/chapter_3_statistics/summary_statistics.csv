@@ -1,0 +1,16 @@
+location,metric,group,n,mean,sample_variance,mean_unit,variance_unit
+3.2절,scene_arrival_time_s,all_success,210,1.9983809523809524,2.3384452130325815,s,s²
+3.2절,blocker_path_mm,all_success,210,100.29044135817493,3184.595593741242,mm,mm²
+표 3-2,target_end_mm,all_success,210,0.5041193510906031,1.410570063593963,mm,mm²
+표 3-2,target_path_mm,all_success,210,0.8032639544400043,1.9495252245595724,mm,mm²
+표 3-2,neighbor_mean_end_mm,all_success,210,3.0077179904868405,13.78749557145122,mm,mm²
+표 3-2,neighbor_mean_path_mm,all_success,210,3.432295450884799,15.620475276711787,mm,mm²
+표 3-3 / 그림 3-2(a),blocker_path_mm,near_left,142,63.95878652013092,259.20951945149886,mm,mm²
+표 3-3 / 그림 3-2(a),blocker_path_mm,near_right,68,176.1594852846786,748.9234972377734,mm,mm²
+3.4절 / 그림 3-2(b),path_ratio,all_with_reference,150,2.6656305788069306,20.839694261228537,배,배²
+3.4절 / 그림 3-2(b),actual_minus_reference_mm,all_with_reference,150,30.210296293962518,3571.6960163019558,mm,mm²
+3.4절 / 그림 3-2(b),path_ratio,matched,106,1.8751542173491615,1.8213144529698906,배,배²
+3.4절 / 그림 3-2(b),actual_minus_reference_mm,matched,106,18.16188260135006,635.5380945268062,mm,mm²
+3.4절 / 그림 3-2(b),path_ratio,mismatched,44,4.5699599950461005,62.51342602712449,배,배²
+3.4절 / 그림 3-2(b),actual_minus_reference_mm,mismatched,44,59.236020189801614,9604.514351627542,mm,mm²
+3.5절,held_1_s_peak_blocker_mm,held_1_s,127,79.5442160112622,2627.4310165738143,mm,mm²

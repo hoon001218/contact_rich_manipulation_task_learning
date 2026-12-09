@@ -93,7 +93,28 @@ Scene 전체의 유효 구간에서 손이 Blocker OBB에 근접한 사례는 32
 
 Seed 8828 / Scene 0001은 최대 12개 패드가 닿았던 조작에서 토마토 수프 캔이 Access 쪽으로 이동해 겹침이 커졌다. 최고 유효 개선은 0.90%였다. Seed 1273 / Scene 0004는 컵을 감싼 채 주변 물체를 거의 건드리지 않고 96.87%까지 개선했지만, 겹침 105 mm²가 남은 상태에서 더 진행하지 못했다. 앞의 장면은 접촉 이후의 이동 방향에서, 뒤의 장면은 마지막 잔여 겹침을 해소하는 단계에서 문제가 드러난다. [8828 / 0001 프레임][case-8828] · [1273 / 0004 프레임][case-1273]
 
-팔 과속이 경계 직전의 조작을 끊은 사례가 있었다. Seed 42 / Scene 0169는 98.10% 개선한 프레임에서 손목 3 속도가 1.008 rad/s에 도달했고 바로 리셋됐다. 반면 90% 이상 개선한 실패 16개 중 14개에서는 그 개선을 만든 동작 구간이 Scene 공통 시간 종료까지 이어졌다. 이 14개에서 최고 개선 지점부터 Scene 관측 종료까지의 시간 중앙값은 4.04초였다. 실패 전체에서 최고 개선을 만든 구간의 마지막 상태를 보면 공통 시간 종료가 82개, 팔 과속이 19개다. 이 비교는 팔 속도 제약으로 조작이 끊기는 문제와 조작할 시간이 남아 있어도 경계를 완전히 통과시키지 못하는 문제를 분리해 보여준다. [42 / 0169 프레임][case-169] · [종료와 진행 기록][failure-detail]
+### 최대 개선 이후의 종료와 판정 조건
+
+실패 114개 Scene에 포함된 314개 에피소드를 조사했다. 표의 행은 Scene에서 달성한 최고 접촉·개선 단계이며, 각 열은 유효 겹침을 가장 작게 만든 에피소드의 종료다. 접촉 후 겹침 절반을 제거한 시도와 최고 개선을 기록한 시도는 같은 Scene에서도 다를 수 있다.
+
+| Scene에서 관측된 접촉·개선 | Scene 수 | 시간 종료 | 팔 과속 | Target 변위·회전 | 특이점·낙하 |
+|---|---:|---:|---:|---:|---:|
+| Blocker tactile 미검출 | 48 | 39 | 7 | 1 | 1 |
+| 접촉 후 초기 겹침 50% 미만 제거 | 37 | 22 | 7 | 8 | 0 |
+| 접촉 후 초기 겹침 50% 이상 제거 | 29 | 21 | 5 | 2 | 1 |
+| 전체 | 114 | 82 | 19 | 11 | 2 |
+
+**접촉을 형성하지 못한 장면에서도 조작 기회가 관측됐다.** Tactile 미검출 48개 중 45개에서는 같은 에피소드에서 패드 중심이 Blocker OBB의 15 mm 이내로 처음 들어온 뒤에도 유효한 tactile 관측 프레임이 2초 이상 있었다. 이 시간은 최초 접근 이후 유효 프레임 합이며, 손이 가까운 상태로 계속 머문 시간을 뜻하지 않는다. 7078 / 0010에서는 손이 접근하고 Blocker가 약 22 mm 움직였지만 문서의 Blocker tactile 기준은 끝까지 검출되지 않았다. [단계별 Scene 기록][failure-diagnostic-scenes] · [7078 / 0010 Top View][failure-no-tactile]
+
+**방향 선택과 이동 지속에서 차이가 나타났다.** 오른쪽 경계가 가까운 실패 85개 중 접촉이 검출된 47개를 보면, 같은 에피소드의 첫 tactile 위치에서 처음으로 측면 순변위 10 mm에 이른 방향은 왼쪽 40개, 오른쪽 0개였다. 나머지 7개는 해당 거리에 도달하지 않았다. 접촉 후 겹침을 절반 이상 제거한 비율도 오른쪽 경계가 가까운 실패에서 15/47개, 왼쪽이 가까운 실패에서 14/19개였다. 854 / 0007은 주변 물체를 고정하고 Blocker의 초기 회전을 유지한 기하 검사에서 오른쪽 직선 경로만 열려 있었다. 이후 최대 13패드로 접촉한 시도에서 왼쪽으로 보내 최고 83.1%를 제거하고 시간 종료에 이르렀다. 이 결과는 오른쪽 경로가 팔과 손으로도 실행 가능했는지까지 확인하지 않는다. [방향별 Scene 기록][failure-diagnostic-scenes] · [854 / 0007 Top View][failure-right-open]
+
+**팔 과속은 일부 진행 중인 조작을 끊었다.** 재시도 전체에서는 52/114개에서 한 번 이상 팔 과속이 발생했다. 최고 개선을 만든 에피소드가 팔 과속으로 끝난 장면은 19개였고, 이 중 11개는 종료 0.10초 이내에 최고 개선을 기록했다. 42 / 0169는 98.10% 개선을 만들었던 그 프레임에서 손목 속도 한계에 걸렸다. [42 / 0169 Top View][failure-overspeed] · [종료 시점 집계][failure-diagnostic-summary]
+
+**시간 종료와 마지막까지 유효했던 시간은 차이가 컸다.** 유효하게 90% 이상 제거한 16개 중 14개의 최고 개선 에피소드는 시간 종료까지 이어졌다. 기록상 남은 시간의 중앙값은 4.04초였지만, 최고 개선 다음 프레임부터 조건을 연속으로 만족한 시간의 중앙값은 0.16초였다. 그중 6개는 곧바로 선반 범위 또는 주변 물체 초기 점유 조건을 잃었고, 6개는 1초 이상 유효했다. 후자의 7078 / 0000은 91.80% 개선 뒤 3.78초 동안 유효한 상태로 계속 움직였고, 91.64% 개선으로 종료했다. [7078 / 0000 Top View][failure-plateau] · [연속 유효 시간][failure-diagnostic-scenes]
+
+**겹침을 완전히 없앤 뒤 다른 성공 조건에서 막힌 장면은 소수였다.** 상태 기록이 유효한 프레임에서 겹침 0이 관측된 실패는 9개였다. 이 중 4개는 선반 안에서 겹침 0을 기록한 시도가 없었고, 5개는 선반 안에서 겹침을 0으로 만들었지만 같은 에피소드에서 주변 물체가 초기 점유 영역을 이미 벗어났다. 8355 / 0019에서는 주변 컵이 완전히 벗어난 뒤 0.42초가 지나 Blocker의 겹침이 0에 도달했다. Target 보호 조건만 완화했을 때 추가로 통과한 실패 장면은 0개였다. 이는 저장된 같은 궤적을 재판정한 값이다. [8355 / 0019 Top View][failure-footprint] · [판정 조건 비교][failure-diagnostic-summary]
+
+![실패 단계별 종료와 경계 직전의 남은 유효 관측 시간][failure-diagnostic-plot]
 
 ![대표 성공과 실패 Scene에서 겹침 개선율과 Blocker 접촉 수가 움직인 방식][case-plot]
 
@@ -133,6 +154,30 @@ Seed 8828 / Scene 0001은 최대 12개 패드가 닿았던 조작에서 토마�
 
 녹화에는 같은 체크포인트를 서로 다른 singularity 처리 설정으로 재생한 두 그룹이 섞여 있다. 종료를 사용한 그룹은 75/115, 모션 페널티를 사용한 그룹은 135/209가 성공했고 양쪽에서 방향 차이가 나타났다. 장면을 짝지어 바꾼 비교가 아니므로, 이 결과로 설정 변경의 효과를 분리하기는 어렵다. 현재 자료가 직접 보여주는 것은 배치에 따라 다른 방향을 선택하는 능력, 접촉을 실제 Clearance 개선으로 연결하는 능력, 최초 확보 후 조작을 종료하는 능력 사이에 각각 차이가 있다는 점이다. [장면 조건과 평가 결과][comparisons]
 
+## Singularity 종료가 켜진 원본만 사용한 비교
+
+Singularity 종료가 활성화된 첫 6회 녹화에서 물리 품질 제외를 반영한 115개 Scene을 집계했다. 이 중 75개가 성공했다. 아래에서 이동·접촉 지표는 성공을 만든 에피소드의 리셋부터 첫 유효 확보까지 측정했고, 확보 시간은 Scene 시작부터 재시도를 포함한다. 두 집계는 Scene 구성이 다르다.
+
+| 지표 | 전체 원본 | Singularity 종료 활성 원본 |
+|---|---:|---:|
+| 성공 | 210/324 (64.81%) | 75/115 (65.22%) |
+| 첫 유효 확보 시간 중앙값 | 1.31 s | 1.38 s |
+| Blocker 누적 XY 경로 중앙값 | 70.76 mm | 71.54 mm |
+| 실제/참조 경로 비율 중앙값 | 1.64배 (150개) | 1.66배 (47개) |
+| 최대 동시 tactile 접촉 중앙값 | 7패드 | 8패드 |
+| 3패드 이상 0.10초 연속 접촉 | 189/210 (90.0%) | 69/75 (92.0%) |
+| 연속 tactile 개입 구간의 양의 겹침 감소량, Scene 평균 | 92.5% | 91.6% |
+| Target 도착 순변위 중앙값 | 0.19 mm | 0.17 mm |
+| 주변 물체 도착 시 평균 순변위 중앙값 | 1.57 mm | 2.08 mm |
+| 최초 확보까지 개별 주변 물체 최대 변위 중앙값 | 19.15 mm | 23.55 mm |
+| 왼쪽으로 보낸 성공 Scene | 209/210 | 75/75 |
+| 최초 확보 후 1초 유지 / 위반 / 그 전에 관측 종료 | 127 / 47 / 36 | 46 / 17 / 12 |
+| 실패의 최대 유효 겹침 제거율 중앙값 | 22.67% | 46.43% |
+
+**방향과 완료 이후의 관측은 이 하위집단에서도 유지됐다.** 종료 활성 장면에서 가까운 경계가 왼쪽이면 50/60개(83.3%), 오른쪽이면 25/55개(45.5%)가 성공했다. 첫 확보 1초 뒤까지 조건 유지 또는 위반 여부를 판단할 수 있었던 장면에서 유지율은 전체 127/174와 종료 활성 46/63으로 둘 다 73.0%였다. 유지한 46개 중 43개에는 tactile 신호가 남았고, Blocker의 도착점 대비 최대 추가 변위 중앙값은 64.2 mm였다. 1초 전체를 관측한 60개에서는 도착 전·후 동일 장면의 개별 주변 물체 누적 최대 변위 중앙값이 25.15 mm에서 49.34 mm로 높아졌다. [설정별 재집계][playback-config-metrics]
+
+**주변 물체 교란은 더 큰 편이었고, 실패 장면의 진행 수준도 달랐다.** 종료 활성 성공 75개에 포함된 주변 물체 중 10 mm 이상 움직인 125개(125/1,314)의 이동 거리가 총 주변 물체 경로의 81.3%였다. 최대 변위 50 mm 이상인 주변 물체는 17개였고 그중 10개가 자기 이동의 과반을 접근 중에 했다. 실패 40개의 접촉·개선 단계는 tactile 미검출 9개, 접촉 후 겹침 절반 미만 제거 16개, 접촉 후 절반 이상 제거 15개였다. 실패 중 겹침 90% 이상을 제거한 비율은 10/40개(25.0%)로 전체의 16/114개(14.0%)보다 높았다. 이 차이는 재생 설정에 따라 표본을 고른 결과이며, 동일 배치에서 singularity 종료 조건만 바꾼 효과는 별도의 비교가 필요하다. [설정별 지표와 분모][playback-config-metrics]
+
 ## 재계산
 
 ```bash
@@ -145,6 +190,10 @@ python src/contact_manipulation_symmetric/scripts/analyze_multiview_stages.py \
   --recordings "$archive" --plot
 python src/contact_manipulation_symmetric/scripts/analyze_multiview_displacement_phases.py \
   --recordings "$archive" --plot
+python src/contact_manipulation_symmetric/scripts/analyze_multiview_failures.py \
+  --recordings "$archive" --plot
+python src/contact_manipulation_symmetric/scripts/summarize_multiview_playback_configs.py \
+  --recordings "$archive"
 ```
 
 저장된 HDF5와 최종 판정에서 조건별 요약, Scene별 지표, 주변 물체 변위 사건, 시간·경로 구성과 집계 그래프를 갱신한다. 사례 영상 비교와 별도의 짝지은 관측 상세 파일도 분석 근거로 함께 보관하였다. 결과는 `evaluation_discussion`에 저장한다.
@@ -185,3 +234,12 @@ python src/contact_manipulation_symmetric/scripts/analyze_multiview_displacement
 [dist-summary]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/displacement_phase_summary.json
 [dist-plot]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/manuscript_figures/displacement_by_phase.png
 [dist-examples]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/examples/success_neighbor_onset_comparison.jpg
+[failure-diagnostic-scenes]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/failure_diagnostics_by_scene.csv
+[failure-diagnostic-summary]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/failure_diagnostics_summary.json
+[failure-diagnostic-plot]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/manuscript_figures/failure_stage_diagnostics.png
+[failure-no-tactile]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/model_88700-1796807484391538939/scene_0010/shelf_top.mp4
+[failure-right-open]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/model_88700-1796812727510132392/scene_0007/shelf_top.mp4
+[failure-overspeed]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/model_88700-1796822545955583245/scene_0169/shelf_top.mp4
+[failure-plateau]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/model_88700-1796807484391538939/scene_0000/shelf_top.mp4
+[failure-footprint]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/model_88700-1796806225058877130/scene_0019/shelf_top.mp4
+[playback-config-metrics]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/playback_config_metrics.json
