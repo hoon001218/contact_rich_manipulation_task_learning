@@ -16,6 +16,10 @@
 
 밀집 배치 영상에는 원본 구간과 발표에서만 쓰는 끝부분 왕복 편집본을 함께 보관했다. 최종 편집본은 마지막 3–7개 원본 프레임을 역순·순방향으로 각각 0.20초 재생하고, 최종 프레임을 0.16초 보여준다. 측정 및 성공 판정의 종료 프레임은 각 CSV에 있다. [3566/0019 최종 편집본](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/presentation_clips/dense_short_contact/01_seed_3566_scene_0019_top_boomerang.mp4)
 
+밀집 배치 영상 3편에서 접근·접촉·이동을 보여주는 프레임을 추출했다. 접근은 tactile 0패드, 접촉은 5–6패드가 검출되고 Blocker 순변위가 5 mm 미만인 시점, 이동은 Access 확보 후 클립의 마지막 원본 프레임을 썼다. 각 영상의 3컷 PNG와 개별 원본 해상도 PNG를 함께 저장했다. [캡처 프레임과 파일명](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/presentation_clips/dense_short_contact/stills/frames.csv)
+
+주변 물체가 50 mm 이상 움직인 뒤에 Blocker 첫 tactile이 검출되고 최종적으로 성공한 17개 장면 중 8355/0004, 42/0131, 854/0013을 골랐다. 최초 성공 에피소드의 리셋부터 첫 확보까지 Top View를 50 fps로 자르고, 접근·주변 물체 50 mm 도달·첫 tactile·확보의 네 프레임을 묶었다. 그림의 노란 점은 해당 장면에서 Blocker 접촉 전에 50 mm에 도달한 주변 물체다. [세 장면의 시퀀스](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/presentation_clips/precontact_neighbor_displacement/precontact_neighbor_sequences.png) · [원본 프레임과 클립 목록](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/presentation_clips/precontact_neighbor_displacement/clips.csv)
+
 원본 녹화 메타데이터에서 42/0014, 8355/0013, 1273/0013, 2233/0010은 singularity 종료가 활성화돼 있었다. 3566/0019와 42/0094는 singularity 종료 없이 `motion_singularity`를 보상항에 등록한 원본이다. 각 발표 영상은 해당 원본의 녹화 설정을 따른다.
 
 전체 멀티뷰 원본 11회에서 완성된 Scene 330개의 설정을 확인했다. 12월 9일 17:03–18:52 KST에 시작한 첫 6회(120개)는 singularity 종료가 활성화돼 있었다. 19:15 KST Seed 3566부터 시작한 다음 5회(210개)는 singularity 종료가 꺼져 있었고 `motion_singularity`가 활성화돼 있었다. 물리 품질 제외 6개를 반영한 분석 표본은 각각 115개와 209개다. 마지막 미완성 Scene 0170은 이 집계에서 제외했다.
@@ -24,6 +28,18 @@
 
 `2026-11-23_10-38-43`에서는 물체 수 커리큘럼 종료(45,000 iteration) 이후 로그를 비교해 [model_86650.pt](../test_logs/sever_computer/contact_manipulation_symmetric/2026-11-23_10-38-43/model_86650.pt)를 우선 재생 후보로 골랐다. TensorBoard 표본을 iteration 기준으로 보간한 직전 2,000 iteration에서 완료 에피소드 대비 유효 성공 증가율은 2.80%, Contact Hold·Clearance·Relocation 평균은 1.134·0.298·0.085였다. 같은 기준에서 `model_50450.pt`는 성공 2.87%와 조작 보상 0.813·0.116·0.036이었고, `model_89200.pt`는 성공 2.15%와 조작 보상 0.986·0.243·0.074였다. 배치 구성은 구간마다 달랐고 이 비교 수치는 학습 로그 추정치다.
 
+## 2026-12-10 Model 86650 멀티뷰 중간 집계
+
+논문 제3장과 발표의 평가 데이터는 `model_88700.pt`로 확정했다. 완성 장면 330개 중 물리 품질 기준으로 6개를 제외해 324개를 집계했다. 최종 결과는 성공 210개, 실패 114개, 성공률 64.81%다. [논문 초안](MULTIVIEW_RELOCATION_MANUSCRIPT_DRAFT.md) · [제3장 통계 CSV](chapter_3_statistics/README.md)
+
+04:18 KST 기준 Seed 42의 Scene 0005–0046에 다섯 시점 영상이 모두 완성됐다. 장면당 8초 동안의 모든 시도를 묶어 성공 30개, 실패 11개, 관통 제외 1개로 집계했다. 유효 성공률은 73.17%다. Scene 0046은 머그와 캔의 메시 관통이 확보 후보보다 먼저 시작됐다. 이 녹화의 메타데이터에는 singularity 종료와 `motion_singularity` 보상항이 없다. [평가 결과와 장면별 CSV](../test_logs/sever_computer/contact_manipulation_symmetric/2026-11-23_10-38-43/videos/multiview/evaluation_86650_through_0046/analysis.md)
+
+성공 30개가 모두 왼쪽으로 이탈했다. Blocker 누적 이동 중앙값은 왼쪽 경계가 가까운 장면에서 53.0 mm, 오른쪽이 가까운 장면에서 171.8 mm였다. 최초 확보까지 Target 순변위 중앙값은 0.19 mm, 주변 물체의 장면별 평균 순변위 중앙값은 0.38 mm였다. 주변 물체 누적 이동의 67.9%는 조작 단계에 발생했다. 확보 후 1초 조건 유지 18개 중 16개에서 1초 시점까지 접촉이 관측됐다. [방향 및 유지 집계](../test_logs/sever_computer/contact_manipulation_symmetric/2026-11-23_10-38-43/videos/multiview/evaluation_86650_through_0046/evaluation_discussion/condition_summary.json)
+
+`model_88700.pt`의 동일 Seed·Scene과 비교했다. 활성 물체·역할·초기 OBB 중심이 42개 모두 일치했다. 양쪽 모두 초기 회전과 Access 영역을 저장한 Scene 0020–0046에서도 그 기하가 일치했다. 공통 유효 41개에서 성공은 28개에서 30개로 바뀌었다. 과거 실패에서 성공으로 바뀐 것은 8개, 과거 성공에서 실패로 바뀐 것은 6개였다. 양쪽 모두 singularity 종료가 꺼진 Scene 0020–0045만 비교하면 성공은 16/26에서 21/26이었다. 두 녹화의 첫 관측 팔 자세와 일부 재생 설정에는 차이가 있다.
+
+둘 다 성공한 22개에서 `88700 → 86650`의 최초 확보 중앙값은 1.30 → 1.74초, 최대 동시 접촉 중앙값은 7.5 → 5패드였다. 첫 접촉 시간은 0.90 → 0.84초였다. Blocker 경로는 16/22개에서 짧아졌고, 양쪽에 참조가 있는 16개 중 13개에서도 실제/참조 비율이 줄었다. 확보 후 1초를 양쪽 모두 판정할 수 있던 공통 성공 17개에서 유지 수는 13개로 같았다. 두 평가의 전체 성공 장면을 따로 모으면 `86650`의 평균 경로가 길고 관측 가능한 1초 유지율이 낮아서, 이 두 결과는 공통 성공의 장면별 비교와 함께 해석한다.
+
 ## 2026-12-10 멀티뷰 지표 교차 분석
 
 Singularity 종료가 켜진 원본 115개만 포함하면 75개 성공(65.22%)이었다. 최초 확보 시간 1.38초, Blocker 경로 71.54 mm, 실제/참조 1.66배(47개)는 중앙값이다. 성공 75개가 모두 왼쪽으로 도착했다. 1초 유지·위반·관측 종료는 46·17·12개다. 주변 물체 도착 시 평균 순변위 중앙값은 2.08 mm, 실패의 최대 유효 겹침 제거율 중앙값은 46.43%였다. [설정별 재집계와 비교 범위](MULTIVIEW_RELOCATION_DISCUSSION.md#singularity-종료가-켜진-원본만-사용한-비교)
@@ -31,6 +47,18 @@ Singularity 종료가 켜진 원본 115개만 포함하면 75개 성공(65.22%)�
 실패 114개(314개 에피소드)를 유효 관측으로 다시 검토했다. tactile 미검출 48개 중 45개에서 접근 후 같은 에피소드의 유효 관측이 2초 이상 있었다. 오른쪽 경계가 가까웠고 접촉한 실패 47개 중 40개는 첫 10 mm 측면 이동이 왼쪽이었다. 최고 개선이 팔 과속 종료 0.10초 이내였던 Scene은 11개였다. 90% 이상 개선 후 시간 종료한 14개에서는 남은 기록이 중앙값 4.04초였으나 연속 유효 시간은 0.16초였다. 9개에서 겹침 0이 관측됐고, 이 중 4개는 선반 밖, 5개는 주변 물체 초기 점유 유지 조건에 걸렸다. [실패 분석과 대표 영상](MULTIVIEW_RELOCATION_DISCUSSION.md#최대-개선-이후의-종료와-판정-조건)
 
 주변 물체 교란에 대한 본문 해석은 최초 유효 확보를 만든 성공 에피소드에 한정했다. 실패 Scene의 Target 보호 기록은 종료까지 관측된 보조 집계로 보관하며, 과속 등 다른 종료 후의 행동을 추정하는 근거로 사용하지 않는다. 최대 변위 50 mm 이상인 42개 주변 물체 중 22개는 첫 Blocker tactile 및 이동 전에 50 mm에 도달했고, 26개는 자기 누적 거리의 과반이 그 접근 단계에 발생했다. 시간적 관측과 정책의 의도는 구분한다.
+
+유효 324개 배치에서 주변 물체 초기 중심 5,697개를 Blocker 기준으로 겹쳐 비교했다. 성공은 최초 확보 전 재시도를 포함하고 실패는 종료까지 보면 최대 XY 순변위 50 mm 이상은 115개였다. 오른쪽 앞은 전체 위치의 15.8%였지만 큰 이동의 52.2%가 이곳에서 출발했다. 접근 단계에 50 mm를 넘은 40개는 모두 오른쪽에서 출발했다. 확보 이후까지 8초를 집계하면 큰 이동 329개 중 234개가 왼쪽이었다. 확보 뒤 같은 성공 에피소드에서 처음 50 mm를 넘은 185개 중 184개가 왼쪽에서 출발했다. [위치 분포와 관측 구간 비교](MULTIVIEW_RELOCATION_DISCUSSION.md#50-mm-이상-움직인-주변-물체의-초기-위치)
+
+성공 210개의 최초 성공 에피소드에서 Blocker와 주변 물체의 초기 XY 중심 간 거리 중앙값은 전체 3,675개에서 271.1 mm, 최대 순변위 50 mm 이상인 42개에서 136.1 mm였다. 전체의 27.1%와 큰 변위 사례의 97.6%가 초기 200 mm 이내에서 시작했다. [초기 거리 및 구간별 발생률](MULTIVIEW_RELOCATION_DISCUSSION.md#성공-장면에서-blocker와-주변-물체-사이의-초기-거리)
+
+주변 물체 최대 XY 순변위의 논문용 막대그래프를 만들었다. 0–10 mm는 3,363개(91.51%), 50 mm 이상은 42개(1.14%)다. 10 mm 이상 구간의 inset은 전체 3,675개를 분모로 한다. 영문 레이블에 Times New Roman을 사용했으며 벡터 PDF에 해당 글꼴을 포함했다. [논문용 PDF](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/manuscript_figures/neighbor_maximum_displacement_distribution.pdf)
+
+레이아웃 편집을 위해 메인 그래프와 inset을 각각 PDF 및 600 dpi PNG로 저장했다. inset의 플롯 바깥 여백은 투명하다. [메인 PDF](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/manuscript_figures/neighbor_maximum_displacement_distribution_main.pdf) · [Inset PDF](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/manuscript_figures/neighbor_maximum_displacement_distribution_inset.pdf)
+
+참조 경로가 있는 성공 장면 150개를 참조 방향(Left 105개, Right 45개)으로 나눠 실제, 초과, 참조 경로 길이를 각각 상자그림으로 저장했다. 참조 길이의 중앙값은 Left 37.7 mm, Right 77.1 mm다. 실제 길이와 참조 길이의 그림은 세로축 범위를 공유한다. [참조 경로 길이 PDF](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/manuscript_figures/reference_path_length_by_reference_direction.pdf)
+
+왼쪽 운반 중 주변 물체가 크게 움직인 장면 중 오른쪽 참조가 있던 5개를 첫 Blocker tactile 시점의 실제 물체 자세에서 다시 계획했다. 5개 모두 오른쪽 경로를 찾았으며, 크게 움직였던 6개 물체와의 최소 평면 간격은 10.4–111.2 mm였다. 두 경로는 다른 물체와의 최소 간격이 0.43 mm, 0.95 mm로 좁았다. 이 확인은 Blocker OBB 경로에 적용된다. [장면별 비교와 간격](MULTIVIEW_RELOCATION_DISCUSSION.md#오른쪽-대안에서-크게-움직였던-주변-물체를-피할-수-있는가)
 
 Target 보호는 성공 에피소드의 최초 확보까지 210/210개에서 유지됐다. 성공 전 재시도까지 보면 203/210개, 성공 이후까지 포함한 전체 8초에서는 196/210개에서 보호가 유지됐다. 실패 114개를 전체 8초로 보면 91개에서 보호가 유지됐고 23개에서 위반을 관측했다. 실패에서는 3D 위치 20 mm 초과가 12개, 위치 범위 내 회전 0.15 rad 초과가 11개였다. [관측 구간별 집계](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/target_protection_by_window.json)
 

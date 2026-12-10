@@ -401,8 +401,11 @@ def main():
         row["initial_overlap_quartile"] = int(np.searchsorted(quartiles, row["initial_overlap_mm2"], side="right") + 1)
     metrics = {key: {name: _stats(r.get(name) for r in group) for name in METRICS}
                for key, group in (("success", successful), ("failure_best_valid_frame", failed))}
-    conditions = {k: sum(r[k] for r in rows) for k, value in rows[0].items()
-                  if isinstance(value, bool) and k != "sustained_3pads_5_frames"}
+    conditions = {
+        key: sum(row[key] for row in rows)
+        for key in rows[0]
+        if key != "sustained_3pads_5_frames" and all(isinstance(row.get(key), bool) for row in rows)
+    }
     paired = [r for r in successful if "path_ratio" in r]
     direction_pairs = Counter(f"{r['reference_side']}_to_{r['exit_side']}" for r in paired)
     side_breakdown = []

@@ -49,6 +49,8 @@
 
 주변 물체 3,675개 중 10 mm 이상 움직인 312개에 전체 누적 거리의 79.5%, 도착 순변위 합의 86.1%가 집중됐다. **장면 단위로는** 이런 물체가 0개인 성공이 83개, 1개가 47개, 2개가 34개, 3개 이상이 46개였다. 따라서 개별 물체 다수가 제자리에 머물렀던 것과 성공 장면의 60.5%에서 적어도 하나가 눈에 띄게 움직였던 현상이 함께 성립한다. [단계별 합계와 Scene별 개수][dist-summary]
 
+논문용 최대 XY 순변위 막대그래프는 성공 에피소드 210개에서 주변 물체 3,675개를 집계했다. 0–10 mm 구간은 3,363개(91.51%), 50 mm 이상 구간은 42개(1.14%)였다. 삽입 그래프에서 10 mm 이상 구간을 확대했으며 분모는 전체 주변 물체 수를 사용했다. [Times New Roman이 포함된 벡터 PDF][neighbor-max-displacement-pdf] · [구간별 데이터][neighbor-max-displacement-csv]
+
 | 10 mm 이상 움직인 물체의 이동 개시 | 해당 물체 수 / 해당 Scene 수 | 최대 변위 평균 / 중앙값 / 90백분위 | 50 mm 이상 비율 | 첫 0.10초 최대 변위 중앙값 |
 |---|---:|---:|---:|---:|
 | Blocker 이동 전 | 129 / 50 | 35.6 / 32.0 / 62.1 mm | 27/129 (20.9%) | 14.9 mm (129개) |
@@ -76,6 +78,53 @@
 | 해당 범위에서 10 mm 이상 변위 미관측 | 78 | 34 |
 
 두 단계가 모두 중요했다. 성공 Scene에서 기준을 5 mm로 바꾸면 tactile 전 61개와 이동 시작 후 71개였고, 20 mm에서는 각각 46개와 45개였다. 자동 집계는 **변위가 시작된 순서**를 보여준다. 이동 시작 이후에는 손이 Blocker를 다시 잡으려고 주변 물체에 닿는 경우도 포함될 수 있다. 센서가 없는 손 부분의 접촉과 물체 쌍별 접촉력은 영상과 기록의 범위에서만 판단할 수 있다. [변위 기준 민감도][contact-summary]
+
+### 50 mm 이상 움직인 주변 물체의 초기 위치
+
+평가 가능한 324개 Scene에서 Blocker 초기 OBB 중심을 원점으로 두고, 주변 물체 5,697개의 초기 XY 중심을 겹쳤다. 각 물체의 이동은 에피소드별 리셋 위치 대비 최대 XY 순변위로 측정했다. 성공은 앞선 재시도를 포함해 최초 확보까지, 실패는 기록 종료까지 관측했다. 한 물체는 같은 Scene에서 한 번 집계했다. 이 범위에서 50 mm 이상 움직인 주변 물체는 70개 Scene에서 115개였다. 성공은 3,675개 중 46개, 실패는 2,022개 중 69개였다. 성공 에피소드의 리셋부터 최초 확보까지만 보면 기존 집계와 동일한 42개였다. [초기 위치 분포][neighbor-position] · [물체별 좌표와 변위][neighbor-samples]
+
+| Blocker 기준 초기 위치 | 주변 물체 전체 | 50 mm 이상 움직인 물체 | 위치별 발생률 |
+|---|---:|---:|---:|
+| 왼쪽 앞 | 788개 | 23개 | 2.92% |
+| 오른쪽 앞 | 898개 | 60개 | 6.68% |
+| 왼쪽 뒤 | 2,227개 | 7개 | 0.31% |
+| 오른쪽 뒤 | 1,784개 | 25개 | 1.40% |
+
+오른쪽 앞에는 주변 물체 전체의 15.8%가 있었지만, 50 mm 이상 움직인 물체의 52.2%가 이곳에서 출발했다. 특히 Blocker 중심으로부터 150 mm 이내인 오른쪽 앞은 44/107개(41.1%)에서 큰 변위가 관측됐다. 전체 방향에서 150 mm 이내와 바깥의 발생률은 각각 11.08%와 0.87%였다. 첫 Blocker tactile 검출과 Blocker 이동 시작 전에 50 mm에 도달한 40개는 모두 오른쪽에서 시작했고, 그중 30개가 오른쪽 앞에 있었다. 오른쪽 앞의 교란 중 절반은 Blocker 조작이 시작되기 전에 이미 50 mm에 도달했다. [위치별 집계][neighbor-spatial]
+
+**확보 이후까지 보면 왼쪽 교란이 두드러졌다.** 성공·실패 모두 8초 전체를 관측하면 329개 중 234개(71.1%)가 Blocker의 왼쪽에서 출발했다. 최초 확보 이후에 처음 50 mm에 도달한 214개 중 185개가 바로 그 성공 에피소드에서 발생했고, 그중 184개는 초기 위치가 왼쪽이었다. 최초 확보까지는 오른쪽 앞 물체의 교란이, 이후에는 왼쪽 물체의 교란이 두드러졌다. 왼쪽 재배치가 대부분인 정책의 동작과 일관되며, 직접 접촉과 주변 물체를 거친 연쇄 이동의 비율은 이 위치 집계에서 식별되지 않는다. [같은 색 범위로 비교한 관측 구간별 분포][neighbor-window]
+
+### 성공 장면에서 Blocker와 주변 물체 사이의 초기 거리
+
+성공 210개에서 최초 확보를 만든 에피소드의 리셋부터 확보까지 비교했다. Blocker와 주변 물체의 초기 OBB 중심 사이 XY 거리 중앙값은 주변 물체 전체 3,675개에서 271.1 mm(사분위 범위 194.1–368.8 mm), 최대 XY 순변위 50 mm 이상인 42개에서 136.1 mm(114.1–177.8 mm)였다. 전체 주변 물체의 27.1%(997/3,675)가 200 mm 이내에서 시작했고, 큰 변위의 97.6%(41/42)가 같은 범위에 있었다. 200–250 mm에서 1/618개가 50 mm 이상 움직였고, 해당 초기 거리는 202.5 mm였다. 250 mm 이상인 2,060개에서는 50 mm 이상 변위가 관측되지 않았다. [거리 누적분포와 구간별 발생률][neighbor-distance] · [거리 구간 CSV][neighbor-distance-bands]
+
+50 mm 이상 움직인 42개 물체의 초기 중심 간 평균 거리는 142.9 mm다. Seed 854 / Scene 0013의 성공 에피소드 첫 Top View 프레임에 이 거리의 원을 Blocker 초기 중심에 맞춰 그렸다. 노란 점 세 개는 이 장면에서 실제로 50 mm 이상 움직인 물체의 초기 중심이다. [평균 거리 원을 그린 초기 배치][neighbor-mean-circle]
+
+50 mm 이상 움직인 주변 물체가 있었던 성공 장면 31개를 모두 같은 축척으로 배열했다. 각 패널은 최초 성공 에피소드의 첫 Top View 프레임이며, 같은 반지름의 원과 해당 장면에서 50 mm 이상 움직인 물체의 초기 중심을 함께 표시한다. [성공 장면 31개의 초기 배치][neighbor-mean-circle-gallery]
+
+### 큰 변위의 시작 시점과 좌측 운반 중 동반 이동
+
+성공 장면의 50 mm 이상 변위 사례 42개에서, 처음 50 mm에 도달한 변위가 이어지기 시작한 프레임을 찾았다. 시작은 그 프레임에 앞서 순변위가 마지막으로 2 mm 미만이었던 직후다. Blocker 자체의 이동 시작은 같은 방법을 5 mm 도달 시점에 적용했다. 주변 물체 27개는 Blocker tactile과 이동 전에 시작했고, 4개는 Blocker 이동 시작 ±2프레임에, 11개는 그 이후에 시작했다. 접근 중 이미 50 mm에 도달한 사례는 22개였고, 궤적의 절반 이상이 접근 중에 누적된 사례는 26개였다. [42개 물체의 시간·방향·메시 검사 기록][neighbor-disturbance-events]
+
+이동 시작 전후 40 ms에 포함된 물체 4개는 3개 장면에서 나왔다. 모두 Blocker 첫 접촉에서 패드 하나가 반응했고, 주변 물체가 50 mm에 도달할 때까지 Blocker 최대 동시 접촉은 한 패드였다. 해당 프레임의 Blocker 순변위는 7.4–15.2 mm였다. 42 / 0013과 42 / 0045에서는 손이 접근하는 동안 Blocker가 왼쪽, 손 오른편의 설탕 상자와 토마토 캔은 오른쪽으로 움직였다. 8355 / 0000은 엄지가 앞쪽 설탕 상자에 닿고, 20 ms 뒤 뒤쪽 상자가 움직였다. 두 상자의 충돌 형상 간격은 그사이 0.42 mm에서 0.02 mm로 줄었다. 영상과 기하는 앞 상자가 뒤 상자를 민 것으로 해석하는 근거다. [경계 구간 세 장면의 Top View][neighbor-boundary-figure]
+
+Blocker가 움직인 뒤 시작한 11개 가운데 10개는 주변 물체가 Blocker 왼편에 있었고, 변위 시작 ±2프레임에서 둘 다 왼쪽으로 2 mm 이상 이동했으며 같은 구간에서 Blocker tactile이 검출됐다. 10개는 8개 Scene에 있었다. 3개에서 같은 시간창에 Blocker와 해당 물체의 충돌 형상 겹침을 확인했다. 8개 중 5개에는 오른쪽 참조 경로가 있었으며 실제로는 모두 왼쪽으로 재배치했다. 이 지표는 조작 중 같은 방향으로 움직인 사례를 수치로 보여주고, 물체 사이 힘 전달은 영상과 충돌 형상을 대조해 확인한다.
+
+Seed 8355 / Scene 0004에서는 손끝이 크래커 상자를 밀었고, Blocker 첫 tactile 시점에 상자는 79.6 mm, Blocker는 0.4 mm 움직였다. Seed 42 / Scene 0149에서는 왼쪽으로 이동하던 설탕 상자 Blocker가 왼편 설탕 상자와 맞닿아 옆 상자가 최대 64.8 mm 이동했다. Seed 3566 / Scene 0018에서는 손이 머스터드 병을 먼저 밀었고 그 병을 거쳐 머그까지 움직였다. 접근 중 변위에는 직접 접촉과 물체 사이 연쇄 이동이 모두 포함된다. [두 대표 장면의 Top View와 시간에 따른 변위][neighbor-disturbance-figure]
+
+### 오른쪽 대안에서 크게 움직였던 주변 물체를 피할 수 있는가
+
+오른쪽 참조 경로가 있었지만 왼쪽으로 Blocker와 주변 물체가 함께 이동한 5개 Scene을 다시 계산했다. 초기 배치의 오른쪽 경로와, 성공 에피소드에서 첫 Blocker tactile이 검출됐을 때의 물체 자세를 고정해 새로 탐색한 오른쪽 경로를 비교했다. 각 경로에서 회전하는 Blocker 평면 외곽과 실제로 50 mm 이상 움직였던 주변 물체 6개의 초기 또는 접촉 시점 외곽 사이 최소 간격을 계산했다. [프레임별 배치를 사용한 거리 CSV][right-avoidance-csv]
+
+| Seed / Scene | 초기 오른쪽 경로의 해당 물체 최소 간격 | 첫 tactile에서 다시 탐색한 경로의 해당 물체 최소 간격 | 첫 tactile 경로의 다른 물체까지 최소 간격 |
+|---|---:|---:|---:|
+| 42 / 0084 | 컵 10.5 mm, 캔 50.5 mm | 컵 10.4 mm, 캔 50.7 mm | 0.43 mm |
+| 42 / 0149 | 89.0 mm | 86.6 mm | 27.82 mm |
+| 2233 / 0012 | 110.4 mm | 111.2 mm | 0.95 mm |
+| 2233 / 0013 | 87.8 mm | 87.4 mm | 11.75 mm |
+| 7078 / 0011 | 109.6 mm | 109.6 mm | 11.27 mm |
+
+다섯 장면 모두 첫 tactile 시점의 Blocker 자세에서 오른쪽 경로가 존재했고, 그 경로에서는 Blocker 외곽이 크게 밀렸던 여섯 물체를 피했다. 2233 / 0013은 초기 yaw를 유지하고 오른쪽으로 26.9 mm 직선 이동하는 경로도 유효했다. 42 / 0149의 초기 참조 경로는 4.6 mm의 중심 이동과 약 55°의 yaw 회전을 조합한다. 42 / 0084와 2233 / 0012에서는 같은 경로가 다른 물체에 1 mm 이내까지 가까워졌다. 계산 범위는 Blocker와 선반 위 물체의 평면 기하이며, 손과 팔의 충돌, 접촉을 유지하는 힘, 오른쪽 동작의 정책 실행 여부는 별도 실험으로 확인해야 한다. [실제 이동과 첫 tactile 기준 오른쪽 경로][right-avoidance-figure]
 
 영상에서 두 기전이 실제로 확인된다. Seed 8355 / Scene 0019에서는 손가락 바깥쪽이 옆 컵을 먼저 밀었고, Blocker 첫 tactile을 검출한 프레임 232에는 옆 컵이 이미 **99.9 mm** 이동했다. Seed 42 / Scene 0030에서는 프레임 60에 Blocker가 이미 **96.6 mm** 이동했고 **8개 패드**가 반응했다. 이동 방향에 놓인 머그 손잡이로 Blocker가 들어가면서 옆 머그가 움직였고 같은 시점 근처에 물체 쌍의 메시 겹침도 검출됐다. 성공 장면의 이동 시작 이후 변위 사건 185건 가운데 143건에서 사건 전후의 Blocker 이동과 tactile 접촉이 함께 있었고, 그중 43건에서는 해당 물체와 Blocker의 메시 겹침도 기록됐다. 이는 영상으로 전달 경로를 확인할 대상을 좁혀 준다. [접촉 전 손이 옆 컵을 미는 사례][contact-approach] · [Blocker 이동 중 머그가 밀린 사례][contact-transport]
 
@@ -190,6 +239,8 @@ python src/contact_manipulation_symmetric/scripts/analyze_multiview_stages.py \
   --recordings "$archive" --plot
 python src/contact_manipulation_symmetric/scripts/analyze_multiview_displacement_phases.py \
   --recordings "$archive" --plot
+python src/contact_manipulation_symmetric/scripts/analyze_multiview_neighbor_locations.py \
+  --recordings "$archive"
 python src/contact_manipulation_symmetric/scripts/analyze_multiview_failures.py \
   --recordings "$archive" --plot
 python src/contact_manipulation_symmetric/scripts/summarize_multiview_playback_configs.py \
@@ -231,6 +282,21 @@ python src/contact_manipulation_symmetric/scripts/summarize_multiview_playback_c
 [touch-plot]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/manuscript_figures/contact_and_shape.png
 [touch-cases]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/examples/contact_count_counterexamples.jpg
 [dist-objects]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/displacement_phase_objects.csv
+[neighbor-position]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/neighbor_locations_50mm/neighbor_initial_location_distribution.png
+[neighbor-window]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/neighbor_locations_50mm/neighbor_location_by_observation_window.png
+[neighbor-samples]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/neighbor_locations_50mm/neighbor_locations.csv
+[neighbor-spatial]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/neighbor_locations_50mm/spatial_summary.csv
+[neighbor-distance]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/neighbor_locations_50mm/success_neighbor_initial_distance.png
+[neighbor-distance-bands]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/neighbor_locations_50mm/success_neighbor_distance_bands.csv
+[neighbor-max-displacement-pdf]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/manuscript_figures/neighbor_maximum_displacement_distribution.pdf
+[neighbor-max-displacement-csv]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/manuscript_figures/neighbor_maximum_displacement_bins.csv
+[neighbor-mean-circle]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/neighbor_locations_50mm/seed_854_scene_0013_mean_distance_circle.png
+[neighbor-mean-circle-gallery]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/neighbor_locations_50mm/success_31_scenes_mean_distance_circle.png
+[neighbor-disturbance-events]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/neighbor_locations_50mm/neighbor_disturbance_events.csv
+[neighbor-disturbance-figure]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/neighbor_locations_50mm/neighbor_disturbance_timing_examples.png
+[neighbor-boundary-figure]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/neighbor_locations_50mm/boundary_disturbance_examples.png
+[right-avoidance-csv]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/neighbor_locations_50mm/right_reference_neighbor_clearances.csv
+[right-avoidance-figure]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/neighbor_locations_50mm/right_reference_neighbor_avoidance.png
 [dist-summary]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/displacement_phase_summary.json
 [dist-plot]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/manuscript_figures/displacement_by_phase.png
 [dist-examples]: ../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/examples/success_neighbor_onset_comparison.jpg
