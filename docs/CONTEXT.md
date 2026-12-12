@@ -1,6 +1,6 @@
 # 연구와 Isaac Lab 개발 맥락
 
-최종 갱신일 **2026-12-10, Asia/Seoul**.
+최종 갱신일 **2026-12-12, Asia/Seoul**.
 
 밀집 선반에서 Target 접근 공간을 확보하는 비파지 재배치 연구의 목적, 설계가
 바뀐 이유, 현재 구현과 검증 결과, 미결 질문을 유지한다. 새 대화와 개발 작업은
@@ -9,6 +9,38 @@
 연구 기준은 Notion의 [연구 맥락 — 생각의 흐름과 현재 설계](https://app.notion.com/p/3f34968094ee81ca8eb6feb1f700e0f9)
 이다. 해당 페이지의 연구 기준일은 2026-10-08이며, 2026-10-09에 다시 확인했다.
 이 문서는 그 맥락과 이후 이 저장소에서의 개발을 통합한다.
+
+## 2026-12-12 Clearance 초기 면적 이상치 수정
+
+`rollback` 브랜치의 `contact_manipulation_symmetric`에서 [리셋과 매 스텝의 겹침 계산](../src/contact_manipulation_symmetric/contact_manipulation_symmetric/mdp/events.py)을 Andrew의 단조 사슬 방식으로 변경했다. Torch와 Warp 모두 외곽선과 교차 면적은 float64로 계산하고 float32로 반환한다. 물체 자체의 투영이 무너진 샘플은 성공과 Clearance 증분에서 제외하고, 정상적인 물체가 Access 영역에서 완전히 나간 경우에는 겹침 0을 인정한다. 배치 규칙, 스폰 높이, 보상식, 가중치와 성공 임계값은 유지했다.
+
+[검증 결과 및 재현 명령](clearance_hull_validation/README.md)에 기존 `a906821`과의 비교를 기록했다. 시드 1273 장면 0010의 CPU 재현 입력에서 0.0000152 mm²로 계산되던 초기 겹침이 2,168.35295 mm²로 복원됐다. GPU에서 초기 겹침 오차가 10%를 넘은 경우는 새 배치 2,160개에서 51개, 이상치 장면의 미세 회전 11,338개에서 704개였고 수정 후 모두 0개였다. 원본 동작 129,600프레임을 포함한 274,504개 비교 입력에서 수정 후 최대 절대 오차는 0.00182 mm² 이하였다. 실제 장면별 성공률 변화는 측정하지 않았다.
+
+RTX 3090에서 1,024개 환경의 유효성 검사 포함 호출당 중앙값은 0.116 ms에서 0.179 ms로 늘었다. GPU 회귀 검사 11개가 통과했다. 전체 CPU 검사는 748개 통과, 35개 생략, 아래의 기존 종료 검사 1개 실패였다. 학습을 시작하지 않았다.
+
+## 2026-12-12 배치 규칙 전환과 이전 정책 재생
+
+현재 사용하는 `main` 배치의 스폰 유격은 1 mm로 유지하기로 했다. 이전 실험 재현용 `rollback` 모드는 기존 0.1 mm 설정을 보존한다. Clearance 면적 계산에는 영상 평가 코드와 같은 Andrew의 단조 사슬 알고리즘을 검토했다. 이상치를 재현한 10개 입력에서 CPU로 외곽선 구성만 바꿨을 때 초기 OBB 기준과의 최대 절대 오차가 0.00364 mm²였다. 학습용 Torch·Warp 구현에 적용하기 전의 검토 결과다.
+
+왼쪽 편향에 대한 첫 비교에서는 `rollback`의 제어, 관측, PPO, 종료 조건과 Clearance·Relocation 가중치 30·30을 유지한다. `contact_manipulation_symmetric`의 [배치 선택 설정](../src/contact_manipulation_symmetric/contact_manipulation_symmetric/shelf_manipulation_env_cfg.py)은 `scene_layout_mode="main"`이 기본이다. 학습·재개·재생 명령 끝에 `env.scene_layout_mode=rollback`을 붙이면 기존 생성기, 10,000–45,000 물체 수 커리큘럼, 0.1 mm 높이 여유와 전체 밀도 재생을 사용한다.
+
+`main`은 [CurriculumTermCfg](../src/contact_manipulation_symmetric/contact_manipulation_symmetric/mdp/curriculums.py)로 완료한 rollout 수에 따라 다음 공통 장면의 난이도 확률과 추가 물체 비율을 정한다. 5,000 미만은 두 물체와 양쪽 직접 경로를 보장한다. 5,000부터 경로를 제한하는 물체를 먼저 놓고, 15,000까지 추가 배경 물체를 늘리며 쉬움·중간·어려움 확률을 85·10·5%에서 균등하게 바꾼다. 새 장면마다 한 번씩 추첨한다. Access 폭은 Target 폭과 202 mm 중 큰 값에 20 mm를 더한다. Relocation에는 예약한 목적지와 앞쪽 통로를 포함한다. 높이 여유는 1 mm이며 `env.layout_spawn_height_offset=0.0001`로 기존 높이와 맞출 수 있다. 재생은 저장된 iteration의 배치 분포를 유지한다.
+
+실제 자산 카탈로그에서 동일 시드로 생성한 배치가 `main` 4455904의 165개, `rollback` a906821의 75개와 일치했다. Isaac Lab 환경 두 개에서 커리큘럼 재개 시점을 0·5,000·10,000·15,000·45,000으로 지정해 전체·부분 리셋을 검사했다. 배치 관련 CPU 검사 97개가 통과했고 CUDA 전용 1개는 생략했다. 전체 검사에서 기존 종료 조건 테스트 하나가 비활성화된 `singularity`와 `invalid_state`를 기대해 실패했고, 변경 전 버전에서도 동일하게 재현했다. 새 학습은 실행하지 않았다.
+
+이전 base 컴퓨터의 `2026-11-19_18-49-12`를 기존 전체 밀도 배치로 재생했다. [체크포인트 비교 영상](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/checkpoint_direction_20261212/seed42_5k_30k_88700_matched.mp4)과 [장면별 측정값](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/checkpoint_direction_20261212/direction_by_scene.csv)은 seed 42의 0053·0054·0055·0084·0098을 5,000·30,000·88,700에서 각각 3초씩 보여준다. 최초 측면 이탈 또는 3초까지 Blocker 중심이 초기 위치에서 좌우 10 mm 이상 움직인 첫 방향은 세 체크포인트 모두 왼쪽 4개, 오른쪽 0개, 미달 1개였다. 30,000의 0098은 재시도 중 오른쪽으로 12.7 mm 움직인 뒤 왼쪽으로 이탈했다. 5개 중 4개는 왼쪽 경계가 더 가까웠다. [0055의 과거 영상](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/model_88700-1796815226510569146/scene_0055/shelf_top.mp4)에서는 88,700이 0.88초에 오른쪽으로 성공했으나 이번에는 3초간 촉각 접촉이 없었다. [물체·Access 초기 배치는 같고 첫 프레임의 팔 관절 자세는 달랐다](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/checkpoint_direction_20261212/scene_0055_initial_arm_comparison.csv). 배치 외에 팔 시작 자세와 재생 설정도 통제해야 한다. 서버의 최신 학습 중 탐색 방향은 이 자료에서 알 수 없다.
+
+초기 겹침 이상치에 대해 [CPU 재현 결과](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/reward_direction_2026-12-12/denominator_perturbation_cpu.csv)를 남겼다. 1273/0010의 초기 겹침은 OBB 기준 2,168.35 mm²였다. 기록된 첫 프레임의 품질로 역산한 분모는 0.0000152 mm²다. YCB 직립 보정 쿼터니언 성분을 약 10⁻⁷ 바꾸면 float32 평면 투영에서 근접한 상하 꼭짓점을 중복점·내부점으로 동시에 제거하는 경우가 생겼다. 외곽선에 두 점만 남아 잘린 면적의 잔차가 분모에 들어가는 현상을 재현했다. 당시 GPU의 정확한 입력과 서버 이상치의 원인은 미확인이다. 배치 이식 후 별도 단계에서 위의 외곽선 수정과 회귀 검사를 적용했다.
+
+## 2026-12-12 재배치 방향과 보상 크기 검토
+
+서버의 `contact_manipulation_symmetric/2026-12-10_00-03-40`에서 86,338 iteration까지 [TensorBoard 표본](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/reward_direction_2026-12-12/server_2026-12-10_00-03-40.csv)을 받았다. 45,000 이후 466점의 Clearance와 Relocation 평균은 0.18772, 0.05521이고 최근 5,000 iteration의 59점에서는 0.22668, 0.06849였다. 두 평균의 비율은 각각 3.40배, 3.31배다. 이 값에는 보상을 받은 빈도와 크기가 모두 반영된다. 서버 설정 파일과 실제 이탈 방향은 확인하지 않았다.
+
+기존 `model_88700`의 [성공 210개](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/reward_direction_2026-12-12/successful_episodes.csv)는 seed와 장면 번호로 예약 구역을 복원하고 최초 성공 에피소드의 첫 프레임부터 최초 확보까지 기록된 보상을 합했다. 복원한 구역으로 다시 계산한 Relocation과 프레임별 기록의 최대 절대 차이는 0.0000041 미만이었다. 좌측만 예약한 73개 전부, 우측만 예약한 72개 전부, 양측을 예약한 65개 중 64개가 왼쪽으로 이탈했다. 우측만 예약한 72개 중 34개는 Relocation 누적값이 0이었고 우측만 직선 경로가 열려 있었던 6개도 모두 왼쪽으로 나갔다. 이 결과는 이전 정책의 성공 장면에 한정된다.
+
+Seed 42의 [초기 450개씩](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/reward_direction_2026-12-12/warmup_1mm.csv)에서 각 생성기의 Target과 Blocker를 배치하고 초기 yaw와 접촉 수를 같게 둔 채 좌우로 각각 1 mm 옮겼다. 두 지표의 양의 증분이 서로 반대쪽에서 나온 경우는 `rollback` 160개, `main` 0개였다. 기존 배치는 304개가 한쪽만 예약됐고 새 배치는 모두 양쪽 직접 경로를 확보했다. 두 생성기는 Access 폭도 다르다. [15,000 iteration부터의 main 배치](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/reward_direction_2026-12-12/main_after_15000_1mm.csv)는 세대 1350–1799에서 경로를 결정하는 물체까지 배치하고 선택적 배경 채움은 생략했다. 가까운 쪽이 막힌 191개 중 반대 방향 1 mm의 두 보상 합이 더 큰 경우는 30 대 30에서 186개, 30 대 45에서 191개였다. 이 계산은 기하학적 국소 비교이며 로봇 구동이나 충돌은 포함하지 않는다.
+
+[초기 면적 점검](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/reward_direction_2026-12-12/initial_overlap.csv)에서 첫 프레임의 겹침 면적을 1에서 기록된 Clearance 품질을 뺀 값으로 나눴다. 역산한 분모가 초기 OBB 겹침과 10% 넘게 다른 장면은 324개 중 10개였다. 특히 1273/0010은 초기 2,168.35 mm²에 대해 약 0.0000152 mm²였다. 서버 4,023 iteration의 Clearance 119.70과 원인이 같은지는 미확인이다. 가중치 실험 전 초기 면적 산출을 검증하고, 배치만 이식한 30 대 30과 Relocation만 조정한 30 대 45를 분리해 비교하는 안을 검토한다. 학습 코드는 변경하지 않았다.
 
 ## 2026-12-10 발표용 Top View
 
@@ -23,6 +55,22 @@
 원본 녹화 메타데이터에서 42/0014, 8355/0013, 1273/0013, 2233/0010은 singularity 종료가 활성화돼 있었다. 3566/0019와 42/0094는 singularity 종료 없이 `motion_singularity`를 보상항에 등록한 원본이다. 각 발표 영상은 해당 원본의 녹화 설정을 따른다.
 
 전체 멀티뷰 원본 11회에서 완성된 Scene 330개의 설정을 확인했다. 12월 9일 17:03–18:52 KST에 시작한 첫 6회(120개)는 singularity 종료가 활성화돼 있었다. 19:15 KST Seed 3566부터 시작한 다음 5회(210개)는 singularity 종료가 꺼져 있었고 `motion_singularity`가 활성화돼 있었다. 물리 품질 제외 6개를 반영한 분석 표본은 각각 115개와 209개다. 마지막 미완성 Scene 0170은 이 집계에서 제외했다.
+
+확정 평가 324개 Scene의 Top View를 녹화 순서대로 이어 붙였다. 성공 210개는 최초 유효 확보를 달성한 에피소드의 리셋부터 종료까지, 실패 114개는 첫 시도의 최초 보호 조건 위반이나 이후 복귀하지 않은 선반 이탈 또는 종료까지 담았다. 성공 및 실패 클립은 각각 초록색과 빨간색 테두리로 마지막 프레임을 0.30초 연장했다. 결과는 1280×720, 50 fps, 28분 25.02초이며 Scene마다 챕터를 넣었다. [전체 영상](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/presentation_clips/all_scene_outcomes/all_scenes_top_view.mp4) · [Scene별 타임라인](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/presentation_clips/all_scene_outcomes/scene_timeline.csv)
+
+같은 평가 장면과 절단 지점을 사용해 324개 칸이 동시에 시작하는 18×18 Top View를 만들었다. 각 칸은 자체 종료 시점부터 마지막 프레임을 성공 초록색 또는 실패 빨간색으로 표시한다. 3840×2160, 50 fps이며 최종 결과를 1초 유지해 총 9초다. [분할뷰 영상](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/presentation_clips/all_scene_outcomes/all_scenes_top_view_grid.mp4) · [행·열별 Scene 목록](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/presentation_clips/all_scene_outcomes/grid_scene_index.csv)
+
+초기 Blocker 자세에서 오른쪽 직선 경로는 열려 있고 왼쪽 직선 경로에 다른 물체가 있는 장면 두 개를 잘랐다. Seed 2233 / Scene 0013은 오른쪽으로 26.9 mm 밀면 Access를 벗어날 수 있었고, 실제로는 왼쪽으로 재배치하는 동안 왼편 머스터드 병을 최대 74.8 mm 움직였다. 최초 성공 시도의 프레임 93–157을 사용했다. Seed 854 / Scene 0007은 오른쪽으로 42.6 mm면 Access를 벗어날 수 있었고, 왼쪽 설탕 상자를 최대 46.9 mm 움직인 시도에서 최고 83.1%까지 확보한 뒤 시간 종료됐다. 해당 시도의 프레임 128–399를 사용했다. 좌우 직선 경로는 초기 물체의 평면 OBB로 검사했다. [원본 구간 목록](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/presentation_clips/left_push_right_open/clips.csv)
+
+같은 유형의 Seed 42 장면 세 개를 최초 확보까지 잘랐다. Scene 0081은 왼쪽 설탕 상자를 36.5 mm 움직였고, 오른쪽 참조 경로는 회전과 앞쪽 우회를 포함해 201.9 mm였다. 0084는 왼편 컵과 캔을 각각 56.5 mm와 57.2 mm 움직였고, 오른쪽 참조 경로의 초기 최소 물체 간격은 0.36 mm였다. 0127은 오른쪽으로 39.5 mm 직선 이동하면 Access를 벗어날 수 있었지만 왼쪽으로 옮기며 캔을 15.6 mm 움직였다. [추가 컷과 원본 프레임](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/presentation_clips/left_push_right_open/clips.csv)
+
+Seed 42 / Scene 0084 초기 Top View에 오른쪽 재배치 경로와 도착 자세를 표시했다. 초기 물체의 평면 OBB를 7 mm 팽창시켜 탐색한 뒤 같은 yaw로 도착 자세까지 연장했다. 그림에 쓴 경로 길이는 179.6 mm이며, 회전하는 Blocker 외곽에서 주변 물체까지의 최소 간격은 조밀 샘플 기준 8.4 mm였다. Access region 밖 도착 자세의 최소 여유는 13.6 mm였다. 배경은 Top View 원본에서 842×543 픽셀로 잘랐으며 PDF의 경로와 외곽선은 벡터로 저장했다. [오른쪽 재배치 공간 그림](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/manuscript_figures/seed_42_scene_0084_right_relocation_space.pdf)
+
+0084에서는 오른쪽 후보 자세에 Blocker를 잡은 손을 반투명하게 겹친 그림도 만들었다. 손 그림은 녹화에서 9개 센서가 접촉한 프레임 49를 참고한 합성 이미지이며 Blocker 도착 중심에 배치했다. [파지 자세 합성 그림](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/manuscript_figures/seed_42_scene_0084_right_relocation_space_grasp_overlay.pdf)
+
+같은 Blocker 병·Target 머그 조합에서 최단 참조가 오른쪽이고 실제로는 왼쪽으로 확보한 두 장면을 비교용으로 잘랐다. Seed 42 / 0130은 시작이 오른쪽 경계에 가깝고 참조 55.2 mm에 대해 실제 경로는 205.0 mm였다. 원본 프레임 51–114를 사용했다. 0084는 시작이 왼쪽 경계에 가깝고 초기 자세의 왼쪽 직선 경로가 컵·머그·머스터드 병으로 막혀 있었다. 오른쪽 참조 163.3 mm가 있었고 실제 왼쪽 이동에서 컵과 캔이 56.5 mm와 57.2 mm 움직였다. 원본 프레임 0–74를 사용했다. 두 영상 모두 첫 성공 시도의 리셋부터 최초 확보까지다. [0130 Top View](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/presentation_clips/right_reference_left_exit/01_seed_42_scene_0130_near_right_top.mp4) · [0084 Top View](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/presentation_clips/right_reference_left_exit/02_seed_42_scene_0084_near_left_blocked_top.mp4)
+
+0084 대체 영상 두 개는 왼쪽 경계에 가깝고 초기 자세를 유지한 직선 경로는 오른쪽에만 존재한다. Seed 8355 / 0018은 오른쪽 참조 179.1 mm가 있었으나 왼쪽으로 조작하며 컵을 19.9 mm 움직였다(프레임 0–61). Seed 42 / 0098은 오른쪽 참조 179.8 mm가 있었으나 왼쪽 직선 경로를 막던 컵을 21.4 mm 움직이며 재배치했다(프레임 47–88). [0018 Top View](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/presentation_clips/right_reference_left_exit/seed_8355_scene_0018_near_left_blocked_top.mp4) · [0098 Top View](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/presentation_clips/right_reference_left_exit/seed_42_scene_0098_near_left_blocked_top.mp4)
 
 ## 2026-12-10 서버 런 체크포인트 선별
 
@@ -56,7 +104,9 @@ Singularity 종료가 켜진 원본 115개만 포함하면 75개 성공(65.22%)�
 
 레이아웃 편집을 위해 메인 그래프와 inset을 각각 PDF 및 600 dpi PNG로 저장했다. inset의 플롯 바깥 여백은 투명하다. [메인 PDF](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/manuscript_figures/neighbor_maximum_displacement_distribution_main.pdf) · [Inset PDF](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/manuscript_figures/neighbor_maximum_displacement_distribution_inset.pdf)
 
-참조 경로가 있는 성공 장면 150개를 참조 방향(Left 105개, Right 45개)으로 나눠 실제, 초과, 참조 경로 길이를 각각 상자그림으로 저장했다. 참조 길이의 중앙값은 Left 37.7 mm, Right 77.1 mm다. 실제 길이와 참조 길이의 그림은 세로축 범위를 공유한다. [참조 경로 길이 PDF](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/manuscript_figures/reference_path_length_by_reference_direction.pdf)
+참조 경로가 있는 성공 장면 150개를 참조 방향(Left 105개, Right 45개)으로 나눠 실제, 초과, 참조 경로 길이를 각각 상자그림으로 저장했다. 참조 길이의 중앙값은 Left 37.7 mm, Right 77.1 mm다. 실제 길이와 참조 길이의 그림은 세로축 범위를 공유한다. 세 그림의 PNG를 1200 dpi(4140×4020 픽셀)로 다시 내보냈다. [참조 경로 길이 PDF](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/manuscript_figures/reference_path_length_by_reference_direction.pdf)
+
+같은 설탕 상자가 Blocker인 두 장면의 초기 Top View에 확정 평가의 참조 경로를 표시했다. 왼쪽 예시는 seed 42 / scene 0009(100.1 mm), 오른쪽 예시는 seed 8355 / scene 0014(118.6 mm)다. 오른쪽 예시에서 기록된 정책은 왼쪽으로 이탈했다. [왼쪽 참조 경로 PDF](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/manuscript_figures/reference_path_example_left.pdf) · [오른쪽 참조 경로 PDF](../test_logs/base_computer/contact_manipulation_symmetric/2026-11-19_18-49-12/videos/multiview/evaluation_discussion/manuscript_figures/reference_path_example_right.pdf)
 
 왼쪽 운반 중 주변 물체가 크게 움직인 장면 중 오른쪽 참조가 있던 5개를 첫 Blocker tactile 시점의 실제 물체 자세에서 다시 계획했다. 5개 모두 오른쪽 경로를 찾았으며, 크게 움직였던 6개 물체와의 최소 평면 간격은 10.4–111.2 mm였다. 두 경로는 다른 물체와의 최소 간격이 0.43 mm, 0.95 mm로 좁았다. 이 확인은 Blocker OBB 경로에 적용된다. [장면별 비교와 간격](MULTIVIEW_RELOCATION_DISCUSSION.md#오른쪽-대안에서-크게-움직였던-주변-물체를-피할-수-있는가)
 

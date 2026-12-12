@@ -46,39 +46,44 @@ Manager의 dt1회 적용·snapshot·부분 reset은 유지한다. 이전 signed/
 보존하지만 활성 설정에서는 호출하지 않는다. 학습2·3의 과거 exponential 양수 함수도 유지한다.
 과거 signed 로그와 현재 양수 전용 로그는 의미가 다르다. 학습 중이므로 실행·테스트하지 않았다.
 
-**2026-11-17 물체 수 curriculum:** `scripts/train.py`는 처음에는 Target·Blocker만
-배치하고, 완료 iteration10,000–45,000에서 주변 물체 수를 점진적으로 늘린다.
-`scripts/play.py`는 checkpoint iteration과 무관하게 기존15–25개 배치를 사용한다.
+## 물체 배치와 커리큘럼
 
-| 완료 iteration | 학습에서 요청하는 총 물체 수(Target·Blocker 포함) |
-|---|---:|
-| 0–10,000 | 2 |
-| 20,000 | 5–8 |
-| 30,000 | 9–15 |
-| 40,000 | 13–21 |
-| 45,000 이후 | 15–25 |
-
-설정 위치는 `shelf_manipulation_env_cfg.py`의
-`scene_object_curriculum_start_iteration=10000`,
-`scene_object_curriculum_end_iteration=45000`이다.
-두 경계 사이에서 최소·최대 개수를 각각 정수 단위로 늘리고 새 공통 scene 생성 시 적용한다.
-부분 reset은 같은 배치를 유지한다. `spawn_rules.min_objects/max_objects`는 최종 배치 범위이며
-pool·tensor capacity25와 관측10slot은 학습 중에도 고정한다. 재개 시 checkpoint의 완료 iteration을
-최초 reset 전에 반영한다. 물체 배치의 나머지 규칙·보상·종료·제어 설정은 이 변경에 포함하지 않는다.
-기존 packer의 공간 부족에 따른 개수 shortfall 처리는 유지하므로 실제 개수는
-TensorBoard `Reset/scene_object_count`로 확인한다. 요청 범위와 진행률은
-`Curriculum/scene_object_count/{min_objects,max_objects,progress}`에 기록된다.
-
-실행 명령은 기존과 같다. 다음은 일반 학습과 curriculum 비활성화 비교 실행이다.
+`shelf_manipulation_env_cfg.py`의 `scene_layout_mode`로 학습과 재생에 쓸 배치를 고른다.
+기본값은 `"main"`이다. 기존 배치로 돌아갈 때는 `"rollback"`으로 바꾸거나
+학습, 재개, `play.py`, `play_multiview.py` 명령 끝에 `env.scene_layout_mode=rollback`을 붙인다.
+이전 체크포인트와 같은 배치를 재현할 때도 이 옵션을 지정한다.
 
 ```bash
 ./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --num_envs 1024 --headless
-./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --num_envs 1024 --headless env.scene_object_curriculum_start_iteration=null
+./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --num_envs 1024 --headless env.scene_layout_mode=rollback
 ```
 
-위 구간은 `--max_iterations`에 비례하는 비율이 아니라 절대 iteration이다.
-Play 명령은 변경하지 않으며 기본 물체 수는 현재 `spawn_rules` 범위를 따른다.
-이번 변경은 소스 점검만 했고, 진행 중인 학습을 보호하기 위해 테스트·시뮬레이션은 실행하지 않았다.
+| 완료한 iteration | `main`의 배치 | 쉬움 / 중간 / 어려움 |
+|---|---|---|
+| 0 이상 5,000 미만 | Target·Blocker만 배치하고 양옆 경로 확보 | 양쪽 직접 이동 고정 |
+| 5,000 | 경로를 구분하는 물체부터 배치 | 85% / 10% / 5% |
+| 10,000 | 추가 배경 물체 수의 50% 배치 | 59.17% / 21.67% / 19.17% |
+| 15,000 이상 | 전체 15–25개 요청 | 각 1/3 |
+
+경로는 Blocker에 가까운 경계와 반대쪽 경계에서 각각 측면 직행, 앞쪽 우회, 통과 불가로 구분한다.
+가까운 쪽으로 직행할 수 있으면 쉬움, 가까운 쪽 우회 또는 반대쪽 직행이 최선이면 중간,
+반대쪽 우회만 가능하면 어려움이다. 새 공통 장면마다 난이도를 독립 추첨한다.
+Access 폭은 Target 정면 폭과 202 mm 중 큰 값에 좌우 10 mm씩 더한다.
+Relocation에는 생성기가 비워 둔 목적지와 그 앞쪽 통로를 사용한다.
+
+`train.py`는 환경 생성 전에 `CurriculumCfg.scene_layout`에 Isaac Lab의 `CurriculumTermCfg`를 등록한다.
+5,000–15,000 구간에서 난이도 확률과 추가 배경 물체 비율을 선형으로 변경한다.
+부분 리셋에서는 배치가 유지되고 공통 장면이 교체될 때 새 설정을 적용한다.
+재개 시 저장된 `iter + 1`부터 진행하며 재생은 해당 시점의 확률과 밀도를 유지한다.
+TensorBoard에서 `Curriculum/scene_layout`은 목표 분포와 진행률,
+`Reset/layout_difficulty`는 뽑힌 난이도(0·1·2), `Reset/scene_object_count`는 실제 배치 수다.
+공간이 부족하면 실제 개수는 요청한 수보다 적을 수 있다.
+
+`rollback`에서는 기존 생성기와 `scene_object_count` 커리큘럼을 사용한다.
+완료한 iteration 10,000까지 두 물체만 두고 45,000까지 총 15–25개로 늘린다.
+재생은 체크포인트 시점과 무관하게 전체 배치로 한다.
+`env.scene_layout_mode=rollback env.scene_object_curriculum_start_iteration=null`을 함께 지정하면
+학습 첫 장면부터 기존 전체 배치를 적용한다.
 
 **2026-11-17 접촉 마찰 설정:** 물체–선반 접촉의 정적 마찰은 새 공통 scene마다
 **환경·물체별로 독립적으로** `[0.25, 0.4]` 범위에서 다시 샘플링하고,
@@ -93,8 +98,8 @@ prototype에 물리 재질을 복사하지 않는다.1,024환경에서3,072개�
 앞선 월드 전체3개 공유는 PhysX 병렬 복제에서 native abort를 재현해 대체했다.
 근거는 TRAINING_LOG164절, 물체별 샘플링은165절, 최종 공유 재질 수정은168절을 따른다.
 
-**2026-11-17 초기 높이 여유:** `spawn_rules.spawn_height_offset=0.0001`로
-활성 물체의 upright bounding box 하단을 선반 윗면보다0.1mm 높게 배치한다.
+**초기 높이 여유**는 선반 윗면과 활성 물체의 upright bounding box 하단 사이의 간격이다.
+`main`은 1 mm(`env.layout_spawn_height_offset=0.001`), `rollback`은 0.1 mm(`spawn_rules.spawn_height_offset=0.0001`)를 사용한다.
 생성·vision/IK 입력·reset이 같은 높이를 사용한다. 실제 collision 최저점의 간격을
 직접 지정하는 설정은 아니며 선반 통과 현상의 해결 여부는 아직 검증하지 않았다.
 

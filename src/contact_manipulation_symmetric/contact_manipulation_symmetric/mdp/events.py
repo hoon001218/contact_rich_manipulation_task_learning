@@ -36,7 +36,7 @@ from .observations import (
     quat_apply, quat_conjugate, quat_mul, self_motion_wrench, action_input_limits,
 )
 from .rewards import clearance_quality, object_motion_cost, singularity_margin
-from .curriculums import curriculum_spawn_rules
+from .curriculums import background_object_count, scene_sampling_parameters
 from .terminations import (
     FAILURE_REASON_NAMES, configured_terminations, object_drop_condition, object_support_validity,
     task_conditions, terminal_transition,
@@ -302,26 +302,37 @@ def _compact(vertices, keep):
 
 
 def convex_hull_xy(points):
-    """Exact projected OBB hull, including roll/pitch; eight fixed tensor passes.
-
-    These loops are over eight corners, never over environments or objects.
-    Padding keeps allocations rectangular and avoids GPU nonzero/host reads.
-    """
+    """Andrew's monotone chain on both halves of each projected box in parallel."""
     size = points.shape[-2]
-    delta = points - points.mean(-2, keepdim=True)
-    order = torch.atan2(delta[..., 1], delta[..., 0]).argsort(dim=-1, stable=True)
-    polygon = points.gather(-2, order[..., None].expand_as(points))
-    count = torch.full(points.shape[:-2], size, device=points.device, dtype=torch.long)
-    slots = torch.arange(size, device=points.device)
-    for _ in range(size):
-        modulus = count.clamp_min(1)[..., None]
-        before = polygon.gather(-2, (((slots - 1) % modulus)[..., None]).expand_as(polygon))
-        after = polygon.gather(-2, (((slots + 1) % modulus)[..., None]).expand_as(polygon))
-        keep = ((slots < count[..., None])
-                & (_cross2(polygon - before, after - polygon) >= -1.0e-10)
-                & ((polygon - before).square().sum(-1) >= 1.0e-16))
-        polygon, count = _compact(polygon, keep)
-    return polygon, count
+    # Sort by X, breaking ties by Y. Keep near-coincident corners distinct:
+    # a slightly tilted box may have a genuine short edge between them.
+    ordered = points.double()
+    for axis in (1, 0):
+        order = ordered[..., axis].argsort(dim=-1, stable=True)
+        ordered = ordered.gather(-2, order[..., None].expand_as(ordered))
+    scans = torch.stack((ordered, ordered.flip(-2)), dim=-3)
+    stack = torch.zeros_like(scans)
+    count = torch.zeros(scans.shape[:-2], device=points.device, dtype=torch.long)
+    ends = torch.arange(1, size, device=points.device)
+    for i in range(size):
+        point = scans[..., i:i+1, :]
+        # Popping the non-left-turn suffix is equivalent to retaining the last
+        # edge that makes a left turn. All shorter chains retain the first point.
+        if i >= 2:
+            a, b = stack[..., :-1, :], stack[..., 1:, :]
+            keep = (ends < count[..., None]) & (_cross2(b - a, point - a) > 0)
+            length = torch.where(keep, ends + 1, 1).amax(-1)
+        else:
+            length = count
+        if i:
+            duplicate = (point[..., 0, :] == scans[..., i-1, :]).all(-1)
+            length = torch.where(duplicate, count - 1, length)
+        stack.scatter_(-2, length[..., None, None].expand_as(point), point)
+        count = length + 1
+    # Each chain ends at the start of the other one.
+    take = torch.arange(size, device=points.device) < count[..., None] - 1
+    hull, count = _compact(stack.flatten(-3, -2), take.flatten(-2))
+    return hull[..., :size, :].to(points.dtype), count
 
 
 def polygon_area(vertices, count):
@@ -342,21 +353,36 @@ def rectangle_overlap_area(vertices, count, region):
         previous = (slots - 1) % count.clamp_min(1)[..., None]
         before = polygon.gather(-2, previous[..., None].expand_as(polygon))
         limit = region[..., boundary, None]
-        inside = (polygon[..., axis] - limit) * sign >= -1.0e-9
-        before_inside = (before[..., axis] - limit) * sign >= -1.0e-9
+        distance = (polygon[..., axis] - limit) * sign
+        previous_distance = (before[..., axis] - limit) * sign
+        inside = distance >= 0
+        # Vertices on the cut are already emitted as inside vertices.
+        crossing = ((distance < 0) & (previous_distance > 0)) | ((distance > 0) & (previous_distance < 0))
         denominator = polygon[..., axis] - before[..., axis]
-        safe = torch.where(denominator.abs() > 1.0e-12, denominator, 1.0)
+        safe = torch.where(crossing, denominator, 1.0)
         fraction = ((limit - before[..., axis]) / safe).clamp(0, 1)
         intersection = before + fraction[..., None] * (polygon - before)
+        intersection[..., axis] = limit
         candidates = torch.stack((intersection, polygon), -2).flatten(-3, -2)
         valid = slots < count[..., None]
-        keep = torch.stack((valid & (inside != before_inside), valid & inside), -1).flatten(-2)
+        keep = torch.stack((valid & crossing, valid & inside), -1).flatten(-2)
         compacted, count = _compact(candidates, keep)
         polygon = compacted[..., :capacity, :]
     return polygon_area(polygon, count)
 
 
-_ProjectedPolygon = wp.types.matrix(shape=(12, 2), dtype=wp.float32)
+_ProjectedPoints = wp.types.matrix(shape=(8, 2), dtype=wp.float64)
+_ProjectedPolygon = wp.types.matrix(shape=(12, 2), dtype=wp.float64)
+
+
+@wp.func
+def _projected_polygon_area(polygon: _ProjectedPolygon, count: int):
+    area = wp.float64(0.)
+    for i in range(2, count):
+        ax, ay = polygon[i-1, 0] - polygon[0, 0], polygon[i-1, 1] - polygon[0, 1]
+        bx, by = polygon[i, 0] - polygon[0, 0], polygon[i, 1] - polygon[0, 1]
+        area += ax * by - ay * bx
+    return wp.abs(area) * wp.float64(0.5)
 
 
 @wp.kernel(enable_backward=False)
@@ -368,78 +394,67 @@ def _projected_areas(corners: wp.array4d(dtype=wp.float32), active: wp.array2d(d
     overlaps[row, obj] = 0.0
     if not active[row, obj]:
         return
-    polygon = _ProjectedPolygon()
-    center = wp.vec2(0.0)
+    # Sort eight projected corners lexicographically. Double precision is local
+    # to the active object's geometry; the inputs and outputs remain float32.
+    points = _ProjectedPoints()
     for i in range(8):
-        point = wp.vec2(corners[row, obj, i, 0], corners[row, obj, i, 1])
-        center += point * 0.125
-        polygon[i, 0] = point[0]
-        polygon[i, 1] = point[1]
-    # Stable insertion sort matches the tensor oracle's angular ordering.
-    for i in range(1, 8):
-        x, y = polygon[i, 0], polygon[i, 1]
-        angle = wp.atan2(y - center[1], x - center[0])
-        j = i - 1
-        while j >= 0:
-            previous_angle = wp.atan2(polygon[j, 1] - center[1], polygon[j, 0] - center[0])
-            if previous_angle <= angle:
+        x, y = wp.float64(corners[row, obj, i, 0]), wp.float64(corners[row, obj, i, 1])
+        j = int(i)
+        while j > 0:
+            if points[j-1, 0] < x or (points[j-1, 0] == x and points[j-1, 1] <= y):
                 break
-            polygon[j + 1, 0] = polygon[j, 0]
-            polygon[j + 1, 1] = polygon[j, 1]
+            points[j, 0] = points[j-1, 0]
+            points[j, 1] = points[j-1, 1]
             j -= 1
-        polygon[j + 1, 0] = x
-        polygon[j + 1, 1] = y
-    count = int(8)
-    for iteration in range(8):
-        compact = _ProjectedPolygon()
-        written = int(0)
-        for i in range(count):
-            before, after = (i + count - 1) % count, (i + 1) % count
-            dx, dy = polygon[i, 0] - polygon[before, 0], polygon[i, 1] - polygon[before, 1]
-            ex, ey = polygon[after, 0] - polygon[i, 0], polygon[after, 1] - polygon[i, 1]
-            if dx * ey - dy * ex >= -1.0e-10 and dx * dx + dy * dy >= 1.0e-16:
-                compact[written, 0] = polygon[i, 0]
-                compact[written, 1] = polygon[i, 1]
-                written += 1
-        polygon, count = compact, written
-    area = float(0.0)
-    for i in range(count):
-        j = (i + 1) % count
-        ax, ay = polygon[i, 0] - polygon[0, 0], polygon[i, 1] - polygon[0, 1]
-        bx, by = polygon[j, 0] - polygon[0, 0], polygon[j, 1] - polygon[0, 1]
-        area += ax * by - ay * bx
-    areas[row, obj] = wp.abs(area) * 0.5
+        points[j, 0] = x
+        points[j, 1] = y
+    # Andrew's lower and upper chains. Only the current chain may pop.
+    polygon = _ProjectedPolygon()
+    count = int(0)
+    for side in range(2):
+        start = count
+        for k in range(8):
+            idx = k if side == 0 else 7 - k
+            px, py = points[idx, 0], points[idx, 1]
+            if count > start:
+                if polygon[count-1, 0] == px and polygon[count-1, 1] == py:
+                    continue
+            while count >= start + 2:
+                dx = polygon[count-1, 0] - polygon[count-2, 0]
+                dy = polygon[count-1, 1] - polygon[count-2, 1]
+                if dx * (py - polygon[count-2, 1]) > dy * (px - polygon[count-2, 0]):
+                    break
+                count -= 1
+            polygon[count, 0] = px
+            polygon[count, 1] = py
+            count += 1
+        count -= 1
+    if count < 3:
+        return
+    areas[row, obj] = wp.float32(_projected_polygon_area(polygon, count))
     for edge in range(4):
         clipped = _ProjectedPolygon()
         written = int(0)
-        axis, sign = edge // 2, float(1.0)
+        axis, sign = edge // 2, wp.float64(1.0)
         if edge % 2 == 1:
-            sign = -1.0
-        limit = regions[row, edge]
+            sign = wp.float64(-1.0)
+        limit = wp.float64(regions[row, edge])
         for i in range(count):
             j = (i + count - 1) % count
-            inside = (polygon[i, axis] - limit) * sign >= -1.0e-9
-            before_inside = (polygon[j, axis] - limit) * sign >= -1.0e-9
-            if inside != before_inside:
-                denominator = polygon[i, axis] - polygon[j, axis]
-                if wp.abs(denominator) <= 1.0e-12:
-                    denominator = 1.0
-                fraction = wp.clamp((limit - polygon[j, axis]) / denominator, 0.0, 1.0)
-                for a in range(2):
-                    clipped[written, a] = polygon[j, a] + fraction * (polygon[i, a] - polygon[j, a])
+            d = (polygon[i, axis] - limit) * sign
+            prev = (polygon[j, axis] - limit) * sign
+            if (d < wp.float64(0.) and prev > wp.float64(0.)) or (d > wp.float64(0.) and prev < wp.float64(0.)):
+                fraction = prev / (prev - d)
+                other = 1 - axis
+                clipped[written, axis] = limit
+                clipped[written, other] = polygon[j, other] + fraction * (polygon[i, other] - polygon[j, other])
                 written += 1
-            if inside:
+            if d >= wp.float64(0.):
                 clipped[written, 0] = polygon[i, 0]
                 clipped[written, 1] = polygon[i, 1]
                 written += 1
         polygon, count = clipped, written
-    area = float(0.0)
-    for i in range(count):
-        j = (i + 1) % count
-        ax, ay = polygon[i, 0] - polygon[0, 0], polygon[i, 1] - polygon[0, 1]
-        bx, by = polygon[j, 0] - polygon[0, 0], polygon[j, 1] - polygon[0, 1]
-        area += ax * by - ay * bx
-    overlaps[row, obj] = wp.abs(area) * 0.5
+    overlaps[row, obj] = wp.float32(_projected_polygon_area(polygon, count))
 
 
 def projected_areas(corners, active, region):
@@ -451,10 +466,24 @@ def projected_areas(corners, active, region):
                   wp.from_torch(region), wp.from_torch(areas), wp.from_torch(overlaps)],
                   stream=wp.stream_from_torch(torch.cuda.current_stream(corners.device)))
         return areas, overlaps
-    polygon, count = convex_hull_xy(corners[..., :2])
+    polygon, count = convex_hull_xy(corners[..., :2].double())
     areas = polygon_area(polygon, count)
-    overlaps = rectangle_overlap_area(polygon, count, region[:, None, :])
-    return torch.where(active, areas, 0.0), torch.where(active, overlaps, 0.0)
+    overlaps = rectangle_overlap_area(polygon, count, region[:, None, :].double())
+    return (torch.where(active, areas, 0.0).to(corners.dtype),
+            torch.where(active, overlaps, 0.0).to(corners.dtype))
+
+
+def _blocker_access_overlap(corners, role, region, initial=None):
+    """A valid box may leave the region. A collapsed box cannot establish clearance."""
+    safe = torch.nan_to_num(corners, nan=0.0, posinf=0.0, neginf=0.0)
+    areas, overlap = projected_areas(safe, role, region)
+    # Check the footprint BEFORE clipping. Invalid samples must not be treated
+    # as a cleared region or pay for an artificial change on the following step.
+    valid = (torch.isfinite(corners).all((-2, -1)) & (areas > 0) & torch.isfinite(areas))
+    valid = (valid | ~role).all(-1) & (role.sum(-1) == 1)
+    if initial is not None:
+        valid = valid & torch.isfinite(initial)
+    return torch.where(valid, overlap.sum(-1), math.nan)
 
 
 def object_geometry(pose, local_center, local_corners, upright):
@@ -718,8 +747,7 @@ class TaskState:
             getattr(self, name)[ids] = 0
         # One batched geometry query for reset rows only. The initial reference
         # stays fixed until those environments start another episode.
-        _, overlap = projected_areas(batch.corners[rows], blocker[rows] & active[rows], access_region[rows])
-        initial_overlap = overlap.sum(-1)
+        initial_overlap = _blocker_access_overlap(batch.corners[rows], role, access_region[rows])
         self.initial_blocker_overlap[ids] = initial_overlap
         self.target_protected[ids] = True
         self.clearance_quality[ids] = clearance_quality(initial_overlap, initial_overlap)
@@ -782,16 +810,7 @@ class TaskState:
             if singularity.shape != self.singularity_margin.shape:
                 raise ValueError("Singularity margin must contain one value per environment.")
             self.singularity_margin.copy_(singularity)
-        safe_corners = torch.nan_to_num(batch.corners, nan=0.0, posinf=0.0, neginf=0.0)
-        # Clearance and its success gate concern only the designated Blocker.
-        # Skip polygon clipping for other objects; their safety checks remain.
-        _, overlap = projected_areas(safe_corners, self.blocker & self.active, self.access_region)
-        blocked = overlap.sum(-1)
-        # Sanitized corners make the geometry kernel safe, but must not invent
-        # cleared area when the Blocker's original area inputs were invalid.
-        valid_area = (torch.isfinite(batch.corners).all((-2, -1))
-                      | ~(self.blocker & self.active)).all(-1)
-        blocked = torch.where(valid_area, blocked, math.nan)
+        blocked = _blocker_access_overlap(batch.corners, role, self.access_region, self.initial_blocker_overlap)
         self.blocker_overlap.copy_(blocked)
         self.clearance_quality.copy_(torch.nan_to_num(
             clearance_quality(blocked, self.initial_blocker_overlap),
@@ -5696,15 +5715,24 @@ class SequentialSceneGenerator:
             destination_envelope='union of actual collision/visual footprint and rotated full local OBB; 3mm per side')
         return self.snapshot()
 
-    def step7_background(self):
+    def step7_background(self, *, background_progress=None):
         gap=float(_sequential_attr(self.rules,'gap',.003))
         free=[self.shelf]
         exclusions=[self._world_rect(self.target),self.state['clearance'],self._world_rect(self.blocker)]+self.state['pockets']+self.state['pocket_front_corridors']
         if self.state['blocker_front_corridor'] is not None:
             exclusions.append(self.state['blocker_front_corridor'])
+        fixed_ids = set(self.state['active_ids'])
+        exclusions.extend(self._world_rect(index) for index in self.state['metadata'].get('layout_guards', ()))
+        exclusions.extend(self.state.get('protected_layout_rectangles', ()))
         for rectangle in exclusions:
             free=_sequential_maxrects_cut_all(free,_sequential_inflate(rectangle,gap))
-        requested=self.rng.randint(int(_sequential_attr(self.rules,'min_objects',15)),int(_sequential_attr(self.rules,'max_objects',25)))
+        final_min = int(_sequential_attr(self.rules, 'min_objects', 15))
+        final_max = int(_sequential_attr(self.rules, 'max_objects', 25))
+        full_target = self.rng.randint(final_min, final_max)
+        requested = max(len(fixed_ids), full_target) if background_progress is None else background_object_count(
+            len(fixed_ids), full_target, background_progress)
+        minimum = final_min if background_progress is None else background_object_count(
+            len(fixed_ids), final_min, background_progress)
         copies=min(len(v) for name,v in self.by_type.items() if name!=self.target_type)
         # Early curriculum scenes contain only the role objects, so a type
         # count cannot exceed the requested body count. Full scenes keep the
@@ -5714,17 +5742,18 @@ class SequentialSceneGenerator:
         k=(maximum_types
            if _sequential_attr(self.rules,'all_asset_types',False)
            else self.rng.randint(minimum_types,maximum_types))
-        extras=[t for t in self.types if t not in (self.target_type,self.blocker_type)]
-        selected=[self.blocker_type]+self.rng.sample(extras,k-2)
+        fixed_types = [name for name in self.types if name != self.target_type and
+                       name != self.blocker_type and any(index in fixed_ids for index in self.by_type[name])]
+        extras=[t for t in self.types if t not in (self.target_type,self.blocker_type) and t not in fixed_types]
+        selected=[self.blocker_type]+fixed_types+self.rng.sample(extras,max(0,k-2-len(fixed_types)))
         self.background_base_yaws={name:self.rng.uniform(-math.pi,math.pi) for name in selected}
-        counts={name:int(name==self.blocker_type) for name in selected}
-        next_copy={name:int(name==self.blocker_type) for name in selected}
-        background_ids={name:[i for i in self.by_type[name] if i!=self.blocker] for name in selected}
+        counts={name:sum(i in fixed_ids for i in self.by_type[name]) for name in selected}
+        next_copy={name:0 for name in selected}
+        background_ids={name:[i for i in self.by_type[name] if i not in fixed_ids] for name in selected}
         placed=[];stopped=None;domains=[];skipped=[]
-        minimum=int(_sequential_attr(self.rules,'min_objects',15))
         recovery_attempted=False;recoveries=[]
-        for ordinal in range(max(0,requested-2)):
-            available=[name for name in selected if next_copy[name]-int(name==self.blocker_type)<len(background_ids[name])]
+        for ordinal in range(max(0,requested-len(fixed_ids))):
+            available=[name for name in selected if next_copy[name]<len(background_ids[name])]
             if not available:
                 stopped='Selected type pool capacity exhausted';break
             # Evaluate all type/orientation/free-rectangle domains once. Choose
@@ -5732,7 +5761,7 @@ class SequentialSceneGenerator:
             # type never causes an immediate stop while other types still fit.
             type_choices={}
             for name in available:
-                index=background_ids[name][next_copy[name]-int(name==self.blocker_type)]
+                index=background_ids[name][next_copy[name]]
                 base=self.background_base_yaws[name];choices=[]
                 for yaw in (base,base+math.pi/2):
                     shape=self._shape(index,yaw);r0=shape['bounds'];dx=r0[1]-r0[0];dy=r0[3]-r0[2]
@@ -5752,7 +5781,7 @@ class SequentialSceneGenerator:
                 for name in available:
                     if counts[name]!=least:
                         continue
-                    index=background_ids[name][next_copy[name]-int(name==self.blocker_type)]
+                    index=background_ids[name][next_copy[name]]
                     bounds=self._shape(index,0.)['bounds']
                     width,depth=bounds[1]-bounds[0],bounds[3]-bounds[2]
                     candidates=[]
@@ -5767,7 +5796,7 @@ class SequentialSceneGenerator:
                     _,(_,j,angles)=alternatives[name]
                     lo,hi=self.rng.choices(angles,weights=[b-a for a,b in angles],k=1)[0]
                     yaw=self.rng.uniform(lo,hi)
-                    index=background_ids[name][next_copy[name]-int(name==self.blocker_type)]
+                    index=background_ids[name][next_copy[name]]
                     r0=self._shape(index,yaw)['bounds'];dx=r0[1]-r0[0];dy=r0[3]-r0[2];r=free[j]
                     sx,sy=r[1]-r[0]-dx,r[3]-r[2]-dy
                     score=((r[1]-r[0])*(r[3]-r[2])-dx*dy,min(sx,sy),max(sx,sy))
@@ -5783,7 +5812,7 @@ class SequentialSceneGenerator:
                          'No selected non-Target type fits any remaining free rectangle')
                 break
             name=max(balanced,key=lambda name:type_choices[name][-2]*type_choices[name][-1])
-            index=background_ids[name][next_copy[name]-int(name==self.blocker_type)]
+            index=background_ids[name][next_copy[name]]
             _,j,yaw,r0,dx,dy=type_choices[name]
             r=free[j];slackx=r[1]-r[0]-dx;slacky=r[3]-r[2]-dy
             # Compact at a real free-rectangle corner. No throwaway RNG draws.
@@ -5831,13 +5860,15 @@ class SequentialSceneGenerator:
 
 
 def sample_sequential_scene(geometries, rules, rng=None, *, seed=None,
-                            target_id=None, blocker_id=None, active_ids=None, margin=.01):
+                            target_id=None, blocker_id=None, active_ids=None, margin=.01,
+                            layout=None, hand_width_m=None, background_progress=None):
     """Generate one layout directly; no visibility catalog or scene retry.
 
     ``seed`` matches the diagnostic generator exactly. A supplied RNG supports
     the generic scene-sampling API without deriving or resetting its stream.
     Explicit roles are supported; a fixed legacy composition is intentionally
     rejected because this rule chooses its balanced count from remaining space.
+    Background progress applies after the roles and any route obstacles are placed.
     """
     if active_ids is not None:
         raise ValueError('Sequential scenes choose their own composition; active_ids is unsupported.')
@@ -5846,10 +5877,15 @@ def sample_sequential_scene(geometries, rules, rng=None, *, seed=None,
         seed=0
     builder=SequentialSceneGenerator(geometries,rules,seed=seed,margin=margin,rng=rng,
         target_id=target_id,blocker_id=blocker_id,capture_snapshots=False)
-    for step in (builder.step1_target,builder.step2_place_target,builder.step3_clearance,
-                 builder.step4_blocker,builder.step5_place_blocker,builder.step6_pockets,
-                 builder.step7_background):
-        step()
+    if layout is not None:
+        from .layout_generator import HAND_APPROACH_WIDTH_METERS, populate_layout
+
+        populate_layout(builder, layout, HAND_APPROACH_WIDTH_METERS if hand_width_m is None else hand_width_m)
+    else:
+        for step in (builder.step1_target,builder.step2_place_target,builder.step3_clearance,
+                     builder.step4_blocker,builder.step5_place_blocker,builder.step6_pockets):
+            step()
+    builder.step7_background(background_progress=background_progress)
     return builder.as_sample()
 
 
@@ -8763,7 +8799,7 @@ def _build_episode_batch(env, runtime, ids, *, scene_generation=None):
     scene, specs, m = env.task_scene_data, runtime.specs, ids.numel()
     capacity, observation_capacity = _active_object_capacity(env), env.cfg.mdp.max_objects
     sequential = env.spawn_rules.generation_mode == 'sequential'
-    sampling_rules = curriculum_spawn_rules(env) if sequential else env.spawn_rules
+    sampling_rules, layout_kwargs = scene_sampling_parameters(env, scene_generation)
     clutter = env.spawn_rules.generation_mode == 'clutter'
     parameterized = env.spawn_rules.generation_mode in ('parameterized', 'clutter')
     constructive = sequential or parameterized or env.spawn_rules.generation_mode == "constructive"
@@ -8833,7 +8869,7 @@ def _build_episode_batch(env, runtime, ids, *, scene_generation=None):
                 # print(f"[Episode reset] sampling {len(pending)} independent episodes, proposal {attempt + 1}", flush=True)
                 if sequential:
                     proposals = [sample_sequential_scene(env.spawn_geometries, sampling_rules,
-                        seed=seeds[row], target_id=roles[row][0], blocker_id=roles[row][1]) for row in pending]
+                        seed=seeds[row], target_id=roles[row][0], blocker_id=roles[row][1], **layout_kwargs) for row in pending]
                 elif clutter:
                     proposals = [sample_clutter_episode(runtime.parameter_catalog, env.spawn_geometries,
                         env.spawn_rules, streams[row], *roles[row], device=env.device,
@@ -9182,6 +9218,12 @@ def reset_scene(env, env_ids=None):
     apply_episode_batch(env, ids, batch)
     # Host metadata already belongs to this shared layout; no tensor readback.
     runtime.pending_reset_metrics["Reset/scene_object_count"] = float(len(sample.active_ids))
+    if isinstance(sample.parameter_certificate, Mapping) and "layout_difficulty" in sample.parameter_certificate:
+        certificate = sample.parameter_certificate
+        runtime.pending_reset_metrics["Reset/layout_difficulty"] = float(certificate["layout_difficulty"])
+        runtime.pending_reset_metrics["Reset/scene_requested_object_count"] = float(certificate["requested_count"])
+        runtime.pending_reset_metrics["Reset/scene_route_obstacle_count"] = float(len(certificate["layout_guards"]))
+        runtime.pending_reset_metrics["Reset/layout_near_side"] = float(certificate["layout_near_side"])
     if refresh:
         vertices, counts, valid = relocation
         scene = env.task_scene_data

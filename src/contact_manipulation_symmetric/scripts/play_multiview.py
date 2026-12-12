@@ -65,6 +65,7 @@ from isaaclab_tasks.utils.hydra import hydra_task_config
 
 import contact_manipulation_symmetric  # Register the task after AppLauncher.
 from contact_manipulation_symmetric.config.ur5e.agents.ppo import load_checkpoint, prepare_inference_checkpoint
+from contact_manipulation_symmetric.mdp.curriculums import prepare_playback_layout
 from multiview_cameras import MultiViewCameras
 from multiview_state import capture_state, state_metadata
 
@@ -131,7 +132,7 @@ class TelemetryWriter:
 def main(env_cfg, agent_cfg):
     agent_cfg = cli_args.update_rsl_rl_cfg(agent_cfg, args_cli)
     agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, installed_version)
-    # Match play.py's full-clutter playback and record the same single environment in every view.
+    # Match play.py and record the same environment in every view.
     env_cfg.curriculum.scene_object_count = None
     env_cfg.spawn_object_count_range = None
     env_cfg.scene_object_curriculum_start_iteration = None
@@ -150,6 +151,9 @@ def main(env_cfg, agent_cfg):
     if not checkpoint.is_file():
         raise FileNotFoundError(f"Checkpoint not found: {checkpoint}")
     saved_checkpoint = prepare_inference_checkpoint(agent_cfg, checkpoint)
+    prepare_playback_layout(env_cfg, agent_cfg, saved_checkpoint)
+    print(f"[INFO] Scene layout: {env_cfg.scene_layout_mode}, warm-up: {env_cfg.layout_warmup}, "
+          f"background fraction: {env_cfg.layout_background_progress:.3f}", flush=True)
 
     out_dir = args_cli.output_dir or (checkpoint.parent / "videos/multiview" / f"{checkpoint.stem}-{time.time_ns()}")
     out_dir = out_dir.expanduser().resolve()
@@ -211,6 +215,9 @@ def main(env_cfg, agent_cfg):
 
         metadata = {
             "checkpoint": str(checkpoint), "iteration": runner.current_learning_iteration,
+            "scene_layout_mode": env_cfg.scene_layout_mode,
+            "layout_warmup": env_cfg.layout_warmup,
+            "layout_background_progress": env_cfg.layout_background_progress,
             "seed": raw_env.cfg.seed, "start_scene": start_scene, "step_dt_s": dt, "video_fps": 1.0 / dt,
             "steps_per_scene": raw_env.max_episode_length, "requested_frames": limit,
             "frame_clock": "Recorded after each policy step, before any reset. frame_index is the global HDF5 row; "

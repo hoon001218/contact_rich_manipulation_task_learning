@@ -105,6 +105,8 @@ class CurriculumCfg:
     """The training entrypoint arms the native schedule from the runner budget."""
 
     time_penalty: CurriculumTermCfg | None = None
+    # Only one of these is armed, before gym.make, using the runner's rollout length.
+    scene_layout: CurriculumTermCfg | None = None
     scene_object_count: CurriculumTermCfg | None = None
 
 
@@ -224,7 +226,20 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     curriculum: CurriculumCfg = CurriculumCfg()
     # Fraction of max_iterations; None keeps the configured Time weight from the start.
     time_penalty_start_fraction: float | None = 0.5
-    # Training entry point only: two role objects, then grow toward spawn_rules.
+    # One switch for train, play and multiview. "rollback" restores the old packer,
+    # its count schedule, 0.1 mm spawn gap and full-density checkpoint playback.
+    scene_layout_mode: str = "main"
+    layout_two_object_warmup_iterations: int = 5000
+    layout_curriculum_start_iteration: int = 5000
+    layout_curriculum_end_iteration: int = 15000
+    layout_curriculum_start_weights: tuple[float, float, float] = (0.85, 0.10, 0.05)
+    layout_curriculum_end_weights: tuple[float, float, float] = (1.0 / 3.0,) * 3
+    layout_spawn_height_offset: float = 0.001  # main only, metres above shelf
+    # Runtime state of the next shared scene. Partial resets never resample a layout.
+    layout_warmup: bool = False
+    layout_probabilities: tuple[float, float, float] | None = None
+    layout_background_progress: float = 1.0
+    # Original object-count curriculum, only used in rollback training.
     # Absolute completed iterations; None disables the object-count curriculum.
     scene_object_curriculum_start_iteration: int | None = 10000
     scene_object_curriculum_end_iteration: int = 45000

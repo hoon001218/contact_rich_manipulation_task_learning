@@ -69,7 +69,7 @@ def main():
             ax.grid(axis="y", color="#e5e8eb", linewidth=.6)
             ax.set_axisbelow(True)
             fig.savefig(args.output_dir / f"{name}.pdf")
-            fig.savefig(args.output_dir / f"{name}.png", dpi=600)
+            fig.savefig(args.output_dir / f"{name}.png", dpi=1200)
             plt.close(fig)
 
     print(f"Reference path direction: Left {len(left)}, Right {len(right)}")

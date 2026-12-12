@@ -62,7 +62,9 @@ from isaaclab_tasks.utils.hydra import hydra_task_config
 
 import contact_manipulation_symmetric  # Register the local task after AppLauncher.
 from contact_manipulation_symmetric.config.ur5e.agents.ppo import load_checkpoint
-from contact_manipulation_symmetric.mdp.curriculums import object_count_range, scene_object_count_curriculum
+from contact_manipulation_symmetric.mdp.curriculums import (
+    object_count_range, prepare_scene_layout, scene_object_count_curriculum,
+)
 from contact_manipulation_symmetric.mdp.events import SensorMonitoringLogger, TensorboardSensorMonitor
 
 torch.backends.cuda.matmul.allow_tf32 = True
@@ -178,9 +180,12 @@ def main(env_cfg, agent_cfg):
     resume_path = (get_checkpoint_path(str(log_root), agent_cfg.load_run, agent_cfg.load_checkpoint)
                    if agent_cfg.resume else None)
     resume_completed = checkpoint_completed_iterations(resume_path)
-    object_count_phase = prepare_scene_object_curriculum(
-        env_cfg, agent_cfg, completed_iterations=resume_completed,
-    )
+    prepare_scene_layout(env_cfg, agent_cfg, completed_iterations=resume_completed, training=True)
+    object_count_phase = None
+    if env_cfg.scene_layout_mode == "rollback":
+        object_count_phase = prepare_scene_object_curriculum(
+            env_cfg, agent_cfg, completed_iterations=resume_completed,
+        )
     env_cfg.log_dir = str(log_dir)
 
     env = gym.make(args_cli.task, cfg=env_cfg, render_mode="rgb_array" if args_cli.video else None)
@@ -213,6 +218,11 @@ def main(env_cfg, agent_cfg):
             target_weight = env_cfg.curriculum.time_penalty.params["weight"]
             print(f"[INFO] Time penalty: 0 -> {target_weight} at iteration {time_penalty_start_iteration}"
                   f" (completed rollouts: {completed}; applied at reset).", flush=True)
+        if env_cfg.curriculum.scene_layout is not None:
+            print(f"[INFO] Main layout curriculum: two objects until {env_cfg.layout_two_object_warmup_iterations}, "
+                  f"ramp {env_cfg.layout_curriculum_start_iteration}–{env_cfg.layout_curriculum_end_iteration}, "
+                  f"easy/medium/hard {env_cfg.layout_curriculum_start_weights} -> "
+                  f"{env_cfg.layout_curriculum_end_weights} (completed rollouts: {completed}).", flush=True)
         if object_count_phase is not None:
             start, end = object_count_phase
             print(f"[INFO] Scene object curriculum: Target + Blocker only through iteration {start}; "
