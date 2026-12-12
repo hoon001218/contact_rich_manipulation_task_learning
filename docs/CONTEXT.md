@@ -10,6 +10,46 @@
 이다. 해당 페이지의 연구 기준일은 2026-10-08이며, 2026-10-09에 다시 확인했다.
 이 문서는 그 맥락과 이후 이 저장소에서의 개발을 통합한다.
 
+## 2026-12-12 시드 42 비접촉 낙하 검사, 총 1,500개 배치
+
+기존 450개에 1,050개를 추가해 0000–1499를 검사했다. [상세 결과와 재현 방법](shelf_drop_seed42/README.md) · [비교 그림](shelf_drop_seed42/diagnosis.png) · [환경별 사건](shelf_drop_seed42/trials.csv) · [낙하 물체 기록](shelf_drop_seed42/vertical_objects.csv)
+
+1,500개 배치 중 100개, 1,536,000개 환경 리셋 중 102건, 물체 305개에서 수직 낙하가 관측됐다. ID 0·16·32·48·64·80·144·256에만 발생했고, 16의 배수가 아닌 ID의 1,440,000회에서는 0건이었다. 102건 중 91건은 200 ms 이내 높이 1.04 m 미만도 관측됐다. 11건은 머스터드 병만 내려가며 높이 조건에 걸리지 않았다.
+
+같은 ID에서 낙하가 시작된 50건은 새로 활성화한 물체만 떨어졌다. 나머지 52건은 직전부터 같은 물체가 떨어졌고 이 중 1건은 새 물체도 함께 떨어졌다. 추가 검사에서 새로 활성화했다가 낙하한 214개를 같은 위치에 다시 놓았을 때 크래커 상자·설탕 상자·머스터드 병은 72/72개, 나머지는 0/142개가 다시 떨어졌다. 활성 상태 전환과 대기 위치에서의 순간이동, 환경 ID와 월드 좌표를 각각 분리해 검증할 필요가 있다. 0901 저장 후 검사 정체로 0902부터 재개했으며 세션 경계는 연속 낙하 판단에서 제외했다. 학습 설정은 유지했다.
+
+### 환경 ID 인코딩 변경과 로컬 예제 대조
+
+[Sweeping 예제](../examples/Sweeping-Policy-DRL-Sim-Train/sweeping_policy/shelf_sweep_ramdom_env_cfg.py#L210)는 ID 비트 수를 지정하지 않는다. 로컬 Isaac Lab의 물리 복제·환경 충돌 필터 기본값과 Isaac Sim 5.1 Cloner를 적용하면 GPU 한 대에서 여러 환경을 복제할 때 현재 검사와 같은 4비트로 예상된다. 예제 실행값은 별도로 측정하지 않았다. [예제 리셋](../examples/Sweeping-Policy-DRL-Sim-Train/sweeping_policy/mdp/events.py#L63)은 물체 상태를 다시 쓰고 일부를 높이 1.8 m로 보낸다. 현재 프로젝트처럼 공통 장면마다 대기 물체를 키네마틱과 동적 상태 사이에서 전환하지 않는다.
+
+[10월 23일의 구버전 대조](TRAINING_LOG.md#L4786)에서 4비트로는 나머지가 0이 아닌 960개 환경의 물체가 떨어졌고, 8비트와 공용 바닥을 함께 쓰면 256으로 나눈 나머지가 0·1·254·255인 16개 환경의 선반 자체가 떨어졌다. 8비트와 환경별 유한 바닥을 함께 사용한 3개 배치에서는 낙하가 없었다. 현재와 리셋 구현과 낙하 양상이 달라 8비트 교체만으로 해결된다고 볼 수 없다. 환경 간 충돌 필터를 유지하면서 경계 인코딩만 분리하는 대조가 필요하다.
+
+### 공용 바닥의 충돌 그룹과 물체 풀 연산 비용
+
+예제 Ground의 `collision_group=0`은 기본값이고 Symmetric은 `-1`로 공용 경로에 등록한다. [로컬 InteractiveScene](../IsaacLab/source/isaaclab/isaaclab/scene/interactive_scene.py#L191)은 현재 GPU 물리 복제 경로에서 환경 ID를 사용한다. 공용 경로 목록을 넘기는 별도 필터는 CPU 또는 물리 복제 해제 시에 사용하므로 이 선언 차이만으로 낙하를 설명하기 어렵다.
+
+[기존 형상 공유 코드](../src/contact_manipulation_symmetric/contact_manipulation_symmetric/config/ur5e/scene.py#L2102)는 이미 USD Reference와 인스턴싱을 사용한다. 강체를 포함한 Payload를 실행 중 내리면 [PhysX 텐서 뷰가 무효화될 수 있다](https://docs.omniverse.nvidia.com/kit/docs/omni_physics/107.3/extensions/runtime/source/omni.physics.tensors/docs/api/python.html). [과거 물리 스텝 측정](TRAINING_LOG.md#L4883)에서 중력 상쇄 방식은 31.128 ms, 키네마틱 방식은 26.342 ms였다. 유효 대조 2쌍의 단기 결과다.
+
+시드 42의 0000–0449 배치에서는 종류별 첫 슬롯 10개만 사용했고, 배치 간 미사용→사용 전환 합계는 719회였다. 환경 복제 전 슬롯 기준이며 첫 배치의 초기 설정은 제외했다. 이 10개만 동적으로 유지하고, 그중 작업에 쓰지 않는 8개에만 중력을 상쇄하는 실험을 검토한다. 다른 70개는 해당 구간에 키네마틱 상태를 유지할 수 있다. 1,500배치 전체에서는 70개 슬롯을 사용했으므로 초기 구간 전용 대조안이다. 적용·실측하지 않았다.
+
+### 종류별 첫 물체만 항상 Dynamic으로 두는 대조안
+
+[배치 생성기](../src/contact_manipulation_symmetric/contact_manipulation_symmetric/mdp/layout_generator.py#L132)는 기본 설정에서 서로 다른 종류의 첫 슬롯으로 Target과 Blocker를 정한다. 시드 42에서 장면 0024의 머그 2개(24·32)가 0025의 머스터드 병과 캔(72·40)으로 교체될 때 환경 16에서 새 물체 두 개가 떨어졌다. 대조안에서는 네 물체 모두 Dynamic을 유지한 채 작업 위치와 대기 위치를 맞바꾼다. 대기 중인 Dynamic 물체에만 질량중심에서 중력을 상쇄하고 작업 물체의 상쇄력은 없앤다. 관측·보상·종료에는 기존 작업 물체 마스크를 유지한다.
+
+저장된 1,500개 배치에서 선반에 놓인 슬롯 집합을 A, 종류별 첫 슬롯 10개를 P로 두고 Dynamic 집합을 A에서 A ∪ P로 바꿔 계산했다. 첫 배치 초기 설정을 제외한 Kinematic→Dynamic 전환 수는 6,989회에서 3,983회로 줄고 환경당 평균 Dynamic 물체 수는 9.45개에서 14.32개로 증가한다. 0450 이후에는 중복 종류가 쓰여 전환이 남는다. [Isaac Lab의 외력 제출](../IsaacLab/source/isaaclab/isaaclab/assets/rigid_object_collection/rigid_object_collection.py#L204)은 컬렉션 전체를 대상으로 하고 부분 리셋 시 외력 버퍼가 지워지므로 복구가 필요하다. 해당 수치는 기존 슬롯 기록으로 계산한 전환 횟수이며 성능과 낙하 감소율은 실측하지 않았다.
+
+대표 슬롯 유지의 한계를 기존 시드 42 기록에서 추가 확인했다. 0450–1499의 낙하 환경 90건 중 Target·Blocker와 종류가 다르고 같은 종류가 둘 이상 배치된 주변 물체의 두 번째 이후 슬롯이 떨어진 환경은 47건이다. 그 복제 물체가 200 ms 내에 1.04 m 미만이 된 환경은 44건이고, 그중 29건은 Target·Blocker 모두 낙하하지 않았다. 0722번 환경 80에서는 머그와 캔, 기존 크래커·설탕 상자는 약 1 mm 내려앉았지만 추가 상자 49·57번만 각각 206.01 mm 내려갔다. [종료 검사](../src/contact_manipulation_symmetric/contact_manipulation_symmetric/mdp/terminations.py#L25)는 모든 배치 물체에 적용된다. 종류별 첫 슬롯 유지안은 초기 구간에서 전환의 영향을 분리하는 대조 실험이며, 전체 구간의 낙하 방지 효과는 검증되지 않았다.
+
+## 2026-12-12 시드 42, 5,000 iteration 이전 로봇 비접촉 수직 낙하
+
+`rollback` 브랜치 `ffd383c`의 Symmetric 기본 `main` 배치, 스폰 유격 1 mm, 1,024환경으로 [비접촉 검사](../src/contact_manipulation_symmetric/tests/probe_warmup_drop.py)를 수행했다. 36제어 스텝 × 5,000 iteration에 대응하는 400스텝 단위 공통 장면 0000–0449를 순서대로 생성했다. 로봇을 8 m 위에 두고 첫 초기화 이후 IK·비전·정책·자동 종료를 생략했다. 물체 활성 전환, 상태 쓰기, 선반 초기화와 마찰 재설정을 유지하고 PhysX의 링크 좌표를 10 ms마다 기록했다. 장면당 0.2초 후 홀수 환경만 다시 리셋하고 0.2초 더 관찰했다. 최초 구간과 이어지는 구간의 같은 낙하는 한 번만 센다.
+
+450개 배치 중 12개에서 각각 한 환경씩 수직 낙하가 발생했다. 전체 리셋 460,800환경 중 12건(0.00260%)이며 환경 0에서 5건, 16에서 6건, 144에서 1건이다. 두 물체가 함께 떨어진 경우 8건, 하나만 떨어진 경우 4건이다. Target 10개와 Blocker 10개 모두 최초 100 ms 동안 XY 변화 없이 53.955 mm 자유낙하했다. 0.2초 하강량은 18개가 206.01 mm, 머스터드 병 2개가 91.69 mm였다. 12개 환경 모두 제어 3스텝(60 ms)에 하나 이상의 기준점이 1.04 m 미만이었다. 첫 사례는 장면 0025, 0부터 센 iteration 277의 환경 16이다.
+
+시작 좌표 오차는 최대 0.001 mm 미만이었다. 홀수 환경 부분 리셋에서는 관측되지 않았으나 문제의 세 ID가 모두 짝수여서 동일 ID의 대조는 못 했다. 선반 자체의 시간별 자세와 접촉력은 기록하지 않아 물리적 원인은 미확정이다. 이 검사는 초기 지지 상태를 확인하며 실제 정책 학습의 종료율은 측정하지 않았다. [장면별 결과](../outputs/contact_manipulation_symmetric/warmup_drop_seed42/scenes.csv) · [낙하 물체](../outputs/contact_manipulation_symmetric/warmup_drop_seed42/drops.csv) · [10 ms 궤적](../outputs/contact_manipulation_symmetric/warmup_drop_seed42/trajectories.csv)
+
+낙하가 관측된 배치 사이 간격은 17, 32, 4, 19, 35, 46, 31, 79, 14, 56, 26개였다. 시간상 고정 주기는 확인되지 않았다. 60 ms는 모든 낙하 환경에 시작 높이 1.051 m인 물체가 포함되고 자유낙하 시 40 ms와 60 ms 사이에 높이 임계값을 지나서 나타나는 공통 검출 시점이다. 16의 배수인 64개 ID 중 3개에만 낙하가 집중됐다. 설치된 Cloner는 GPU 충돌 후보 검사에 쓰는 경계에 환경 ID용 4비트를 지정한다. 이번 32×32 배치에서는 환경 번호와 월드 위치가 고정 대응하므로 원인 분리에는 같은 배치·마찰 조건에서 ID와 월드 위치를 교환한 대조가 필요하다. [NVIDIA의 환경 ID 설명](https://docs.omniverse.nvidia.com/kit/docs/omni_physics/107.3/extensions/runtime/source/omni.physx/docs/api/python.html)은 4비트의 용도를 설명하며 16의 배수에서 충돌이 누락된다는 근거는 제공하지 않는다.
+
 ## 2026-12-12 Clearance 초기 면적 이상치 수정
 
 `rollback` 브랜치의 `contact_manipulation_symmetric`에서 [리셋과 매 스텝의 겹침 계산](../src/contact_manipulation_symmetric/contact_manipulation_symmetric/mdp/events.py)을 Andrew의 단조 사슬 방식으로 변경했다. Torch와 Warp 모두 외곽선과 교차 면적은 float64로 계산하고 float32로 반환한다. 물체 자체의 투영이 무너진 샘플은 성공과 Clearance 증분에서 제외하고, 정상적인 물체가 Access 영역에서 완전히 나간 경우에는 겹침 0을 인정한다. 배치 규칙, 스폰 높이, 보상식, 가중치와 성공 임계값은 유지했다.

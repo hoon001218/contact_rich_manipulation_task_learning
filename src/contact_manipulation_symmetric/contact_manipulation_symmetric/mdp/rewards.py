@@ -23,6 +23,7 @@ __all__ = [
     "blocker_min_distance", "relocation_distance", "blocker_relocation", "blocker_relocation_contact_progress",
     "blocker_relocation_distance_progress",
     "blocker_relocation_distance_improvement", "blocker_relocation_distance_regression",
+    "hand_action_limits",
     "motion_action_rate", "motion_joint_velocity", "motion_force_growth", "motion_torque_growth",
     "object_stability",
     "singularity_margin", "singularity_penalty", "motion_singularity",
@@ -649,6 +650,19 @@ def motion_torque_growth(env):
     from .events import get_task_state
 
     return get_task_state(env).torque_growth.square()
+
+
+def hand_action_limits(env, *, soft_limit_fraction):
+    """Sum distances outside the symmetric soft range of the raw Hand commands."""
+    from .events import get_task_state
+
+    action = env.action_manager.action
+    if action.ndim != 2 or action.shape[1] != 12:
+        raise ValueError("Hand action cost requires [N,12] wrench-hand actions.")
+    clip_limits = get_task_state(env).bindings.action_limits[6:]
+    soft_limits = soft_limit_fraction * clip_limits
+    cost = (action[:, 6:].abs() - soft_limits).clamp_min(0.0).sum(-1)
+    return torch.nan_to_num(cost, nan=0.0, posinf=0.0, neginf=0.0)
 
 
 def motion_action_rate(env):
