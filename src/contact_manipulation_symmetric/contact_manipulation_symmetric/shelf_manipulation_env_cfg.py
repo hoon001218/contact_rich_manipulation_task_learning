@@ -129,7 +129,7 @@ class RewardsCfg:
     #     func=mdp.blocker_relocation, weight=3.0, params={"decay": 10.0},
     # )
     blocker_relocation = RewardTermCfg(
-        func=mdp.blocker_relocation_distance_improvement, weight=30.0,
+        func=mdp.blocker_relocation_distance_improvement, weight=60.0,
         params={"reference_speed": 4.0, "threshold": 0.01},
     )
     blocker_contact_hold = RewardTermCfg(func=BlockerContactHold, weight=3.0)
@@ -154,10 +154,10 @@ class RewardsCfg:
     )
     object_collision = RewardTermCfg(func=mdp.object_collision, weight=-0.5)
     # Charge raw Hand input only for exceeding the native clipping boundary.
-    hand_action_limits = RewardTermCfg(
-        func=mdp.hand_action_limits, weight=-0.02,
-        params={"soft_limit_fraction": 1.0},
-    )
+    # hand_action_limits = RewardTermCfg(
+    #     func=mdp.hand_action_limits, weight=-0.02,
+    #     params={"soft_limit_fraction": 1.0},
+    # )
     # Command variation and actual speed are different control objectives.
     motion_action_rate = RewardTermCfg(func=mdp.motion_action_rate, weight=-0.03)
     motion_joint_velocity = RewardTermCfg(
@@ -233,7 +233,7 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     time_penalty_start_fraction: float | None = 0.5
     # One switch for train, play and multiview. "rollback" restores the old packer,
     # its count schedule, 0.1 mm spawn gap and full-density checkpoint playback.
-    scene_layout_mode: str = "rollback"
+    scene_layout_mode: str = "main"
     layout_two_object_warmup_iterations: int = 5000
     layout_curriculum_start_iteration: int = 5000
     layout_curriculum_end_iteration: int = 15000
