@@ -10,6 +10,12 @@
 이다. 해당 페이지의 연구 기준일은 2026-10-08이며, 2026-10-09에 다시 확인했다.
 이 문서는 그 맥락과 이후 이 저장소에서의 개발을 통합한다.
 
+## 2026-12-13 Server 실험 A 시작
+
+사용자가 Server에서 실험 A를 시작했다고 알렸다. `rollback` 브랜치의 `633346f`에서 Symmetric 기본 과제의 [보상](../src/contact_manipulation_symmetric/contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L119)과 [배치](../src/contact_manipulation_symmetric/contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L236)를 확인했다. Clearance 30, Relocation 60(기준 거리 80 mm), Contact hold 3, Distance 5, Normal alignment 1이다. 손 명령 초과 페널티는 비활성이고 관절 목표 범위를 설정하는 startup 이벤트는 유지한다. main 배치로 5,000회까지 두 물체를 사용하고 15,000회까지 주변 물체와 난이도를 조정한다. 기본 학습 시드는 42다. 서버 실행 옵션과 저장된 설정 파일은 별도로 확인하지 않았다.
+
+실험 B는 나머지 조건을 유지하고 Relocation만 75로 바꾸는 비교 후보다. 두 런의 Relocation 로그는 각 가중치로 나누어 비교한다.
+
 ## 2026-12-13 손가락 동시 굽힘 명령과 초기 탐색
 
 5,000회부터 주변 물체와 어려운 배치를 섞는 목적은 가까운 쪽이나 한 방향으로만 미는 전략이 굳기 전에 장면에 따른 선택을 경험하게 하는 것이다. 이 일정을 유지한다. main 브랜치에서 손을 action rate와 joint velocity 비용에서 제외하고 접촉 개수에 1.2승을 적용하는 등의 실험도 했지만, 사용자 관찰상 다섯 손가락 활용을 일관되게 재현하지 못했다. 당시 손 초과 비용도 함께 사용했다. 같은 가중치 조절을 첫 실험으로 다시 제안하지 않는다.
