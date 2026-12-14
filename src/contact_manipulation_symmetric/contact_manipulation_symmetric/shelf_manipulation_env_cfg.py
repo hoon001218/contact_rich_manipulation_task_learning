@@ -152,7 +152,7 @@ class RewardsCfg:
             "angular_velocity_threshold": 0.05,
         },
     )
-    object_collision = RewardTermCfg(func=mdp.object_collision, weight=-1.5)
+    object_collision = RewardTermCfg(func=mdp.object_collision, weight=-0.5)
     # Charge raw Hand input only for exceeding the native clipping boundary.
     # hand_action_limits = RewardTermCfg(
     #     func=mdp.hand_action_limits, weight=-0.02,

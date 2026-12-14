@@ -35,9 +35,6 @@ def scan(args):
     cfg.seed, cfg.scene.num_envs, cfg.sim.device = args.seed, args.num_envs, args.device
     cfg.sim.render_interval = 2**31 - 1
     cfg.tensorboard_sensor_monitor = False
-    # Reproduce the original two-object shelf-drop scan, including its seed stream.
-    cfg.layout_two_object_warmup_iterations = 5000
-    cfg.layout_curriculum_start_weights = cur.TWO_OBJECT_RAMP_WEIGHTS
     rollout = 36
     cur.prepare_scene_layout(cfg, SimpleNamespace(num_steps_per_env=rollout), completed_iterations=0, training=True)
     assert cfg.scene_layout_mode == "main" and cfg.layout_warmup

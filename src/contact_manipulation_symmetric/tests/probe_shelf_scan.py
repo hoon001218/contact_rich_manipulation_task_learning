@@ -33,9 +33,6 @@ def scan(args):
     cfg = load_cfg_from_registry(name, 'env_cfg_entry_point')
     cfg.seed, cfg.scene.num_envs, cfg.sim.device = args.seed, args.num_envs, args.device
     cfg.tensorboard_sensor_monitor = False
-    # Keep the December 12 scan reproducible when resuming its saved scene set.
-    cfg.layout_two_object_warmup_iterations = 5000
-    cfg.layout_curriculum_start_weights = cur.TWO_OBJECT_RAMP_WEIGHTS
     cfg.sim.render_interval = 2**31 - 1
     cur.prepare_scene_layout(cfg, SimpleNamespace(num_steps_per_env=36), completed_iterations=0, training=True)
     assert cfg.scene_layout_mode == 'main' and cfg.target_asset is None and cfg.blocker_asset is None

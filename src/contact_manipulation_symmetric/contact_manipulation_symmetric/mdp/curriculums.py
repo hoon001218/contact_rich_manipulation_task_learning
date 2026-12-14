@@ -10,8 +10,7 @@ SCENE_LAYOUTS_BY_DIFFICULTY = (
     (("front", "direct"), ("front", "front"), ("front", "blocked"), ("blocked", "direct")),
     (("blocked", "front"),),
 )
-TWO_OBJECT_RAMP_WEIGHTS = (.85, .10, .05)  # A/B/E, also used in the original shelf scans.
-INITIAL_LAYOUT_WEIGHTS = TWO_OBJECT_RAMP_WEIGHTS
+INITIAL_LAYOUT_WEIGHTS = (.85, .10, .05)
 EQUAL_LAYOUT_WEIGHTS = (1.0 / 3.0,) * 3
 
 
@@ -130,8 +129,8 @@ def _update_layout_phase(cfg, step, *, start_step, end_step, warmup_steps):
     progress = min(1.0, max(0.0, (step - start_step) / (end_step - start_step)))
     cfg.layout_warmup = step < warmup_steps
     cfg.layout_probabilities = weights
-    # Route selection can begin before optional background filling starts.
-    cfg.layout_background_progress = 0.0 if cfg.layout_warmup else progress
+    # main treats zero warm-up as full density from the first layout.
+    cfg.layout_background_progress = 0.0 if cfg.layout_warmup else (progress if warmup_steps else 1.0)
     easy, medium, hard = (1.0, 0.0, 0.0) if cfg.layout_warmup else weights
     return dict(progress=progress, warmup=float(cfg.layout_warmup),
                 easy_probability=easy, medium_probability=medium, hard_probability=hard,
@@ -207,10 +206,5 @@ def scene_sampling_parameters(env, scene_generation):
     if cfg.layout_warmup:
         return replace(rules, min_objects=2, max_objects=2), {"layout": (near, "direct", "direct")}
     progress = cfg.layout_background_progress
-    kwargs = {"layout": (near, near_status, far_status),
-              "background_progress": progress if progress < 1.0 else None}
-    # With no two-object stage, request at least one neighbor even when
-    # neither side needs a route obstacle. Preserve A/B's original ramp.
-    if cfg.layout_two_object_warmup_iterations == 0 and progress < 1.0:
-        kwargs["min_scene_objects"] = 3
-    return rules, kwargs
+    return rules, {"layout": (near, near_status, far_status),
+                   "background_progress": progress if progress < 1.0 else None}

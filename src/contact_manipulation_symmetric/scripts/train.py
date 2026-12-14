@@ -219,7 +219,7 @@ def main(env_cfg, agent_cfg):
             print(f"[INFO] Time penalty: 0 -> {target_weight} at iteration {time_penalty_start_iteration}"
                   f" (completed rollouts: {completed}; applied at reset).", flush=True)
         if env_cfg.curriculum.scene_layout is not None:
-            print(f"[INFO] Main layout curriculum: two-object warm-up iterations={env_cfg.layout_two_object_warmup_iterations}, "
+            print(f"[INFO] Main layout curriculum: two objects until {env_cfg.layout_two_object_warmup_iterations}, "
                   f"ramp {env_cfg.layout_curriculum_start_iteration}–{env_cfg.layout_curriculum_end_iteration}, "
                   f"easy/medium/hard {env_cfg.layout_curriculum_start_weights} -> "
                   f"{env_cfg.layout_curriculum_end_weights} (completed rollouts: {completed}).", flush=True)
