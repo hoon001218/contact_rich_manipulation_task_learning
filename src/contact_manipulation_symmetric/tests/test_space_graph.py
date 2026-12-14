@@ -63,7 +63,7 @@ class SpaceGraphTests(unittest.TestCase):
 
     def test_joint_readout_masking_and_permutation(self):
         objects, valid, roles, spaces, space_valid = fixture()
-        for readout in ("attention", "full"):
+        for readout in ("attention", "space_attention", "full"):
             cfg = ModelCfg(max_spaces=6, scene_readout=readout)
             graph = SpaceGraphEncoder(cfg)
             output = graph(objects, valid, roles, spaces, space_valid)
@@ -78,6 +78,44 @@ class SpaceGraphTests(unittest.TestCase):
             absent = torch.zeros_like(space_valid)
             torch.testing.assert_close(graph(objects, valid, roles, spaces, absent),
                                        graph(objects, valid, roles, torch.zeros_like(spaces), absent))
+
+    def test_space_readout_preserves_context_and_only_reads_updated_valid_spaces(self):
+        with self.assertRaisesRegex(ValueError, "max_spaces=6"):
+            ModelCfg(scene_readout="space_attention")
+        torch.manual_seed(41)
+        baseline = SpaceGraphEncoder(ModelCfg(max_spaces=6, scene_readout="attention"))
+        graph = SpaceGraphEncoder(ModelCfg(max_spaces=6, scene_readout="space_attention"))
+        missing, unexpected = graph.load_state_dict(baseline.state_dict(), strict=False)
+        self.assertFalse(unexpected)
+        self.assertTrue(missing and all(k.startswith("space_attention.") for k in missing))
+        objects, valid, roles, spaces, space_valid = fixture()
+        # Multiple valid objects, but only one rectangle. Its value has weight 1.
+        space_valid[:, 1:] = False
+        states = []
+        hook = graph.layers[-1].register_forward_hook(lambda module, inputs, result: states.append(result))
+        out = graph(objects, valid, roles, spaces, space_valid)
+        hook.remove()
+        self.assertEqual(out.shape, (2, 192))
+        torch.testing.assert_close(out[:, :128], baseline(objects, valid, roles, spaces, space_valid))
+        torch.testing.assert_close(out[0, 128:], graph.space_attention.values(states[0][1][0, 0]))
+        # Objects remain visible when the last rectangle disappears.
+        empty = graph(objects, valid, roles, spaces, torch.zeros_like(space_valid))
+        self.assertGreater(empty[0, :128].abs().sum().item(), 0.)
+        self.assertEqual(torch.count_nonzero(empty[:, 128:]).item(), 0)
+
+    def test_space_query_learns_from_both_roles_and_excludes_padding(self):
+        torch.manual_seed(42)
+        graph = SpaceGraphEncoder(ModelCfg(max_spaces=6, scene_readout="space_attention"))
+        objects, valid, roles, spaces, space_valid = fixture()
+        spaces.requires_grad_()
+        output = graph(objects, valid, roles, spaces, space_valid)
+        output[:, 128:].square().sum().backward()
+        branch = graph.space_attention
+        for gradient in (*branch.query.weight.grad.chunk(2, -1), branch.keys.weight.grad, branch.values.weight.grad):
+            self.assertTrue(torch.isfinite(gradient).all())
+            self.assertGreater(gradient.abs().sum().item(), 0.)
+        self.assertGreater(spaces.grad[space_valid].abs().sum().item(), 0.)
+        self.assertEqual(torch.count_nonzero(spaces.grad[~space_valid]).item(), 0)
 
     def test_first_layer_communicates_in_both_directions(self):
         torch.manual_seed(15)

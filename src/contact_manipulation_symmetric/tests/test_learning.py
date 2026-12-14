@@ -1327,8 +1327,27 @@ class NativeLearningTests(unittest.TestCase):
                     load_checkpoint(resumed, path, checkpoint=checkpoint)
                     self.assertEqual(resumed.alg.actor.cfg.scene_readout, "full")
 
+    def test_ppo_updates_space_attention_for_actor_and_critic(self):
+        cfg = ModelCfg(max_spaces=6, scene_readout="space_attention")
+        algorithm, env = make_algorithm(runner_config(cfg))
+        models = (algorithm.actor, algorithm.critic)
+        queries = [model.encoder.scene_encoder.space_attention.query.weight for model in models]
+        self.assertNotEqual(queries[0].data_ptr(), queries[1].data_ptr())
+        self.assertEqual([model.mlp[0].in_features for model in models], [324, 324])
+        before = [q.detach().clone() for q in queries]
+        collect(algorithm, env)
+        algorithm.update()
+        for old, new in zip(before, queries):
+            self.assertTrue(torch.isfinite(new).all())
+            self.assertFalse(torch.equal(old, new))
+
     def test_space_checkpoint_syncs_observations_before_playback_and_checks_resume(self):
-        model_cfg = ModelCfg(max_spaces=6, scene_readout="attention")
+        for readout in ("attention", "space_attention"):
+            with self.subTest(readout=readout):
+                self._check_space_checkpoint(readout)
+
+    def _check_space_checkpoint(self, readout):
+        model_cfg = ModelCfg(max_spaces=6, scene_readout=readout)
         env = SmallVectorEnv(model_cfg)
         self.assertEqual(env.initial.shape[-1], 286)
         with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
@@ -1337,7 +1356,7 @@ class NativeLearningTests(unittest.TestCase):
             saved.update(iter=11, infos={})
             path = Path(directory) / "space.pt"
             torch.save(saved, path)
-            current = runner_config(replace(model_cfg, max_spaces=0))
+            current = runner_config(ModelCfg(scene_readout="attention"))
             agent = SimpleNamespace(actor=SimpleNamespace(**current["actor"]),
                                     critic=SimpleNamespace(**current["critic"]))
             env_cfg = SimpleNamespace(max_spaces=0)
@@ -1345,7 +1364,10 @@ class NativeLearningTests(unittest.TestCase):
             self.assertEqual(env_cfg.max_spaces, 6)
             self.assertEqual(agent.actor.model_cfg, asdict(model_cfg))
             self.assertEqual(agent.critic.model_cfg, asdict(model_cfg))
-            validate_resume_spaces(checkpoint, 6)
+            validate_resume_spaces(checkpoint, 6, scene_readout=readout)
+            other = "attention" if readout == "space_attention" else "space_attention"
+            with self.assertRaisesRegex(ValueError, "scene_readout"):
+                validate_resume_spaces(checkpoint, 6, scene_readout=other)
             with self.assertRaisesRegex(ValueError, "env.max_spaces=6"):
                 validate_resume_spaces(checkpoint, 0)
             current.update(actor=vars(agent.actor), critic=vars(agent.critic), obs_groups=agent.obs_groups)
@@ -1358,7 +1380,7 @@ class NativeLearningTests(unittest.TestCase):
                         obs = env.get_observations()
                         torch.testing.assert_close(getattr(restored.alg, role)(obs),
                                                    getattr(source.alg, role)(obs), rtol=0, atol=0)
-            saved["critic_state_dict"]["_extra_state"]["model_cfg"]["max_spaces"] = 0
+            saved["critic_state_dict"]["_extra_state"]["model_cfg"].update(max_spaces=0, scene_readout="attention")
             torch.save(saved, path)
             with self.assertRaisesRegex(ValueError, "space observation widths"):
                 prepare_inference_checkpoint(agent, path, env_cfg=env_cfg)

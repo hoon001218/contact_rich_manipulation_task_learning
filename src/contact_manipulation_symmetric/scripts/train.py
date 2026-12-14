@@ -32,6 +32,8 @@ parser.add_argument("--agent", default="rsl_rl_cfg_entry_point")
 parser.add_argument("--num_envs", type=int, default=None)
 parser.add_argument("--seed", type=int, default=-1)
 parser.add_argument("--max_iterations", type=int, default=None)
+parser.add_argument("--space_attention", action="store_true",
+                    help="Append a 64D space-only attention readout to both graphs (requires env.max_spaces=6).")
 parser.add_argument("--video", action="store_true")
 parser.add_argument("--video_length", type=int, default=200)
 parser.add_argument("--video_interval", type=int, default=2000)
@@ -109,13 +111,27 @@ def sync_time_penalty_curriculum(env, env_cfg, *, completed_iterations=0, num_st
     manager.compute()
 
 
-def checkpoint_completed_iterations(path, *, max_spaces=None):
+def configure_scene_graph(agent_cfg, *, max_spaces, space_attention):
+    """Synchronize the two independent graph encoders before saving the run config."""
+    for model in (agent_cfg.actor, agent_cfg.critic):
+        model.model_cfg["max_spaces"] = max_spaces
+        if space_attention:
+            model.model_cfg["scene_readout"] = "space_attention"
+    readout = agent_cfg.actor.model_cfg["scene_readout"]
+    if agent_cfg.critic.model_cfg["scene_readout"] != readout:
+        raise ValueError("Actor and critic must use the same scene_readout.")
+    if readout == "space_attention" and max_spaces != 6:
+        raise ValueError("--space_attention requires env.max_spaces=6.")
+    return readout
+
+
+def checkpoint_completed_iterations(path, *, max_spaces=None, scene_readout=None):
     """Read the native clock before the initial reset, without allocating on GPU."""
     if path is None:
         return 0
     checkpoint = torch.load(path, map_location="cpu", weights_only=False)
     if max_spaces is not None:
-        validate_resume_spaces(checkpoint, max_spaces)
+        validate_resume_spaces(checkpoint, max_spaces, scene_readout=scene_readout)
     iteration = checkpoint.get("iter")
     if isinstance(iteration, bool) or not isinstance(iteration, int) or iteration < 0:
         raise ValueError("Resume checkpoint must contain a nonnegative native 'iter' integer.")
@@ -181,10 +197,11 @@ def main(env_cfg, agent_cfg):
     log_dir = log_root / run_name
     resume_path = (get_checkpoint_path(str(log_root), agent_cfg.load_run, agent_cfg.load_checkpoint)
                    if agent_cfg.resume else None)
-    # A single environment switch controls the two independently trained graphs.
-    for model in (agent_cfg.actor, agent_cfg.critic):
-        model.model_cfg["max_spaces"] = env_cfg.max_spaces
-    resume_completed = checkpoint_completed_iterations(resume_path, max_spaces=env_cfg.max_spaces)
+    readout = configure_scene_graph(agent_cfg, max_spaces=env_cfg.max_spaces, space_attention=args_cli.space_attention)
+    print(f"[INFO] Actor and critic scene readout: {readout}, space slots: {env_cfg.max_spaces}", flush=True)
+    resume_completed = checkpoint_completed_iterations(
+        resume_path, max_spaces=env_cfg.max_spaces, scene_readout=readout,
+    )
     prepare_scene_layout(env_cfg, agent_cfg, completed_iterations=resume_completed, training=True)
     parking = "dynamic with gravity compensation" if env_cfg.dynamic_parking else "kinematic"
     print(f"[INFO] Unused object parking: {parking}", flush=True)

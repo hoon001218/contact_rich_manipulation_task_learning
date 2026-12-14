@@ -137,13 +137,18 @@ def _check_critic_before_load(checkpoint, critic, *, inference):
         raise ValueError("Checkpoint critic weight layout differs from this critic; start a new training run.")
 
 
-def validate_resume_spaces(checkpoint, max_spaces):
-    """Check the input width before creating the simulator on a training resume."""
-    saved = _actor_contract(checkpoint)["model_cfg"]["max_spaces"]
-    if saved != max_spaces:
+def validate_resume_spaces(checkpoint, max_spaces, *, scene_readout=None):
+    """Check the observation and readout widths before constructing the environment."""
+    saved = _actor_contract(checkpoint)["model_cfg"]
+    if saved["max_spaces"] != max_spaces:
         raise ValueError(
-            f"Resume checkpoint requires env.max_spaces={saved}, configured {max_spaces}. "
+            f"Resume checkpoint requires env.max_spaces={saved['max_spaces']}, configured {max_spaces}. "
             "Use the saved setting to resume or start a new run to change the graph."
+        )
+    if scene_readout is not None and saved["scene_readout"] != scene_readout:
+        raise ValueError(
+            f"Resume checkpoint requires scene_readout={saved['scene_readout']}, configured {scene_readout}. "
+            "Use --space_attention only for a space_attention checkpoint, or start a new run."
         )
 
 

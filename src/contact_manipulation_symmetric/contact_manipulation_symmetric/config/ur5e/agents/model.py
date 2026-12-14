@@ -119,8 +119,8 @@ class ModelCfg:
     def __post_init__(self):
         if self.activation != "relu":
             raise ValueError("This baseline uses relu activation.")
-        if self.scene_readout not in ("full", "attention"):
-            raise ValueError("scene_readout must be 'full' or 'attention'.")
+        if self.scene_readout not in ("full", "attention", "space_attention"):
+            raise ValueError("scene_readout must be 'full', 'attention' or 'space_attention'.")
         dimensions = (
             self.max_objects, self.history_steps, self.action_dim, self.node_features,
             self.step_features, self.node_dim, self.graph_layers, self.latent_dim,
@@ -133,6 +133,8 @@ class ModelCfg:
             raise ValueError("At least two object slots are required for target and blocker.")
         if type(self.max_spaces) is not int or self.max_spaces not in (0, 6):
             raise ValueError("max_spaces must be 0 (objects only) or 6 (object-space graph).")
+        if self.scene_readout == "space_attention" and not self.max_spaces:
+            raise ValueError("space_attention requires env.max_spaces=6.")
         if self.observation_layout != "fixed_roles_v1":
             raise ValueError("observation_layout must use fixed_roles_v1 with target/blocker slots 0/1.")
         if self.node_features != 10:
@@ -146,7 +148,7 @@ class ModelCfg:
 
     @property
     def scene_dim(self) -> int:
-        return (2 if self.scene_readout == "attention" else 5) * self.node_dim
+        return {"attention": 2, "space_attention": 3, "full": 5}[self.scene_readout] * self.node_dim
 
 
 @dataclass(frozen=True)
@@ -238,14 +240,18 @@ def _object_messages(message, hidden, spatial, edges, degree):
     return aggregated
 
 
-def _scene_readout(module, hidden, valid, roles):
-    """Two object-conditioned queries attend to all valid nodes in this graph."""
+def _scene_readout(module, hidden, valid, roles, *, spaces=None, space_valid=None):
+    """Read all valid nodes with two queries, optionally adding a space-only query."""
     target = _masked_mean(hidden, valid & roles[..., 0])
     blocker = _masked_mean(hidden, valid & roles[..., 1])
-    queries = module.role_queries(torch.cat((target, blocker), dim=-1)).reshape(*target.shape[:-1], 2, module.width)
+    condition = torch.cat((target, blocker), dim=-1)
+    queries = module.role_queries(condition).reshape(*target.shape[:-1], 2, module.width)
     scores = torch.matmul(queries, module.keys(hidden).transpose(-2, -1)) / math.sqrt(module.width)
     attention = _masked_softmax(scores, valid[..., None, :].expand_as(scores))
     contextual = torch.matmul(attention, module.values(hidden)).flatten(-2)
+    if module.scene_readout == "space_attention":
+        space_context = module.space_attention(condition, spaces, space_valid)
+        return torch.cat((contextual, space_context), dim=-1)
     if module.scene_readout == "attention":
         # Both role queries still use Target/Blocker features. Only the
         # direct readout paths are omitted; GNN and attention are unchanged.

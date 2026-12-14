@@ -8,6 +8,7 @@
 |---|---|---:|---:|
 | `env.max_spaces=6` (기본) | 물체 10슬롯 + 초기 공간 최대 6개 | 286 | 128 |
 | `env.max_spaces=0` | 기존 물체 10슬롯 | 232 | 128 |
+| `--space_attention` | 물체 10슬롯 + 초기 공간 최대 6개, 공간 전용 query 추가 | 286 | 192 |
 
 저장소 루트에서 첫 번째 명령으로 A안을 학습한다. 두 번째 명령으로 공간 검출과 공간 관련 연산을 끄고 기존 물체 전용 GNN을 학습한다. 다른 학습 설정은 같다.
 
@@ -22,6 +23,16 @@
 - 관측된 Blocker의 바닥 면적 이상인 조각 중 넓은 순으로 6개까지 사용한다. 면적이 같으면 Blocker 중심과 사각형 사이의 거리가 짧은 쪽을 우선한다. 생성기의 예약 영역과 보상용 영역은 입력하지 않는다.
 - 공간마다 중심과 가로·깊이 방향의 반쪽 변 벡터를 현재 F/T 센서 좌표계의 3D 값 3개로 표현한다. 초기 장면이 유지되는 동안 위치와 방향의 좌표 표현만 바뀐다. 비어 있는 슬롯은 메시지와 attention에서 제외한다.
 - [통합 GNN](contact_manipulation_symmetric/config/ur5e/agents/space_graph.py)은 두 층 모두에서 물체 간, 물체와 공간 간, 공간 간 메시지를 교환한다. Target과 Blocker에서 만든 두 query가 전체 유효 노드를 읽는다. 128D 장면 출력에 로봇 이력 132D를 합친 MLP 입력은 260D다.
+
+### 빈 공간 전용 Attention 실험
+
+```bash
+./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --headless --num_envs 1024 --max_iterations 90000 --space_attention
+```
+
+Actor와 Critic은 각각 기존 128D 출력에 64D를 추가한다. 두 층의 메시지 교환을 마친 Target과 Blocker의 특징을 연결해 세 번째 query를 만든다. 별도로 학습하는 key와 value에는 같은 GNN의 유효 공간 노드만 사용한다. 물체가 많아도 이 경로에서는 공간끼리만 가중치를 나눈다. 공간이 하나면 그 공간의 value를 그대로 전달하고, 하나도 없으면 64D가 모두 0이다. 장면 192D와 로봇 이력 132D를 합친 MLP 입력은 324D다.
+
+이 실험은 `env.max_spaces=6`을 사용한다. 재개할 때도 `--space_attention`을 붙인다. 기본 128D 모델을 새로 학습하려면 옵션을 생략한다. 재생 시에는 별도 옵션이 필요 없다.
 
 ## 이전 실험 기록
 

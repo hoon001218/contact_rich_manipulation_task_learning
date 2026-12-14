@@ -247,6 +247,26 @@ class ExperimentConfigurationTests(unittest.TestCase):
                 expected.pop("experiment_name")
                 self.assertEqual(actual, expected)
 
+    def test_space_attention_switch_only_changes_both_readouts(self):
+        path = PROJECT / "scripts/train.py"
+        tree = ast.parse(path.read_text())
+        tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+                     and node.name == "configure_scene_graph"]
+        scope = {}
+        exec(compile(tree, str(path), "exec"), scope)
+        configure = scope["configure_scene_graph"]
+        runner = self.baseline_runner()
+        expected = freeze(runner)
+        self.assertEqual(configure(runner, max_spaces=6, space_attention=False), "attention")
+        self.assertEqual(freeze(runner), expected)
+        self.assertEqual(configure(runner, max_spaces=6, space_attention=True), "space_attention")
+        for role in ("actor", "critic"):
+            expected[role]["model_cfg"]["scene_readout"] = "space_attention"
+        self.assertEqual(freeze(runner), expected)
+        with self.assertRaisesRegex(ValueError, "max_spaces=6"):
+            configure(self.baseline_runner(), max_spaces=0, space_attention=True)
+        self.assertEqual(configure(self.baseline_runner(), max_spaces=0, space_attention=False), "attention")
+
     def test_registration_uses_deferred_native_entry_points(self):
         registrations = []
         tree = ast.parse((PACKAGE / "config/ur5e/__init__.py").read_text())

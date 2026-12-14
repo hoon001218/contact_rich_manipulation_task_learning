@@ -110,8 +110,26 @@ class _GraphLayer(nn.Module):
                 spaces + self.update_space(torch.cat((spaces, obstacles, nearby), -1)))
 
 
+class _SpaceAttention(nn.Module):
+    """Read the updated rectangles without competing with objects for attention."""
+
+    def __init__(self, width: int):
+        super().__init__()
+        self.query = nn.Linear(2 * width, width)
+        self.keys = nn.Linear(width, width, bias=False)
+        self.values = nn.Linear(width, width, bias=False)
+        self.scale = 1 / math.sqrt(width)
+
+    def forward(self, condition: Tensor, spaces: Tensor, valid: Tensor) -> Tensor:
+        query = self.query(condition).unsqueeze(-2)
+        scores = (query @ self.keys(spaces).transpose(-2, -1)) * self.scale
+        weights = _masked_softmax(scores, valid.unsqueeze(-2))
+        # No output bias, so a scene without visible space contributes exactly zero.
+        return (weights @ self.values(spaces)).squeeze(-2)
+
+
 class SpaceGraphEncoder(nn.Module):
-    """Joint message passing, then Target/Blocker attention over all valid nodes."""
+    """Joint message passing followed by the configured scene readout."""
 
     def __init__(self, cfg: ModelCfg):
         super().__init__()
@@ -123,6 +141,8 @@ class SpaceGraphEncoder(nn.Module):
         self.role_queries = nn.Linear(2 * width, 2 * width)
         self.keys = nn.Linear(width, width, bias=False)
         self.values = nn.Linear(width, width, bias=False)
+        if cfg.scene_readout == "space_attention":
+            self.space_attention = _SpaceAttention(width)
         self.register_buffer("object_edges", ~torch.eye(cfg.max_objects, dtype=torch.bool), persistent=False)
         self.register_buffer("space_edges", ~torch.eye(cfg.max_spaces, dtype=torch.bool), persistent=False)
 
@@ -145,4 +165,4 @@ class SpaceGraphEncoder(nn.Module):
         hidden = torch.cat((obj, reg), 1)
         all_valid = torch.cat((valid, space_valid), 1)
         roles = F.pad(roles & valid[..., None], (0, 0, 0, spaces.shape[1]))
-        return _scene_readout(self, hidden, all_valid, roles)
+        return _scene_readout(self, hidden, all_valid, roles, spaces=reg, space_valid=space_valid)
