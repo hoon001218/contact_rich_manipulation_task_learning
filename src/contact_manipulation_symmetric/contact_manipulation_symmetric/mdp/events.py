@@ -6829,7 +6829,11 @@ def _sample_robot_starts(env, samples, seeds, *, proposals=None, scene_cache=Non
                                 output = candidates(inputs)
                     # At most a small set of count buckets is needed. Bound graph
                     # memory if object counts or runtime rules change repeatedly.
-                    if len(cache) >= 8:
+                    # A training reset mixes main, retry and recovery groups of 1-128 rows,
+                    # which exceeded 8 keys, so FIFO eviction re-captured live graphs
+                    # (torch.cuda.graph runs gc.collect; ~0.3 s each). Values are unchanged:
+                    # a replayed graph runs the same kernels on freshly copied inputs.
+                    if len(cache) >= getattr(env.cfg, "robot_start_graph_cache_size", 32):
                         cache.pop(next(iter(cache)))
                     # CUDA graph capture owns intermediate buffers, but these two
                     # tensors were created outside capture and must stay alive.

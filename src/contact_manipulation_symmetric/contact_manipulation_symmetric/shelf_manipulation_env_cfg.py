@@ -277,6 +277,9 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     transition_cuda_graph: bool = True
     support_cuda_graph: bool = True
     robot_start_cuda_graph: bool = True
+    # Resident robot-start CUDA graphs (one per row bucket, candidate width, recovery flag and
+    # active object count). Larger values only keep more captured graphs alive.
+    robot_start_graph_cache_size: int = 32
     # Optional cross-PC comparison: require the transferred catalog instead of rebuilding it.
     initial_catalog_fingerprint: str | None = None
     target_asset: str | None = None
@@ -301,6 +304,9 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
                 raise ValueError(f"{name} must be a boolean.")
         if self.relocation_include_front_corridors and self.spawn_rules.generation_mode != "sequential":
             raise ValueError("Relocation front corridors require the sequential scene generator.")
+        if (isinstance(self.robot_start_graph_cache_size, bool)
+                or not isinstance(self.robot_start_graph_cache_size, int) or self.robot_start_graph_cache_size < 1):
+            raise ValueError("robot_start_graph_cache_size must be a positive integer.")
         if (isinstance(self.actor_vision_update_interval, bool)
                 or not isinstance(self.actor_vision_update_interval, int)
                 or self.actor_vision_update_interval < 0):
