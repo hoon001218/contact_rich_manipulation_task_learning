@@ -143,6 +143,10 @@ class ExperimentBackWallTests(unittest.TestCase):
         env, batch = fixtures.episode_reset_fixture()
         env.cfg = SimpleNamespace(access_region_to_back_wall=True)
         env.task_scene_data.workspace_bounds = torch.tensor([-.95, -.5, -.4, .4]).expand(5, -1)
+        env.task_scene_data.spaces_b = torch.zeros(5, 6, 9)
+        batch.spaces_b = torch.zeros(2, 6, 9)
+        batch.spaces_b[:, 0] = torch.tensor([-.7, .1, .1, 0., .12, 0., .08, 0., 0.])
+        batch.spaces_b[1, 0, 1] = -.1
         saved = {field.name: getattr(batch, field.name).clone() for field in fixtures.dataclasses.fields(batch)}
         ids = torch.tensor([3, 1])
         untouched = torch.tensor([0, 2, 4])
@@ -155,6 +159,8 @@ class ExperimentBackWallTests(unittest.TestCase):
         torch.testing.assert_close(env.task_scene_data.access_region[ids, 0], torch.full((2,), -.95))
         torch.testing.assert_close(env.task_scene_data.access_region[ids, 1:], batch.access_region[:, 1:])
         torch.testing.assert_close(env.task_scene_data.access_region[untouched], torch.full((3, 4), -31.))
+        torch.testing.assert_close(env.task_scene_data.spaces_b[ids], batch.spaces_b)
+        self.assertEqual(int(env.task_scene_data.spaces_b[untouched].count_nonzero()), 0)
         for name, value in saved.items():
             torch.testing.assert_close(getattr(batch, name), value, atol=0., rtol=0.)
         torch.testing.assert_close(env.scene['object_collection'].state[ids, :, :3],

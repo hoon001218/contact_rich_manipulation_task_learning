@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>정면 초기 관측과 빈 공간 검출</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f6f8;color:#13304a;font:16px/1.45 system-ui,"Noto Sans CJK KR",sans-serif;word-break:keep-all}
+main{max-width:1520px;margin:auto;padding:24px 32px}
+header,nav,.line,.key,.settings,.meter{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+header,.line,.settings{justify-content:space-between}
+h1{font-size:30px;letter-spacing:-1.1px;margin:0}
+p{margin:4px 0 0;color:#53687a;font-size:14px}
+nav{gap:6px}
+button,select{font:inherit;background:white;border:1px solid #cfdae1;border-radius:9px;color:inherit;padding:7px 13px;font-weight:600;cursor:pointer}
+button:hover,select:hover{border-color:#126e73}
+.settings{font-size:14px;margin:18px 0 12px;color:#355067}
+input{accent-color:#087c77;vertical-align:middle;cursor:pointer}
+section{background:white;border:1px solid #d9e2e8;border-radius:15px;padding:15px 22px 20px;margin:12px 0}
+.line{margin-bottom:13px}
+.tag{display:inline-block;padding:3px 10px;font-size:14px;background:#e3f1f0;border-radius:6px;color:#086b6b;margin-right:12px}
+h2{font-size:18px;font-weight:650;margin:0}
+.row{display:grid;grid-template-columns:88fr 150fr 150fr;gap:22px}
+h3{font-size:15px;margin:0 0 7px;font-weight:600}
+small{font-size:13px;font-weight:450;color:#687c8e;margin-left:8px}
+.key{gap:16px}
+.key span{white-space:nowrap}
+.key i{width:12px;height:12px;display:inline-block;border-radius:2px;vertical-align:-1px;margin-right:5px}
+canvas{width:100%;display:block;image-rendering:pixelated}
+figure{margin:0}
+.panel{aspect-ratio:91/40;position:relative;overflow:hidden;border-radius:4px;background:#e5ebf0;outline:1px solid #ccd7de}
+.panel img{position:absolute;width:116.043956%;height:114%;left:-8.021978%;top:-7%;object-fit:fill}
+.depth{border-radius:4px}
+.meter{color:#586d7f;gap:16px;font-size:14px;font-variant-numeric:tabular-nums}
+.meter b{font-size:18px;margin-left:6px;color:#08796f}
+.meter strong{color:#c13e5d}
+footer{margin:16px 1px 0}
+.ramp{display:inline-block;width:110px;height:9px;background:linear-gradient(90deg,#ffcc62,#40c2bd,#7974c3);border-radius:2px;margin:0 6px}
+[hidden]{display:none!important}
+@media(max-width:940px){main{padding:15px}.row{grid-template-columns:1fr;gap:14px}section{padding:16px}.depth{max-width:450px}h1{font-size:24px}}
+</style>
+<main>
+ <header>
+  <div><h1>정면 초기 관측으로 찾은 빈 공간</h1>
+   <p>시드 42　·　두 배치의 Target과 Blocker는 같은 위치에 있다. 선반 앞쪽은 평면도의 아래쪽이다.</p></div>
+  <nav><button id="prev" aria-label="이전 장면">‹</button><select id="scene" aria-label="장면 번호"></select><button id="next" aria-label="다음 장면">›</button></nav>
+ </header>
+ <div class="settings">
+  <div class="key">
+   <span><i style="background:#189988"></i>빈 공간</span>
+   <span><i style="background:#ace0d3"></i>경계 보류</span>
+   <span><i style="background:#e4e9ee"></i>미확인</span>
+   <span><i style="background:#203d58"></i>관측 표면</span>
+   <span><i style="background:#ed335d"></i>오검출 (검증)</span>
+  </div>
+  <div class="key">
+   <label><input type="checkbox" id="buffer" checked> 경계 1픽셀 보류</label>
+   <label><input type="checkbox" id="outline"> 검증용 윤곽</label>
+   <label><input type="checkbox" id="photo" checked> 원본 탑뷰</label>
+  </div>
+ </div>
+ <div id="pairs"></div>
+ <footer>
+  <p>정면 깊이　0.735 m <i class="ramp"></i> 1.135 m　·　짙은 배경은 물체 미검출　·　평면 격자 한 칸은 5 × 5 mm</p>
+  <p>검출에는 초기 깊이 영상과 고정 보정값만 사용했다. 실제 배치와 충돌 윤곽은 검출 후 대조용이다. 공간 검출률은 실제 빈 칸 중 찾아낸 비율이다.</p>
+  <p id="fallback" hidden>검증용 충돌 윤곽에서 파란색은 Target, 주황색은 Blocker다.</p>
+ </footer>
+</main>
+<script>
+const archive = /*__DATA__*/{};
+const $ = id => document.getElementById(id);
+const keys = Object.keys(archive).map(Number).sort((a,b) => a-b);
+const groups = ['sparse','dense'];
+const scene = $('scene');
+const options = new URLSearchParams(location.search);
+$('outline').checked=options.has('outline');
+$('buffer').checked=!options.has('raw');
+$('photo').checked=!options.has('shapes');
+for(const id of keys) scene.add(new Option('장면 '+String(id).padStart(4,'0'),id));
+const initial = Number(location.hash.slice(1)||1);
+scene.value=keys.includes(initial)?initial:keys[0];
+function decode(s) {
+  let out=[], b=atob(s);
+  for(let i=0;i<b.length;i+=2) for(let j=0;j<b.charCodeAt(i);j++) out.push(b.charCodeAt(i+1));
+  return out;
+}
+const mapColors=['#e4e9ee','#ace0d3','#189988','#203d58','#ed335d'];
+const refColors=['#edf2f5','#778a9c','#3171ae','#df7a20'];
+function depthColor(v) {
+  if(!v) return '#172b3d';
+  const colors=[[255,204,98],[64,194,189],[121,116,195]];
+  const a=v<128?0:1, t=(v-1)/127-a;
+  return 'rgb('+colors[a].map((c,i)=>Math.round(c+(colors[a+1][i]-c)*t)).join(',')+')';
+}
+function paint(canvas, values, color) {
+  if(values.length!==canvas.width*canvas.height) throw new Error('Invalid raster length');
+  const ctx=canvas.getContext('2d');
+  values.forEach((v,i)=>{ctx.fillStyle=color(v);ctx.fillRect(i%canvas.width,Math.floor(i/canvas.width),1,1)});
+}
+function render() {
+  const id=Number(scene.value), data=archive[id], keep=$('buffer').checked;
+  $('pairs').replaceChildren();
+  $('fallback').hidden=!$('outline').checked;
+  for(const group of groups) {
+    const row=data[group], stats=row.stats, ref=decode(row.reference);
+    const count=keep?'free':'raw', err=stats[count+'_overlap_cells'], detected=stats[count+'_cells'];
+    const ratio=((detected-err)/stats.empty_cells*100).toFixed(1);
+    const label=group==='sparse'?'초기 배치':'물체 추가';
+    const card=document.createElement('section');
+    card.innerHTML=`<div class="line"><h2><span class="tag">${label}</span>물체 ${row.n}개</h2>
+      <div class="meter"><span>빈 공간 검출률<b>${ratio}%</b></span><span>오검출 <strong>${err}칸</strong></span></div></div>
+      <div class="row"><figure><h3>정면 입력<small>64 × 48</small></h3><canvas width="64" height="48" class="depth"></canvas></figure>
+      <figure><h3>빈 공간 추정<small>선반 평면</small></h3><div class="panel"><canvas width="182" height="80"></canvas></div></figure>
+      <figure><h3>실제 배치<small>검증용</small></h3><div class="panel"><canvas width="182" height="80"></canvas></div></figure></div>`;
+    $('pairs').appendChild(card);
+    const [depth,output,reference]=card.querySelectorAll('canvas');
+    paint(depth,decode(row.depth),depthColor);
+    const map=decode(row.labels).map((v,i)=>{
+      if(!keep&&v===1) v=2;
+      return v===2&&ref[i]?4:v;
+    });
+    paint(output,map,v=>mapColors[v]);
+    if($('outline').checked) {
+      const ctx=output.getContext('2d');
+      ref.forEach((v,i)=>{
+        if(v&&map[i]!==4&&[1,-1,182,-182].some(off=>!ref[i+off])){
+          ctx.fillStyle=refColors[v];ctx.fillRect(i%182,Math.floor(i/182),1,1);
+        }
+      });
+    }
+    paint(reference,ref,v=>refColors[v]);
+    if($('photo').checked) {
+      const image=new Image();
+      image.alt='초기 배치 정사영';
+      image.onload=()=>reference.parentElement.appendChild(image);
+      image.onerror=()=>{if(card.isConnected)$('fallback').hidden=false};
+      image.src=row.photo;
+    } else $('fallback').hidden=false;
+  }
+}
+function step(n) {scene.selectedIndex=(scene.selectedIndex+keys.length+n)%keys.length;render()}
+$('prev').onclick=()=>step(-1);
+$('next').onclick=()=>step(1);
+for(const control of document.querySelectorAll('input,select')) control.onchange=render;
+document.addEventListener('keydown',e=>{
+  if(e.target===scene) return;
+  if(e.key==='ArrowLeft') step(-1);
+  if(e.key==='ArrowRight') step(1);
+});
+render();
+</script>
+</html>

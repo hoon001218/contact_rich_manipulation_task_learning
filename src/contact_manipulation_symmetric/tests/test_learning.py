@@ -42,7 +42,7 @@ from contact_manipulation_symmetric.config.ur5e.agents.model import (
 )
 from contact_manipulation_symmetric.config.ur5e.agents.model import ModelCfg, _masked_softmax
 from contact_manipulation_symmetric.config.ur5e.agents.ppo import (
-    ACTION_CONTRACT, load_checkpoint, prepare_inference_checkpoint,
+    ACTION_CONTRACT, load_checkpoint, prepare_inference_checkpoint, validate_resume_spaces,
 )
 from contact_manipulation_symmetric.mdp.observations import SI_200_8_RANGES, SI_200_8_RESOLUTION
 from contact_manipulation_symmetric.mdp.events import SensorMonitoringLogger, TensorboardSensorMonitor
@@ -62,6 +62,13 @@ def observation(cfg: ModelCfg, batch: int = 3) -> torch.Tensor:
     history[..., 37:54] = torch.randint(0, 2, (batch, cfg.history_steps, 17)).float()
     if cfg.history_steps > 1:
         history[-1, 1:] = 0
+    if cfg.max_spaces:
+        spaces = torch.zeros(batch, cfg.max_spaces, 9)
+        spaces[..., :3] = torch.randn(batch, cfg.max_spaces, 3) * .2
+        spaces[..., 4] = .12
+        spaces[..., 6] = .05
+        spaces[:, -1] = 0
+        return torch.cat((geometry.flatten(1), spaces.flatten(1), history.flatten(1)), dim=-1)
     return pack(geometry, history)
 
 
@@ -867,7 +874,7 @@ class NativeLearningTests(unittest.TestCase):
                        if isinstance(node, ast.AnnAssign) and node.target.id == "model_cfg")
         self.assertEqual(readout.func.id, "ModelCfg")
         self.assertEqual({keyword.arg: ast.literal_eval(keyword.value) for keyword in readout.keywords},
-                         {"scene_readout": "attention"})
+                         {"scene_readout": "attention", "max_spaces": 6})
         # Scene features keep their ReLU contract; only the native heads use ELU.
         self.assertEqual(actor["hidden_dims"], [256, 128])
         self.assertEqual(actor["activation"], "elu")
@@ -1280,9 +1287,10 @@ class NativeLearningTests(unittest.TestCase):
                 source = OnPolicyRunner(env, deepcopy(cfg), log_dir=None, device="cpu")
                 saved = deepcopy(source.alg.save())
                 saved.update(iter=4, infos={"readout": readout})
-                if readout == "full":
-                    # Both extra states from existing checkpoints lack this key.
-                    for group in ("actor_state_dict", "critic_state_dict"):
+                for group in ("actor_state_dict", "critic_state_dict"):
+                    # Native models from before the space graph have no capacity field.
+                    saved[group]["_extra_state"]["model_cfg"].pop("max_spaces")
+                    if readout == "full":
                         saved[group]["_extra_state"]["model_cfg"].pop("scene_readout")
                 path = Path(directory) / f"{readout}.pt"
                 torch.save(saved, path)
@@ -1291,7 +1299,14 @@ class NativeLearningTests(unittest.TestCase):
                 agent = SimpleNamespace(obs_groups=deepcopy(current["obs_groups"]),
                                         actor=SimpleNamespace(**deepcopy(current["actor"])),
                                         critic=SimpleNamespace(**deepcopy(current["critic"])))
-                checkpoint = prepare_inference_checkpoint(agent, path)
+                env_cfg = SimpleNamespace(max_spaces=6)
+                checkpoint = prepare_inference_checkpoint(agent, path, env_cfg=env_cfg)
+                self.assertEqual(env_cfg.max_spaces, 0)
+                self.assertEqual(agent.actor.model_cfg["max_spaces"], 0)
+                self.assertEqual(agent.critic.model_cfg["max_spaces"], 0)
+                validate_resume_spaces(checkpoint, 0)
+                with self.assertRaisesRegex(ValueError, "env.max_spaces=0"):
+                    validate_resume_spaces(checkpoint, 6)
                 self.assertEqual(agent.actor.model_cfg["scene_readout"], readout)
                 self.assertEqual(agent.critic.model_cfg["scene_readout"], readout)
                 current.update(actor=vars(agent.actor), critic=vars(agent.critic), obs_groups=agent.obs_groups)
@@ -1311,6 +1326,42 @@ class NativeLearningTests(unittest.TestCase):
                     resumed = OnPolicyRunner(env, deepcopy(cfg), log_dir=None, device="cpu")
                     load_checkpoint(resumed, path, checkpoint=checkpoint)
                     self.assertEqual(resumed.alg.actor.cfg.scene_readout, "full")
+
+    def test_space_checkpoint_syncs_observations_before_playback_and_checks_resume(self):
+        model_cfg = ModelCfg(max_spaces=6, scene_readout="attention")
+        env = SmallVectorEnv(model_cfg)
+        self.assertEqual(env.initial.shape[-1], 286)
+        with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
+            source = OnPolicyRunner(env, runner_config(model_cfg), log_dir=None, device="cpu")
+            saved = deepcopy(source.alg.save())
+            saved.update(iter=11, infos={})
+            path = Path(directory) / "space.pt"
+            torch.save(saved, path)
+            current = runner_config(replace(model_cfg, max_spaces=0))
+            agent = SimpleNamespace(actor=SimpleNamespace(**current["actor"]),
+                                    critic=SimpleNamespace(**current["critic"]))
+            env_cfg = SimpleNamespace(max_spaces=0)
+            checkpoint = prepare_inference_checkpoint(agent, path, env_cfg=env_cfg)
+            self.assertEqual(env_cfg.max_spaces, 6)
+            self.assertEqual(agent.actor.model_cfg, asdict(model_cfg))
+            self.assertEqual(agent.critic.model_cfg, asdict(model_cfg))
+            validate_resume_spaces(checkpoint, 6)
+            with self.assertRaisesRegex(ValueError, "env.max_spaces=6"):
+                validate_resume_spaces(checkpoint, 0)
+            current.update(actor=vars(agent.actor), critic=vars(agent.critic), obs_groups=agent.obs_groups)
+            for inference in (True, False):
+                restored = OnPolicyRunner(env, deepcopy(current), log_dir=None, device="cpu")
+                load_checkpoint(restored, path, inference=inference, checkpoint=checkpoint)
+                self.assertEqual(restored.current_learning_iteration, 11)
+                with torch.no_grad():
+                    for role in ("actor", "critic"):
+                        obs = env.get_observations()
+                        torch.testing.assert_close(getattr(restored.alg, role)(obs),
+                                                   getattr(source.alg, role)(obs), rtol=0, atol=0)
+            saved["critic_state_dict"]["_extra_state"]["model_cfg"]["max_spaces"] = 0
+            torch.save(saved, path)
+            with self.assertRaisesRegex(ValueError, "space observation widths"):
+                prepare_inference_checkpoint(agent, path, env_cfg=env_cfg)
 
     def test_cross_readout_resume_rejects_before_actor_or_critic_weights_change(self):
         for readout in ("full", "attention"):

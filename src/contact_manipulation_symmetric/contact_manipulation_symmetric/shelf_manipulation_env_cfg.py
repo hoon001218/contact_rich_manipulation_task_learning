@@ -48,11 +48,11 @@ class ActionsCfg:
 
 @configclass
 class ObservationsCfg:
-    """Identical 232D actor/critic observations, with independent model weights."""
+    """Identical 286D observations for A, or 232D with object-only geometry."""
 
     @configclass
     class PolicyCfg(ObservationGroupCfg):
-        """Ordered terms: cached vision 100D, current sample 66D, previous sample 66D."""
+        """Ordered terms: objects + optional spaces, current 66D, previous 66D."""
 
         initial_scene = ObservationTermCfg(func=mdp.initial_scene_geometry)
         current = ObservationTermCfg(func=mdp.current_robot_sample)
@@ -263,6 +263,9 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     )
     robot_start: RobotStartRules = RobotStartRules()
     initial_vision: InitialVisionCfg = InitialVisionCfg()
+    # A: 10 observed OBBs + 6 initial spaces in one graph. Set to 0 for the
+    # original 232D object-only policy, including the original GNN and critic.
+    max_spaces: int = 6
     # Staggered fixed-view surface queries; 0 restores reset-only Actor vision.
     actor_vision_update_interval: int = 0
     # Score the generated destination patches and their reserved front corridors.
@@ -290,6 +293,8 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     episode_length_s: float = 8.0
 
     def __post_init__(self):
+        if type(self.max_spaces) is not int or self.max_spaces not in (0, 6):
+            raise ValueError("max_spaces must be 0 (objects only) or 6 (object-space graph).")
         for name in ("transition_cuda_graph", "support_cuda_graph", "robot_start_cuda_graph", "dynamic_parking",
                      "relocation_include_front_corridors", "access_region_to_back_wall"):
             if not isinstance(getattr(self, name), bool):

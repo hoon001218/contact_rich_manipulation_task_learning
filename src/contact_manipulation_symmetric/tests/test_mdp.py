@@ -148,6 +148,16 @@ class InitialGeometryTests(unittest.TestCase):
 
 
 class DynamicObservationTests(unittest.TestCase):
+    def test_space_center_translates_but_half_edges_only_rotate_and_padding_stays_zero(self):
+        spaces = torch.zeros(1, 6, 9)
+        spaces[0, 0] = torch.tensor([1.1, 2.2, 3.3, 0., .12, 0., .08, 0., 0.])
+        q = 2 ** -.5
+        wrist = torch.tensor([[1., 2., 3., q, 0., 0., q]])
+        transformed = obs.spaces_in_eef_frame(spaces, wrist)
+        expected = torch.tensor([.2, -.1, .3, .12, 0., 0., 0., -.08, 0.])
+        torch.testing.assert_close(transformed[0, 0], expected)
+        self.assertEqual(int(transformed[0, 1:].count_nonzero()), 0)
+
     def values(self, batch=3):
         tcp = torch.zeros((batch, 7))
         tcp[:, 3] = 1.0
@@ -5675,6 +5685,29 @@ class NativeAdapterTests(unittest.TestCase):
             env._contact_mdp.geometry_b, env._contact_mdp.geometry_valid, env._contact_mdp.tcp_pose_b
         ))
 
+    def test_initial_spaces_are_symmetric_and_refresh_only_for_reset_rows(self):
+        env, _, _ = native_fixture()
+        env.cfg.max_spaces = 6
+        spaces = env.task_scene_data.spaces_b = torch.zeros(3, 6, 9)
+        spaces[:, 0] = torch.tensor([-.7, .1, .1, 0., .12, 0., .08, 0., 0.])
+        self.assertEqual(obs.policy_observation(env).shape, (3, 286))
+        task.reset_task(env)
+        env.common_step_counter = 1
+        packed = obs.policy_observation(env).clone()
+        self.assertEqual(obs.initial_scene_geometry(env).shape, (3, 154))
+        expected = obs.spaces_in_eef_frame(spaces, env._contact_mdp.tcp_pose_b)
+        torch.testing.assert_close(packed[:, 100:154], expected.flatten(1))
+        torch.testing.assert_close(packed[:, 154:220], obs.current_robot_sample(env))
+        torch.testing.assert_close(packed[:, 220:], obs.previous_robot_sample(env))
+        torch.testing.assert_close(obs.critic_observation(env), packed)
+        spaces[:, 0, 1] += .2
+        task.reset_task(env, torch.tensor([1]))
+        after = obs.policy_observation(env)
+        torch.testing.assert_close(after[[0, 2]], packed[[0, 2]])
+        self.assertFalse(torch.equal(after[1, 100:154], packed[1, 100:154]))
+        torch.testing.assert_close(obs.critic_observation(env), after)
+        torch.testing.assert_close(env.extras["terminal_observation"], packed)
+
     def test_critic_uses_actor_fitted_geometry_and_ignores_privileged_cache(self):
         env, _, _ = native_fixture()
         probe = obs.critic_scene_geometry(env)
@@ -8438,6 +8471,9 @@ class EpisodeResetTests(unittest.TestCase):
         import json
         import tempfile
         env, template, sample = self.shared_fixture()
+        template.spaces_b = torch.zeros(1, 6, 9)
+        template.spaces_b[0, 0] = torch.tensor([-.7, .1, .1, 0., .12, 0., .08, 0., 0.])
+        env.task_scene_data.spaces_b = torch.zeros(5, 6, 9)
         env._episode_reset.shared_template, env._episode_reset.shared_sample = template, sample
         env._episode_reset.next_scene_step = 400
         before = {field.name: getattr(template, field.name).clone() for field in dataclasses.fields(template)}
@@ -8470,6 +8506,8 @@ class EpisodeResetTests(unittest.TestCase):
         self.assertIs(env._episode_reset.shared_sample, sample)
         self.assertEqual(env._episode_reset.pending_reset_metrics['Reset/robot_start_fallback_count'], 2.)
         self.assertEqual(env._episode_reset.pending_reset_metrics['Reset/robot_start_fallback_fraction'], 1.)
+        torch.testing.assert_close(env.task_scene_data.spaces_b[[4, 1]], template.spaces_b.expand(2, -1, -1))
+        self.assertEqual(int(env.task_scene_data.spaces_b[[0, 2, 3]].count_nonzero()), 0)
         for field, expected in before.items():
             torch.testing.assert_close(getattr(template, field), expected, rtol=0, atol=0)
 

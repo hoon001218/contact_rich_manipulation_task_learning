@@ -33,7 +33,7 @@ from isaaclab.utils.math import convert_quat, matrix_from_quat
 from ..config.object_pool import MAX_ACTIVE_OBJECTS, MIN_ACTIVE_ASSET_TYPES, MIN_ACTIVE_OBJECTS
 from .observations import (
     SI_200_8_RANGES, SI_200_8_RESOLUTION, ROBOT_SAMPLE_DIM, calibrate_wrench,
-    dynamic_sample, geometry_in_eef_frame, pack_policy_observation, prepare_initial_geometry,
+    dynamic_sample, geometry_in_eef_frame, spaces_in_eef_frame, pack_policy_observation, prepare_initial_geometry,
     quat_apply, quat_conjugate, quat_mul, self_motion_wrench, action_input_limits,
 )
 from .rewards import clearance_quality, object_motion_cost, singularity_margin
@@ -556,7 +556,7 @@ class TaskState:
     """Cached actor vision and independently tracked reset-time critic objects."""
 
     def __init__(self, num_envs, device, cfg, dt, *, dtype=torch.float32, step=0, termination_cfg=None,
-                 active_capacity=None, actor_vision_update_interval=0, support_cuda_graph=True):
+                 active_capacity=None, actor_vision_update_interval=0, support_cuda_graph=True, max_spaces=0):
         cfg.__post_init__()
         if not math.isfinite(dt) or dt <= 0:
             raise ValueError("step_dt must be finite and positive.")
@@ -583,6 +583,7 @@ class TaskState:
             return torch.zeros(shape, device=device, dtype=kind)
         self.geometry_b = zeros(n, observed, 10)
         self.geometry_valid = zeros(n, observed, kind=torch.bool)
+        self.spaces_b = zeros(n, max_spaces, 9) if max_spaces else None
         # Fixed phase buckets avoid per-step nonzero()/GPU-to-host row selection.
         self.actor_vision_update_interval = actor_vision_update_interval
         self.actor_vision_groups = (tuple(torch.arange(phase, n, actor_vision_update_interval,
@@ -656,10 +657,17 @@ class TaskState:
         self.blocker_overlap = zeros(n)
         self.singularity_margin = zeros(n)
 
+    def pack_observation(self, ids=slice(None)):
+        """Use the same object/space layout for policy, critic, partial reset and terminal rows."""
+        tcp = self.tcp_pose_b[ids]
+        geometry = geometry_in_eef_frame(self.geometry_b[ids], self.geometry_valid[ids], tcp)
+        spaces = spaces_in_eef_frame(self.spaces_b[ids], tcp) if self.spaces_b is not None else None
+        return pack_policy_observation(geometry, self.history[ids], spaces)
+
     @torch.no_grad()
     def reset(self, ids, batch, *, geometry_b, geometry_valid, active, target, blocker,
               access_region, workspace_bounds, shelf_top, ceiling, shelf_local_corners,
-              step, batch_is_selected=False, critic_source_indices=None):
+              step, batch_is_selected=False, critic_source_indices=None, spaces_b=None):
         """Commit selected rows after physical reset and accepted initial vision.
 
         By default all inputs have a full-environment leading dimension. With
@@ -673,6 +681,10 @@ class TaskState:
         if self.ready and step != self.last_step:
             raise RuntimeError("Evaluate the completed transition before resetting episode state.")
         rows = slice(None) if batch_is_selected else ids
+        if self.spaces_b is not None:
+            if spaces_b is None:
+                raise ValueError("Initial space observations are required when max_spaces is enabled.")
+            self.spaces_b[ids] = spaces_b[rows]
         for name, value in (("geometry_b", geometry_b), ("geometry_valid", geometry_valid),
                             ("active", active), ("target", target), ("blocker", blocker),
                             ("access_region", access_region), ("workspace_bounds", workspace_bounds),
@@ -758,12 +770,10 @@ class TaskState:
         # Build a new tensor: extras may still reference the previous episode's
         # final observation. Unreset rows retain exactly the same measurements.
         if self.observation is None:
-            geometry = geometry_in_eef_frame(self.geometry_b, self.geometry_valid, self.tcp_pose_b)
-            self.observation = pack_policy_observation(geometry, self.history)
+            self.observation = self.pack_observation()
         else:
-            geometry = geometry_in_eef_frame(self.geometry_b[ids], self.geometry_valid[ids], self.tcp_pose_b[ids])
             observation = self.observation.clone()
-            observation[ids] = pack_policy_observation(geometry, self.history[ids])
+            observation[ids] = self.pack_observation(ids)
             self.observation = observation
         self.last_step = step
 
@@ -972,6 +982,7 @@ class SceneBatch:
     relocation_regions: torch.Tensor | None = None  # N,K,V,2, environment-local XY
     relocation_vertex_counts: torch.Tensor | None = None  # N,K
     relocation_valid: torch.Tensor | None = None  # N,K
+    spaces_b: torch.Tensor | None = None  # N,6,9 visible initial spaces in robot base, independent of reward regions
 
 
 @dataclass
@@ -1233,6 +1244,7 @@ def _ensure_state(env):
                                      step=env.common_step_counter,
                                      termination_cfg=getattr(env.cfg, "terminations", None),
                                      active_capacity=_active_object_capacity(env),
+                                     max_spaces=getattr(env.cfg, "max_spaces", 0),
                                      actor_vision_update_interval=getattr(env.cfg, "actor_vision_update_interval", 0),
                                      support_cuda_graph=getattr(env.cfg, "support_cuda_graph", True))
     # Diagnostic toggles also apply to an already initialized environment.
@@ -1321,6 +1333,12 @@ def _validate_reset_data(env, scene, ids):
         value = getattr(scene, name)
         if value.shape != shape or value.device != device or (dtype is not None and value.dtype != dtype):
             raise ValueError(f"SceneBatch.{name} requires shape {shape}, dtype {dtype}, device {device}.")
+    expected_spaces = env._contact_mdp.spaces_b
+    if expected_spaces is not None:
+        spaces = scene.spaces_b
+        if (spaces is None or spaces.shape != expected_spaces.shape or spaces.device != device
+                or spaces.dtype != expected_spaces.dtype or not bool(torch.isfinite(spaces[ids]).all())):
+            raise ValueError("SceneBatch.spaces_b must contain finite initial space observations for every row.")
     for name, width in (("lower", 3), ("upper", 3), ("upright", 4)):
         value = getattr(scene, name)
         if value.ndim != 2 or value.shape[-1] != width or value.device != device:
@@ -1554,6 +1572,7 @@ def _prepare_reset_geometry(scene, ids):
     critic_sources = torch.where(valid, matches.long().argmax(-1), -1)
     return SimpleNamespace(object_ids=selected, local_center=center, local_corners=corners,
                            upright=scene.upright[selected], active=active, target=target, blocker=blocker,
+                           spaces_b=scene.spaces_b[ids] if scene.spaces_b is not None else None,
                            geometry=geometry, valid=valid, critic_source_indices=critic_sources)
 
 
@@ -1635,6 +1654,7 @@ def reset_task(env, env_ids=None):
         metrics["Task_Rate/valid_success"] = state.completed_totals[1] / state.completed_totals[0].clamp_min(1)
         runtime.pending_reset_metrics = metrics
     state.reset(ids, initial, geometry_b=expand(prepared.geometry), geometry_valid=expand(prepared.valid),
+                spaces_b=expand(prepared.spaces_b) if prepared.spaces_b is not None else None,
                 critic_source_indices=expand(prepared.critic_source_indices),
                 active=expand(prepared.active), target=expand(prepared.target), blocker=expand(prepared.blocker),
                 access_region=scene.access_region[ids],
@@ -1728,8 +1748,7 @@ def get_task_state(env):
             monitor.record(batch)
         # Native env resets after reward/done. Preserve the final observation
         # here for the learner's timeout bootstrap, before any reset.
-        geometry = geometry_in_eef_frame(state.geometry_b, state.geometry_valid, state.tcp_pose_b)
-        state.observation = pack_policy_observation(geometry, state.history)
+        state.observation = state.pack_observation()
         env.extras["terminal_observation"] = state.observation
         env.extras["terminated"] = ((state.success & state.success_enabled) | state.failure).clone()
         env.extras["terminal_env_ids"] = state.empty_env_ids
@@ -7114,6 +7133,7 @@ class EpisodeBatch:
     camera_pose: torch.Tensor        # M,7; world frame (shared template: env-local), wxyz
     camera_intrinsics: torch.Tensor  # M,3,3
     seeds: torch.Tensor              # M; reproducible per-environment episode seed
+    spaces_b: torch.Tensor | None = None  # M,6,9 initial spaces in robot base
 
 
 def pack_object_states(default_state, sample, lower, upper, upright):
@@ -7221,6 +7241,7 @@ def _initialize_episode_reset(env):
         target_id=torch.zeros(n, device=env.device, dtype=torch.long),
         blocker_id=torch.ones(n, device=env.device, dtype=torch.long),
         geometry_b=torch.zeros((n, o, 10), device=env.device),
+        spaces_b=lower.new_zeros((n, env.cfg.max_spaces, 9)) if getattr(env.cfg, "max_spaces", 0) else None,
         geometry_valid=torch.zeros((n, o), device=env.device, dtype=torch.bool),
         observed_ids=torch.full((n, o), -1, device=env.device, dtype=torch.long),
         lower=lower, upper=upper, upright=upright,
@@ -8852,6 +8873,7 @@ def _build_episode_batch(env, runtime, ids, *, scene_generation=None):
         blocker_id=torch.tensor([-1 if role[1] is None else role[1] for role in roles], device=env.device),
         access_region=default.new_zeros((m, 4)), joint_positions=torch.zeros_like(saved[1]),
         geometry_b=default.new_zeros((m, observation_capacity, 10)),
+        spaces_b=default.new_zeros((m, env.cfg.max_spaces, 9)) if getattr(env.cfg, "max_spaces", 0) else None,
         geometry_valid=torch.zeros((m, observation_capacity), device=env.device, dtype=torch.bool),
         observed_ids=torch.full((m, observation_capacity), -1, device=env.device, dtype=torch.long),
         robot_regions=default.new_zeros((m, 6)), robot_tcp=default.new_zeros((m, 3)),
@@ -9009,6 +9031,8 @@ def _build_episode_batch(env, runtime, ids, *, scene_generation=None):
                 accepted = set(accepted_rows)
                 if accepted_rows:
                     accepted_ids = torch.tensor(accepted_rows, device=env.device, dtype=torch.long)
+                    if batch.spaces_b is not None:
+                        batch.spaces_b[accepted_ids] = torch.stack([s.spaces_b for s in accepted_snapshots])
                     for name, source in (("geometry_b", "geometry_b"), ("geometry_valid", "valid"),
                                          ("observed_ids", "observed_ids"), ("camera_pose", "camera_pose_w"),
                                          ("camera_intrinsics", "intrinsics")):
@@ -9077,6 +9101,8 @@ def apply_episode_batch(env, ids, batch):
     runtime.mdp_reset_scene = None
     for name in ("object_ids", "target_id", "blocker_id", "geometry_b", "geometry_valid", "observed_ids"):
         getattr(scene, name)[ids] = getattr(batch, name)
+    if batch.spaces_b is not None:
+        scene.spaces_b[ids] = batch.spaces_b
     # Evaluation-only extension: preserve the sampled scene, frozen vision,
     # collision-checked starts, and shared template across all partial resets.
     access_region = batch.access_region
@@ -9102,8 +9128,8 @@ def _shared_reset_batch(env, runtime, ids, template, sample):
     count = ids.numel()
     # Layout/vision are read-only inputs to the native writers. Materialize only
     # fields changed below; those writers copy the remaining broadcast views.
-    batch = EpisodeBatch(**{f.name: getattr(template, f.name).expand(
-        count, *getattr(template, f.name).shape[1:]) for f in fields(EpisodeBatch)})
+    batch = EpisodeBatch(**{f.name: value.expand(count, *value.shape[1:]) for f in fields(EpisodeBatch)
+                            if (value := getattr(template, f.name)) is not None})
     for name in ("camera_pose", "joint_positions", "robot_regions", "robot_tcp"):
         setattr(batch, name, getattr(batch, name).clone())
     batch.camera_pose[:, :3] += env.scene.env_origins[ids]

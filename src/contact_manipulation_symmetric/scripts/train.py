@@ -61,7 +61,7 @@ from isaaclab_tasks.utils import get_checkpoint_path
 from isaaclab_tasks.utils.hydra import hydra_task_config
 
 import contact_manipulation_symmetric  # Register the local task after AppLauncher.
-from contact_manipulation_symmetric.config.ur5e.agents.ppo import load_checkpoint
+from contact_manipulation_symmetric.config.ur5e.agents.ppo import load_checkpoint, validate_resume_spaces
 from contact_manipulation_symmetric.mdp.curriculums import (
     object_count_range, prepare_scene_layout, scene_object_count_curriculum,
 )
@@ -109,11 +109,13 @@ def sync_time_penalty_curriculum(env, env_cfg, *, completed_iterations=0, num_st
     manager.compute()
 
 
-def checkpoint_completed_iterations(path):
+def checkpoint_completed_iterations(path, *, max_spaces=None):
     """Read the native clock before the initial reset, without allocating on GPU."""
     if path is None:
         return 0
     checkpoint = torch.load(path, map_location="cpu", weights_only=False)
+    if max_spaces is not None:
+        validate_resume_spaces(checkpoint, max_spaces)
     iteration = checkpoint.get("iter")
     if isinstance(iteration, bool) or not isinstance(iteration, int) or iteration < 0:
         raise ValueError("Resume checkpoint must contain a nonnegative native 'iter' integer.")
@@ -179,7 +181,10 @@ def main(env_cfg, agent_cfg):
     log_dir = log_root / run_name
     resume_path = (get_checkpoint_path(str(log_root), agent_cfg.load_run, agent_cfg.load_checkpoint)
                    if agent_cfg.resume else None)
-    resume_completed = checkpoint_completed_iterations(resume_path)
+    # A single environment switch controls the two independently trained graphs.
+    for model in (agent_cfg.actor, agent_cfg.critic):
+        model.model_cfg["max_spaces"] = env_cfg.max_spaces
+    resume_completed = checkpoint_completed_iterations(resume_path, max_spaces=env_cfg.max_spaces)
     prepare_scene_layout(env_cfg, agent_cfg, completed_iterations=resume_completed, training=True)
     parking = "dynamic with gravity compensation" if env_cfg.dynamic_parking else "kinematic"
     print(f"[INFO] Unused object parking: {parking}", flush=True)

@@ -30,6 +30,7 @@ def _model_contract(settings):
     settings = deepcopy(dict(settings))
     # Do not infer an old checkpoint's architecture from the training preset.
     settings.setdefault("scene_readout", "full")
+    settings.setdefault("max_spaces", 0)
     return asdict(ModelCfg(**settings))
 
 
@@ -136,7 +137,17 @@ def _check_critic_before_load(checkpoint, critic, *, inference):
         raise ValueError("Checkpoint critic weight layout differs from this critic; start a new training run.")
 
 
-def prepare_inference_checkpoint(agent_cfg, path):
+def validate_resume_spaces(checkpoint, max_spaces):
+    """Check the input width before creating the simulator on a training resume."""
+    saved = _actor_contract(checkpoint)["model_cfg"]["max_spaces"]
+    if saved != max_spaces:
+        raise ValueError(
+            f"Resume checkpoint requires env.max_spaces={saved}, configured {max_spaces}. "
+            "Use the saved setting to resume or start a new run to change the graph."
+        )
+
+
+def prepare_inference_checkpoint(agent_cfg, path, *, env_cfg=None):
     """Restore checkpoint model settings before constructing the playback runner.
 
     PPO hyperparameters stay at the current baseline: only the actor and critic
@@ -145,12 +156,17 @@ def prepare_inference_checkpoint(agent_cfg, path):
     """
     checkpoint = torch.load(path, map_location="cpu", weights_only=False)
     contract = _actor_contract(checkpoint)
+    critic = _critic_settings(checkpoint)
+    max_spaces = contract["model_cfg"]["max_spaces"]
+    if critic.get("model_cfg", {}).get("max_spaces", 0) != max_spaces:
+        raise ValueError("Checkpoint actor and critic use different space observation widths.")
     agent_cfg.actor.model_cfg = deepcopy(contract["model_cfg"])
     for name in _MODEL_SETTINGS:
         if name not in contract["actor_model"]:
             raise ValueError(f"Checkpoint actor setting is missing: {name}.")
         setattr(agent_cfg.actor, name, deepcopy(contract["actor_model"][name]))
-    critic = _critic_settings(checkpoint)
+    if env_cfg is not None:
+        env_cfg.max_spaces = max_spaces
     if critic["class_name"] == "MLPModel":
         # Configclass serialization uses instance fields. Remove graph-specific
         # kwargs rather than passing them into the old native MLP constructor.

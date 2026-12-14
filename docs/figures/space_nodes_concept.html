@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Blocker 크기에 따라 달라지는 공간 그래프</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#142f43;background:#edf2f4;font:16px/1.5 system-ui,"Noto Sans CJK KR",sans-serif;word-break:keep-all}
+main{max-width:1120px;margin:auto;padding:24px}
+header,.tools,.setting,.key,.legend{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
+header,.setting{justify-content:space-between}
+h1{font-size:clamp(21px,3vw,29px);margin:0;letter-spacing:-1px}
+p{margin:4px 0;color:#485f73;font-size:14px}
+.card{margin-top:17px;background:white;border:1px solid #cfdbe1;border-radius:16px;overflow:hidden}
+.tools{padding:14px 20px;justify-content:space-between;border-bottom:1px solid #e1e9ed}
+button{font:inherit;font-weight:600;border:1px solid #beced7;border-radius:8px;background:white;color:#244861;padding:6px 15px;cursor:pointer}
+button[aria-pressed=true]{color:white;background:#173d57;border-color:#173d57}
+input{accent-color:#146968;vertical-align:middle;cursor:pointer}
+.key,.legend{font-size:14px;color:#344e60}
+.legend{gap:18px;justify-content:center;margin:-5px 10px 12px}
+.dot{width:12px;height:12px;display:inline-block;margin-right:6px;border-radius:3px;vertical-align:0}
+svg{display:block;width:100%;height:auto}
+svg text{font-family:system-ui,"Noto Sans CJK KR",sans-serif;font-weight:650}
+.rules{background:#f5f9fa;display:grid;grid-template-columns:1fr 1fr 1fr;gap:26px;padding:15px 24px;border-top:1px solid #dde8ed}
+.rules label,.rules output,.rules strong{font-weight:650}
+.rules input{width:100%;margin:8px 0 0}
+output,.rules strong{font-variant-numeric:tabular-nums;color:#086e67}
+.note{margin:13px 0 0;font-size:14px;color:#4a6375}
+details{margin-top:14px;padding:14px 18px;background:white;border-radius:12px;border:1px solid #cfdbe1}
+summary{cursor:pointer;font-weight:650}
+table{margin-top:10px;border-collapse:collapse;width:100%;text-align:center;font-variant-numeric:tabular-nums;font-size:14px}
+td,th{border-bottom:1px solid #e2e7e9;padding:6px 3px}th{color:#385369}
+@media(max-width:750px){main{padding:10px}.tools,.rules{padding:12px}.rules{grid-template-columns:1fr;gap:9px}.legend{font-size:12px;gap:10px}.key{gap:7px}button{padding:4px 10px}}
+</style>
+<main>
+ <header>
+  <div><h1>Blocker 중심이 지나갈 수 있는 공간</h1>
+   <p>선반 평면 910 × 400 mm · 고정된 물체 방향 · 전체 형상을 아는 가상 배치</p></div>
+  <strong id="state" aria-live="polite"></strong>
+ </header>
+ <section class="card">
+  <div class="tools">
+   <div class="key" id="modes"><button data-gap="295">직행</button><button data-gap="160">앞쪽 우회</button><button data-gap="50">통과 불가</button></div>
+   <div class="key"><label><input type="checkbox" id="zones" checked> 공간 노드</label><label><input type="checkbox" id="route" checked> 이동 예시</label></div>
+  </div>
+  <svg id="plan" viewBox="0 0 1050 578" role="img" aria-label="선반 위 물체, Blocker 중심이 놓일 수 있는 구역, 구역을 연결하는 통로"></svg>
+  <div class="legend">
+   <span><i class="dot" style="background:#97a8b5"></i>주변 물체</span>
+   <span><i class="dot" style="background:#b9e5dc"></i>연결된 중심 영역</span>
+   <span><i class="dot" style="background:#e5dcf7"></i>분리된 중심 영역</span>
+   <span><i class="dot" style="background:#eceef0"></i>중심 배치 불가</span>
+  </div>
+  <div class="rules">
+   <div><div class="setting"><label for="gap">선반 앞쪽 빈 폭</label><output id="g" for="gap"></output></div>
+    <input type="range" id="gap" min="30" max="295" step="5" value="160"></div>
+   <div><div class="setting"><label for="size">Blocker 전후 길이</label><output id="d" for="size"></output></div>
+    <input type="range" id="size" min="50" max="120" step="5" value="70"></div>
+   <div><div class="setting">중심이 통과할 수 있는 폭<strong id="width"></strong></div><p id="equation"></p></div>
+  </div>
+ </section>
+ <p class="note">S1에서 S3로 이동하는 예시다. 다른 물체와 닿지 않으려면 연결부에 여유가 필요하다. 점선은 설명용이며 정책에 입력하지 않는다.</p>
+ <details open>
+  <summary>노드와 엣지의 기하 정보</summary>
+  <p>선반 왼쪽 안쪽 모서리에서 오른쪽으로 u, 앞쪽으로 v가 증가한다. 단위는 mm다. B의 중심은 (415, 205), 가로 폭은 80이다.</p>
+  <table>
+   <thead><tr><th>구분</th><th>가로 구간 u</th><th>전후 구간 v</th><th>중심 (u, v)</th><th>크기 또는 통과 폭</th></tr></thead>
+   <tbody id="values"></tbody>
+  </table>
+  <p>이 예시에서 두 엣지는 구역의 세로 경계에 놓인다. 가로 구간이 한 점이므로 통과 폭은 전후 구간의 길이와 같다.</p>
+ </details>
+</main>
+<script>
+const el = id => document.getElementById(id);
+const box = (x,y,w,h,fill,extra='') => `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fill}" ${extra}/>`;
+const txt = (x,y,s,c='#2a455a',size=16) => `<text x="${x}" y="${y}" fill="${c}" font-size="${size}" dominant-baseline="central" text-anchor="middle">${s}</text>`;
+const line = (x,y,X,Y,c,w=2,extra='') => `<line x1="${x}" y1="${y}" x2="${X}" y2="${Y}" stroke="${c}" stroke-width="${w}" ${extra}/>`;
+const ink='#16384d', teal='#07625f', lilac='#7359a5', red='#b33a31';
+function draw() {
+  // Shelf coordinates in mm, u to the right and v toward the front edge.
+  // The moving box is 80 mm wide. Clearance is computed in center coordinates.
+  const gap=+el('gap').value, d=+el('size').value, h=d/2, end=400-gap;
+  const low=end+h, high=400-h, w=Math.max(0,high-low);
+  const open=w>0, direct=low<205, turn=direct?205:(low+high)/2;
+  const zones=el('zones').checked, route=el('route').checked;
+  const mode=!open?'통과 불가':direct?'직행':'앞쪽 우회';
+  el('state').textContent='S1 → S3　'+mode;
+  el('state').style.color=open?teal:red;
+  for(const button of document.querySelectorAll('button'))
+    button.setAttribute('aria-pressed', String(button.textContent===mode));
+  el('g').textContent=gap+' mm'; el('d').textContent=d+' mm';
+  el('width').textContent=w+' mm'; el('width').style.color=open?teal:red;
+  el('equation').textContent=open?`${gap} − ${d} = ${w} mm`:gap===d?'여유가 없어 연결되지 않음':`빈 폭이 물체보다 ${d-gap} mm 작음`;
+  function row(label,a,b,c,e,valid=true){
+    if(!valid) return `<tr><th>${label}</th><td colspan="4">${a===b?'연결 없음':'중심 배치 불가'}</td></tr>`;
+    return `<tr><th>${label}</th><td>${a===b?a:a+' ~ '+b}</td><td>${c} ~ ${e}</td><td>(${(a+b)/2}, ${(c+e)/2})</td><td>${a===b?e-c:(b-a)+' × '+(e-c)}</td></tr>`;
+  }
+  el('values').innerHTML=row('S1',330,520,105+h,high)+row('S2',520,730,low,high,open)
+    +row('S3',730,870,h,high)+row('E12',520,520,low,high,open)+row('E23',730,730,low,high,open);
+  let s=`<defs><marker id="tip" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4" markerHeight="4" orient="auto"><path d="M0 0 L10 5 L0 10Z" fill="${ink}"/></marker></defs>`;
+  s+=txt(525,20,'선반 안쪽','#657889',14)+'<g transform="translate(70,42)">';
+  s+=box(0,0,910,400,zones?'#eceef0':'#fcfcfa');
+  if(zones){
+    s+=box(330,105+h,190,high-105-h,'#c5ebe6');
+    if(open) s+=box(520,low,210,w,'#89d5c8');
+    s+=box(730,h,140,high-h,open?'#c5ebe6':'#e5dcf7');
+    if(open) for(const u of [520,730]) s+=line(u,low,u,high,teal,5);
+  }
+  for(const [x,y,dx,dy] of [[0,0,150,180],[0,184,150,216],[154,0,136,250],[154,254,136,146],[560,0,130,end]])
+    s+=box(x,y,dx,dy,'#97a8b5','rx="5"');
+  s+=box(340,15,150,90,'#316598','rx="5"')+txt(415,60,'Target','white',18);
+  if(zones){
+    s+=txt(375,high-24,'S1',teal,20)+txt(800,h+24,'S3',open?teal:lilac,20);
+    if(open && w>52) s+=txt(625,high-19,'S2',teal,19);
+    if(!open) s+=txt(625,end+gap/2,'연결 끊김',red,15);
+  }
+  const mid=end/2;
+  s+=txt(625,mid-12,'주변 물체','white',15)+txt(625,mid+12,'130 × '+end,'white',14);
+  if(route && open) {
+    s+=box(760,205-h,80,d,'#ffffff70',`stroke="${ink}" stroke-width="2" stroke-dasharray="5 4" rx="4"`);
+    s+=`<path d="${direct?'M415 205 H800':'M415 205 V'+turn+' H800 V205'}" fill="none" stroke="${ink}" stroke-width="4" stroke-dasharray="9 6" stroke-linejoin="round" marker-end="url(#tip)"/>`;
+  }
+  s+=box(375,205-h,80,d,'#df8128','stroke="#9c4b14" stroke-width="1.5" rx="4"')+txt(415,205,'B','white',20);
+  s+=box(0,0,910,400,'none',`stroke="${ink}" stroke-width="2.5"`);
+  s+='</g>'+txt(525,461,'선반 앞쪽','#657889',14);
+  // Graph edges are connections between regions, not straight-line trajectories.
+  for(const [i,x] of [260,525].entries()){
+    s+=line(x,532,x+265,532,open?teal:'#adb7c0',2.5,open?'':'stroke-dasharray="5 6"');
+    s+=txt(x+132.5,509,open?`E${i+1}${i+2} · ${w} mm`:'연결 없음',open?teal:red,16);
+  }
+  for(const [i,x] of [260,525,790].entries()){
+    const c=open||!i?teal:i===2?lilac:'#8495a2';
+    s+=`<circle cx="${x}" cy="532" r="27" fill="${c}"/>`+txt(x,532,!open&&i===1?'×':'S'+(i+1),'white',18);
+  }
+  el('plan').innerHTML=s;
+}
+for(const control of document.querySelectorAll('input')) control.oninput=draw;
+for(const button of document.querySelectorAll('button')) button.onclick=()=>{
+  el('size').value=70; el('gap').value=button.dataset.gap; draw();
+};
+draw();
+</script>
+</html>

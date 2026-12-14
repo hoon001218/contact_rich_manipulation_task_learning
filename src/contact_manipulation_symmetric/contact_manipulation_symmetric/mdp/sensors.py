@@ -93,6 +93,7 @@ class VisionSnapshot:
     visible_fractions: tuple[float, float] | None  # None for observation-only capture.
     pixel_counts: tuple[tuple[int, int], tuple[int, int]] | None
     attempts: int
+    spaces_b: torch.Tensor | None = None  # [max_spaces,9] initial rectangles in robot base, zero padded.
 
     @property
     def valid(self):
@@ -1080,6 +1081,35 @@ class InitialVisionSensor:
         from contextlib import nullcontext
         return nullcontext()  # No renderer, visibility edits or physics stepping.
 
+    def _initial_spaces(self, request, depth, intrinsics, eye, rotation, root, inverse_root, geometry):
+        """Use the same initial rays and observed Blocker as the object graph.
+
+        Called only while constructing initial snapshots. Shared scenes do this
+        once for env_0. Neither partial resets nor scheduled tensor observations
+        run the CPU partitioner. Eye and root have already had env origin removed.
+        """
+        capacity = getattr(self.env.cfg, "max_spaces", 0)
+        if not capacity:
+            return None
+        from ..initial_free_space import ShelfGrid, detect_free_space, select_space_nodes
+
+        # The role slots in _fit_observation are fixed. An unseen Blocker is
+        # zero padded, so it cannot supply an area or a distance tie-breaker.
+        blocker = geometry[1]
+        center = root + quat_apply(quat_conjugate(inverse_root), blocker[:3])
+        observed = torch.cat((center[:2], blocker[7:9])).cpu().numpy()
+        if not np.isfinite(observed).all() or (observed[2:] <= 0).any():
+            return geometry.new_zeros(capacity, 9)
+        bounds = request['workspace_bounds']
+        grid = ShelfGrid(x_range=bounds[:2], y_range=bounds[2:], top=request['shelf_top'])
+        camera = torch.cat((eye, rotation)).cpu().numpy()
+        space = detect_free_space(depth.cpu().numpy(), intrinsics.cpu().numpy(), camera, grid=grid)
+        nodes = select_space_nodes(space, observed[:2], float(observed[2]) * float(observed[3]), capacity=capacity)
+        local = torch.as_tensor(nodes, device=geometry.device, dtype=geometry.dtype)
+        # Translate only non-padding centers. Both half-axis vectors just rotate.
+        local[:, :3] = torch.where(local[:, 4:5] > 0, local[:, :3] - root, 0.)
+        return quat_apply(inverse_root, local.reshape(-1, 3)).reshape_as(local)
+
     @torch.no_grad()
     def capture(self, env_id, active_ids, target_id, blocker_id, workspace_bounds,
                 shelf_top, *, seed, object_paths=None, retain_images=False, camera_pose=None):
@@ -1148,7 +1178,9 @@ class InitialVisionSensor:
         return [VisionSnapshot(geometry[row], valid[row], observed[row], None,
             depth[row].reshape(height, width, 1) if retain_images else None,
             (labels[row, :, None] == roles[row]).reshape(height, width, 2) if retain_images else None,
-            cameras[row], intrinsics.clone(), None, None, 1) for row in range(len(ids))]
+            cameras[row], intrinsics.clone(), None, None, 1,
+            spaces_b=self._initial_spaces(requests[row], depth[row].reshape(height, width), intrinsics,
+                eyes[row], rotations[row], roots[row], inverse[row], geometry[row])) for row in range(len(ids))]
 
     @torch.no_grad()
     def observe_tensors(self, env_ids, active_ids, roles, camera_poses, *, object_poses=None, root_poses=None):
@@ -1762,7 +1794,10 @@ class InitialVisionSensor:
                 best_depth[row].reshape(cfg.ray_height, cfg.ray_width, 1) if retain_images else None,
                 (best_labels[row, :, None] == roles[row]).reshape(cfg.ray_height, cfg.ray_width, 2) if retain_images else None,
                 cameras[row], self.intrinsics.clone(), tuple(detail[:2]),
-                ((int(detail[2]), int(detail[3])), (int(detail[4]), int(detail[5]))), views) if passed else None)
+                ((int(detail[2]), int(detail[3])), (int(detail[4]), int(detail[5]))), views,
+                spaces_b=self._initial_spaces(requests[row], best_depth[row].reshape(cfg.ray_height, cfg.ray_width),
+                    self.intrinsics, selected_eyes[row], selected_rotations[row], roots[row], inverse[row],
+                    geometry[row])) if passed else None)
         return results
 
     def _trace(self, poses, active_ids, eyes, orientations, roles, *, observation_only=False):
@@ -1904,7 +1939,10 @@ class InitialVisionSensor:
                     outputs[row] = (geometry[index], valid[index], observed[index],
                         depth[index].reshape(cfg.ray_height, cfg.ray_width, 1) if retain_images else None,
                         (labels[index, :, None] == roles[row]).reshape(cfg.ray_height, cfg.ray_width, 2)
-                        if retain_images else None, camera_poses[index], next_attempt[row] + first[slot] + 1)
+                        if retain_images else None, camera_poses[index], next_attempt[row] + first[slot] + 1,
+                        self._initial_spaces(requests[row], depth[index].reshape(cfg.ray_height, cfg.ray_width),
+                            self.intrinsics, eyes[index], orientation[index], roots[row], inverse_roots[row],
+                            geometry[index]))
             remaining = []
             for slot, row in enumerate(pending):
                 next_attempt[row] += candidates_per_env
@@ -1931,9 +1969,9 @@ class InitialVisionSensor:
                 framed=(bool(detail[6]), bool(detail[7])), failure_counts=counts,
                 max_visible_fractions=tuple(detail[18:20])))
             if output is not None:
-                geometry, valid, observed, depth, masks, camera, attempt = output
+                geometry, valid, observed, depth, masks, camera, attempt, spaces = output
                 summary = summaries[row]
                 results[row] = VisionSnapshot(geometry, valid, observed, None, depth, masks, camera,
                     self.intrinsics.clone(), tuple(summary[:2]),
-                    ((int(summary[2]), int(summary[3])), (int(summary[4]), int(summary[5]))), attempt)
+                    ((int(summary[2]), int(summary[3])), (int(summary[4]), int(summary[5]))), attempt, spaces_b=spaces)
         return results

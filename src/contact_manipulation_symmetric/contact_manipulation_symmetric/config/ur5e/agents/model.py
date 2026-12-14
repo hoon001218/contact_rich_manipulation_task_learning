@@ -113,6 +113,8 @@ class ModelCfg:
     # Legacy checkpoints omitted this field and used the full 320D readout.
     # The training runner explicitly selects attention-only for the new trial.
     scene_readout: str = "full"
+    # Absent in object-only checkpoints. The A preset supplies six 9D spaces.
+    max_spaces: int = 0
 
     def __post_init__(self):
         if self.activation != "relu":
@@ -129,6 +131,8 @@ class ModelCfg:
             raise ValueError("The MDP contract requires current/previous history (2) and 12 action channels.")
         if self.max_objects < 2:
             raise ValueError("At least two object slots are required for target and blocker.")
+        if type(self.max_spaces) is not int or self.max_spaces not in (0, 6):
+            raise ValueError("max_spaces must be 0 (objects only) or 6 (object-space graph).")
         if self.observation_layout != "fixed_roles_v1":
             raise ValueError("observation_layout must use fixed_roles_v1 with target/blocker slots 0/1.")
         if self.node_features != 10:
@@ -138,7 +142,7 @@ class ModelCfg:
 
     @property
     def observation_dim(self) -> int:
-        return self.max_objects * self.node_features + self.history_steps * self.step_features
+        return self.max_objects * self.node_features + self.max_spaces * 9 + self.history_steps * self.step_features
 
     @property
     def scene_dim(self) -> int:
@@ -153,18 +157,20 @@ class PolicyMasks:
     roles: Tensor
     history_valid: Tensor
     tactile_valid: Tensor
+    space_valid: Tensor | None = None
 
 
-def _split_observation(observation: Tensor, cfg: ModelCfg) -> tuple[Tensor, Tensor]:
+def _split_observation(observation: Tensor, cfg: ModelCfg) -> tuple[Tensor, Tensor, Tensor]:
     if observation.ndim < 1 or observation.shape[-1] != cfg.observation_dim:
         width = observation.shape[-1] if observation.ndim else 0
         raise ValueError(f"Expected observation width {cfg.observation_dim}, got {width}.")
-    geometry, history = observation.split(
-        (cfg.max_objects * 10, cfg.history_steps * cfg.step_features), dim=-1,
+    geometry, spaces, history = observation.split(
+        (cfg.max_objects * 10, cfg.max_spaces * 9, cfg.history_steps * cfg.step_features), dim=-1,
     )
     leading = observation.shape[:-1]
     return (
         geometry.reshape(*leading, cfg.max_objects, 10),
+        spaces.reshape(*leading, cfg.max_spaces, 9),
         history.reshape(*leading, cfg.history_steps, cfg.step_features),
     )
 
@@ -179,7 +185,7 @@ def build_policy_masks(observation: Tensor, cfg: ModelCfg) -> PolicyMasks:
     represent target and blocker; their selectors remain false if the reserved
     slots are unobserved. Later slots represent ordinary observed objects.
     """
-    geometry, history = _split_observation(observation, cfg)
+    geometry, spaces, history = _split_observation(observation, cfg)
     object_valid = (
         torch.isfinite(geometry).all(-1)
         & (geometry[..., 7:10] > 0).all(-1)
@@ -195,7 +201,14 @@ def build_policy_masks(observation: Tensor, cfg: ModelCfg) -> PolicyMasks:
     )
     tactile = history[..., 37:54]
     tactile_valid = history_valid[..., None] & ((tactile == 0) | (tactile == 1))
-    return PolicyMasks(object_valid, roles, history_valid, tactile_valid)
+    space_valid = None
+    if cfg.max_spaces:
+        space_valid = (
+            torch.isfinite(spaces).all(-1)
+            & (spaces[..., 3:6].square().sum(-1) > 1e-12)
+            & (spaces[..., 6:9].square().sum(-1) > 1e-12)
+        )
+    return PolicyMasks(object_valid, roles, history_valid, tactile_valid, space_valid)
 
 
 def _masked_mean(values: Tensor, mask: Tensor) -> Tensor:
@@ -208,6 +221,37 @@ def _masked_softmax(scores: Tensor, mask: Tensor) -> Tensor:
     scores = scores.masked_fill(~mask, torch.finfo(scores.dtype).min)
     weights = torch.softmax(scores, dim=-1) * mask.to(scores.dtype)
     return weights / weights.sum(-1, keepdim=True).clamp_min(torch.finfo(scores.dtype).eps)
+
+
+def _object_messages(message, hidden, spatial, edges, degree):
+    """Apply the original edge MLP to object pairs, sharing the optimized reduction."""
+    width = hidden.shape[-1]
+    weight, bias = message[0].weight, message[0].bias
+    relation = F.linear(spatial, weight[:, 2 * width:])
+    receivers = F.linear(hidden, weight[:, :width], bias) - relation
+    senders = F.linear(hidden, weight[:, width:2 * width]) + relation
+    aggregated = _edge_mean(receivers, senders, edges, degree)
+    # Linear(mean(messages)) == mean(Linear(messages)): apply the
+    # second affine map once per node, instead of once per edge.
+    # Empty neighborhoods must not acquire the affine bias.
+    aggregated = message[2](aggregated) * (degree > 0)
+    return aggregated
+
+
+def _scene_readout(module, hidden, valid, roles):
+    """Two object-conditioned queries attend to all valid nodes in this graph."""
+    target = _masked_mean(hidden, valid & roles[..., 0])
+    blocker = _masked_mean(hidden, valid & roles[..., 1])
+    queries = module.role_queries(torch.cat((target, blocker), dim=-1)).reshape(*target.shape[:-1], 2, module.width)
+    scores = torch.matmul(queries, module.keys(hidden).transpose(-2, -1)) / math.sqrt(module.width)
+    attention = _masked_softmax(scores, valid[..., None, :].expand_as(scores))
+    contextual = torch.matmul(attention, module.values(hidden)).flatten(-2)
+    if module.scene_readout == "attention":
+        # Both role queries still use Target/Blocker features. Only the
+        # direct readout paths are omitted; GNN and attention are unchanged.
+        return contextual
+    # Preserved baseline: Target64 + Blocker64 + context128 + global64.
+    return torch.cat((target, blocker, contextual, _masked_mean(hidden, valid)), dim=-1)
 
 
 class SceneGraphEncoder(nn.Module):
@@ -244,28 +288,9 @@ class SceneGraphEncoder(nn.Module):
         # Native rollout/PPO split B into bounded chunks outside this encoder.
         spatial = torch.cat((geometry[..., :3], geometry[..., 7:10]), dim=-1)
         for message, update in zip(self.messages, self.updates):
-            weight, bias = message[0].weight, message[0].bias
-            relation = F.linear(spatial, weight[:, 2 * self.width:])
-            receivers = F.linear(hidden, weight[:, :self.width], bias) - relation
-            senders = F.linear(hidden, weight[:, self.width:2 * self.width]) + relation
-            aggregated = _edge_mean(receivers, senders, edges, degree)
-            # Linear(mean(messages)) == mean(Linear(messages)): apply the
-            # second affine map once per node, instead of once per edge.
-            # Empty neighborhoods must not acquire the affine bias.
-            aggregated = message[2](aggregated) * (degree > 0)
+            aggregated = _object_messages(message, hidden, spatial, edges, degree)
             hidden = (hidden + update(torch.cat((hidden, aggregated), dim=-1))) * valid[..., None]
-        target = _masked_mean(hidden, valid & roles[..., 0])
-        blocker = _masked_mean(hidden, valid & roles[..., 1])
-        queries = self.role_queries(torch.cat((target, blocker), dim=-1)).reshape(*target.shape[:-1], 2, self.width)
-        scores = torch.matmul(queries, self.keys(hidden).transpose(-2, -1)) / math.sqrt(self.width)
-        attention = _masked_softmax(scores, valid[..., None, :].expand_as(scores))
-        contextual = torch.matmul(attention, self.values(hidden)).flatten(-2)
-        if self.scene_readout == "attention":
-            # Both role queries still use Target/Blocker features. Only the
-            # direct readout paths are omitted; GNN and attention are unchanged.
-            return contextual
-        # Preserved baseline: Target64 + Blocker64 + context128 + global64.
-        return torch.cat((target, blocker, contextual, _masked_mean(hidden, valid)), dim=-1)
+        return _scene_readout(self, hidden, valid, roles)
 
 
 class ContactManipulationEncoder(nn.Module):
@@ -274,10 +299,15 @@ class ContactManipulationEncoder(nn.Module):
     def __init__(self, cfg: ModelCfg | None = None):
         super().__init__()
         self.cfg = cfg or ModelCfg()
-        self.scene_encoder = SceneGraphEncoder(self.cfg)
+        if self.cfg.max_spaces:
+            from .space_graph import SpaceGraphEncoder
+
+            self.scene_encoder = SpaceGraphEncoder(self.cfg)
+        else:
+            self.scene_encoder = SceneGraphEncoder(self.cfg)
 
     def _split(self, observation: Tensor) -> tuple[Tensor, Tensor]:
-        geometry, history = _split_observation(observation, self.cfg)
+        geometry, _, history = _split_observation(observation, self.cfg)
         return (
             geometry.reshape(-1, self.cfg.max_objects, 10),
             history.reshape(-1, self.cfg.history_steps, self.cfg.step_features),
@@ -304,7 +334,7 @@ class ContactManipulationEncoder(nn.Module):
         self, observation: Tensor, *, masks: PolicyMasks, history: Tensor | None = None,
     ) -> Tensor:
         leading = observation.shape[:-1]
-        geometry, _ = self._split(observation)
+        geometry, spaces, _ = _split_observation(observation, self.cfg)
         expected_shapes = (
             (*leading, self.cfg.max_objects), (*leading, self.cfg.max_objects, 2),
             (*leading, self.cfg.history_steps), (*leading, self.cfg.history_steps, 17),
@@ -313,8 +343,19 @@ class ContactManipulationEncoder(nn.Module):
         for value, shape in zip(values, expected_shapes):
             if value.dtype != torch.bool or tuple(value.shape) != shape or value.device != observation.device:
                 raise ValueError(f"Policy masks must be Boolean tensors on the observation device with shape {shape}.")
-        scene = self.scene_encoder(geometry, masks.object_valid.reshape(-1, self.cfg.max_objects),
-                                   masks.roles.reshape(-1, self.cfg.max_objects, 2))
+        graph_inputs = (
+            geometry.reshape(-1, self.cfg.max_objects, 10),
+            masks.object_valid.reshape(-1, self.cfg.max_objects),
+            masks.roles.reshape(-1, self.cfg.max_objects, 2),
+        )
+        if self.cfg.max_spaces:
+            if (masks.space_valid is None or masks.space_valid.dtype != torch.bool
+                    or masks.space_valid.shape != spaces.shape[:-1] or masks.space_valid.device != observation.device):
+                raise ValueError("Space masks must match the space observations.")
+            scene = self.scene_encoder(*graph_inputs, spaces.reshape(-1, self.cfg.max_spaces, 9),
+                                       masks.space_valid.reshape(-1, self.cfg.max_spaces))
+        else:
+            scene = self.scene_encoder(*graph_inputs)
         # Keep both 66D samples in order; there is no learned history encoder.
         values = self.history_input(observation, masks=masks, history=history).reshape(scene.shape[0], -1)
         return torch.cat((scene, values), dim=-1).reshape(*leading, self.cfg.scene_dim + values.shape[-1])

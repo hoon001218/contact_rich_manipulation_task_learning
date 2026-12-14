@@ -16,7 +16,8 @@ import torch
 from isaaclab.utils.math import quat_apply as _lab_quat_apply, quat_conjugate, quat_mul as _lab_quat_mul, quat_unique
 
 __all__ = [
-    "prepare_initial_geometry", "select_initial_geometry_indices", "geometry_in_eef_frame", "pack_policy_observation",
+    "prepare_initial_geometry", "select_initial_geometry_indices", "geometry_in_eef_frame", "spaces_in_eef_frame",
+    "pack_policy_observation",
     "dynamic_sample", "calibrate_wrench", "self_motion_wrench", "wrench_action_limits", "action_input_limits",
     "policy_observation", "initial_scene_geometry", "critic_observation", "critic_scene_geometry",
     "current_robot_sample", "previous_robot_sample",
@@ -163,17 +164,29 @@ def geometry_in_eef_frame(
     return torch.where(valid[..., None], transformed, 0.0)
 
 
-def pack_policy_observation(geometry_eef: torch.Tensor, history: torch.Tensor) -> torch.Tensor:
-    """Concatenate preordered/padded geometry and newest-first [N, 2, 66] history.
+def spaces_in_eef_frame(spaces_b: torch.Tensor, tcp_pose_b: torch.Tensor) -> torch.Tensor:
+    """Transform centers as points and the two half-edges as vectors, preserving zero padding."""
+    center, width, depth = spaces_b.split(3, dim=-1)
+    valid = width.ne(0).any(-1) & depth.ne(0).any(-1)
+    vectors = torch.stack((center - tcp_pose_b[:, None, :3], width, depth), dim=-2)
+    rotated = quat_apply(quat_conjugate(tcp_pose_b[:, None, None, 3:]), vectors)
+    return torch.where(valid[..., None], rotated.flatten(-2), 0.)
 
-    The producer zeroes missing geometry/history before this operation. There
-    are no mask or role channels. With 10 geometry slots the result is 232D.
-    """
+
+def pack_policy_observation(
+    geometry_eef: torch.Tensor, history: torch.Tensor, spaces_eef: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Pack objects, optional initial spaces, then newest-first robot history."""
     if geometry_eef.ndim != 3 or geometry_eef.shape[-1] != 10:
         raise ValueError("Geometry must have shape [N, M, 10].")
     if history.shape != (geometry_eef.shape[0], 2, ROBOT_SAMPLE_DIM):
         raise ValueError("History must contain current and previous samples with shape [N, 2, 66].")
-    return torch.cat((geometry_eef.flatten(1), history.flatten(1)), dim=-1)
+    parts = [geometry_eef.flatten(1)]
+    if spaces_eef is not None:
+        if spaces_eef.shape != (geometry_eef.shape[0], 6, 9):
+            raise ValueError("Expected six initial space slots of nine features each.")
+        parts.append(spaces_eef.flatten(1))
+    return torch.cat((*parts, history.flatten(1)), dim=-1)
 
 
 def self_motion_wrench(masses, inertias, com_position, body_rotation, com_acceleration,
@@ -272,14 +285,13 @@ def policy_observation(env, *, refresh_vision=True) -> torch.Tensor:
     if refresh_vision:
         refresh_actor_vision(env, state)
     if state.observation is None:
-        geometry = geometry_in_eef_frame(state.geometry_b, state.geometry_valid, state.tcp_pose_b)
-        state.observation = pack_policy_observation(geometry, state.history)
+        state.observation = state.pack_observation()
     return state.observation
 
 
 def initial_scene_geometry(env) -> torch.Tensor:
-    """Latest scheduled visible geometry in the current EEF; roles first."""
-    return policy_observation(env)[:, :100]
+    """Observed OBBs and optional initial spaces in the current EEF frame."""
+    return policy_observation(env)[:, :-2 * ROBOT_SAMPLE_DIM]
 
 
 def critic_observation(env) -> torch.Tensor:
@@ -294,9 +306,9 @@ def critic_scene_geometry(env) -> torch.Tensor:
 
 def current_robot_sample(env) -> torch.Tensor:
     """Current robot, SI-200-8 F/T reaction, tactile and action measurements."""
-    return policy_observation(env, refresh_vision=False)[:, 100:100 + ROBOT_SAMPLE_DIM]
+    return policy_observation(env, refresh_vision=False)[:, -2 * ROBOT_SAMPLE_DIM:-ROBOT_SAMPLE_DIM]
 
 
 def previous_robot_sample(env) -> torch.Tensor:
     """Previous completed sample, zeroed for rows beginning a new episode."""
-    return policy_observation(env, refresh_vision=False)[:, 100 + ROBOT_SAMPLE_DIM:100 + 2 * ROBOT_SAMPLE_DIM]
+    return policy_observation(env, refresh_vision=False)[:, -ROBOT_SAMPLE_DIM:]

@@ -81,6 +81,7 @@ def load_configs():
     class ModelCfg:
         marker: str = "unchanged graph encoder"
         scene_readout: str = "full"
+        max_spaces: int = 0
 
     @configclass
     class TermCfg:
@@ -143,6 +144,10 @@ class ExperimentConfigurationTests(unittest.TestCase):
 
     def test_balanced_sparse_start_is_the_training_default(self):
         cfg = self.baseline_env()
+        runner = self.baseline_runner()
+        self.assertEqual(cfg.max_spaces, 6)
+        self.assertEqual(runner.actor.model_cfg["max_spaces"], cfg.max_spaces)
+        self.assertEqual(runner.critic.model_cfg["max_spaces"], cfg.max_spaces)
         self.assertEqual(cfg.scene_layout_mode, "main")
         self.assertIs(cfg.dynamic_parking, True)
         self.assertEqual(cfg.layout_two_object_warmup_iterations, 0)
