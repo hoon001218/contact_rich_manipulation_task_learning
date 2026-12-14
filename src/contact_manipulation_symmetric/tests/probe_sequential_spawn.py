@@ -193,8 +193,10 @@ def run():
         return sample,proposals,states,active,slots
     def commit(data,show_robot=False):
         sample,proposed,states,active,slots=tensors(data)
-        objects.set_active_objects(active,env_ids=ids)
+        objects.set_active_objects(active,env_ids=ids,dynamic_parking=cfg.dynamic_parking)
         objects.write_object_state_to_sim(states)
+        if cfg.dynamic_parking:
+            objects.refresh_parking(ids,env.sim.cfg.gravity)
         env.sim.forward()
         chosen=set(data['active_ids'])
         for i,p in enumerate(paths):visible(p,i in chosen)

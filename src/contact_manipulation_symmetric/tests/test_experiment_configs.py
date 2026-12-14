@@ -144,6 +144,7 @@ class ExperimentConfigurationTests(unittest.TestCase):
     def test_balanced_sparse_start_is_the_training_default(self):
         cfg = self.baseline_env()
         self.assertEqual(cfg.scene_layout_mode, "main")
+        self.assertIs(cfg.dynamic_parking, True)
         self.assertEqual(cfg.layout_two_object_warmup_iterations, 0)
         self.assertEqual(cfg.layout_initial_neighbor_range, (5, 7))
         self.assertEqual((cfg.layout_curriculum_start_iteration, cfg.layout_curriculum_end_iteration), (5000, 15000))

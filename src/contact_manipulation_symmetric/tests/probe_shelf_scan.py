@@ -32,11 +32,14 @@ def scan(args):
     name = 'Isaac-Contact-Manipulation-Symmetric-UR5e-v0'
     cfg = load_cfg_from_registry(name, 'env_cfg_entry_point')
     cfg.seed, cfg.scene.num_envs, cfg.sim.device = args.seed, args.num_envs, args.device
+    if args.kinematic_parking:
+        cfg.dynamic_parking = False
     cfg.tensorboard_sensor_monitor = False
     cfg.sim.render_interval = 2**31 - 1
     cur.prepare_scene_layout(cfg, SimpleNamespace(num_steps_per_env=36), completed_iterations=0, training=True)
     assert cfg.scene_layout_mode == 'main' and cfg.target_asset is None and cfg.blocker_asset is None
-    out = args.output.resolve()
+    mode = 'dynamic' if cfg.dynamic_parking else 'kinematic'
+    out = (args.output or ROOT / f'outputs/contact_manipulation_symmetric/drop_scan_{mode}_seed{args.seed}').resolve()
     folder = out / 'scenes'
     folder.mkdir(parents=True, exist_ok=True)
     def path(g):
@@ -74,6 +77,7 @@ def scan(args):
         report = dict(seed=args.seed, envs=n, dt=cfg.sim.dt, period=length, steps=20, rollout=36,
                       bits=bits, gap=env.spawn_rules.spawn_height_offset,
                       mode=cfg.scene_layout_mode, max_objects=env.spawn_rules.max_objects,
+                      dynamic_parking=cfg.dynamic_parking, pool_size=objects.num_objects,
                       device=torch.cuda.get_device_name(), torch=torch.__version__)
         manifest = out / 'manifest.json'
         if manifest.exists():
@@ -119,16 +123,24 @@ def scan(args):
                 friction.func(env, ids, **friction.params)
             times.append(time.monotonic())
             # Fetch both rigid body views before and after each physics tick.
-            history, panels = [], []
+            history, panels, parking_errors = [], [], []
+            parking_xyz = states[..., :3] + origins[:, None]
             for step in range(21):
                 if step:
+                    # This probe bypasses InteractiveScene.write_data_to_sim().
+                    objects.write_data_to_sim()
                     env.sim.step(render=False)
-                history.append(objects.reshape_view_to_data(objects.root_physx_view.get_transforms())[:, active])
+                transforms = objects.reshape_view_to_data(objects.root_physx_view.get_transforms())
+                history.append(transforms[:, active])
+                drift = (transforms[..., :3] - parking_xyz).norm(dim=-1)
+                parking_errors.append(drift.masked_fill(mask, 0.).amax())
                 panels.append(shelf.root_physx_view.get_transforms().clone())
             objects.update(dt=.2)
             shelf.update(dt=.2)
             robot.update(dt=.2)
             poses = torch.stack(history)
+            parking_error = torch.stack(parking_errors).amax()
+            assert torch.isfinite(parking_error)
             xyz = poses[..., :3]
             panels = torch.stack(panels)
             assert robot.root_physx_view.get_root_transforms()[:, 2].min().item() > 5.
@@ -152,7 +164,7 @@ def scan(args):
             arrays = dict(generation=gen, scan_start=first, slots=slots, assets=[rt.specs[x].asset_name for x in slots],
                 roles=['target','blocker'] + ['neighbor']*(len(slots)-2), new=new,
                 min_z=min_z, max_drop=descent, peak_xy=xy, shelf_drop=shelf_drop, shelf_shift=shelf_shift,
-                pose_error=error, bad_env=bad_env, xyz=xyz[:,bad], expected=expected[bad],
+                pose_error=error, parking_error=parking_error, bad_env=bad_env, xyz=xyz[:,bad], expected=expected[bad],
                 shelf=panels[:,bad], origin=origins[bad], rotation=poses[:,bad,:,3:],
                 layout_pose=states[0,active,:7], shelf_expected=shelf_state[bad,:7],
                 buckets=friction.func.last_bucket_ids[:,slots].to(torch.uint8),
@@ -169,6 +181,7 @@ def scan(args):
                 repeat, boards = [], []
                 for step in range(21):
                     if step:
+                        objects.write_data_to_sim()
                         env.sim.step(render=False)
                     repeat.append(objects.reshape_view_to_data(objects.root_physx_view.get_transforms())[bad_env][:,active,:3])
                     boards.append(shelf.root_physx_view.get_transforms()[bad_env])
@@ -197,7 +210,8 @@ if __name__ == '__main__':
     parser.add_argument('--num_envs', type=int, default=1024)
     parser.add_argument('--start', type=int, default=450)
     parser.add_argument('--end', type=int, default=1500, help="First generation not inspected")
-    parser.add_argument('--output', type=Path, default=ROOT / 'outputs/contact_manipulation_symmetric/drop_scan_seed42')
+    parser.add_argument('--kinematic-parking', action='store_true', help='Use the previous shared kinematic switch.')
+    parser.add_argument('--output', type=Path)
     AppLauncher.add_app_launcher_args(parser)
     args = parser.parse_args()
     assert 0 <= args.start < args.end

@@ -1554,13 +1554,15 @@ class FlatBoxUsdCfg(sim_utils.UsdFileCfg):
 
 
 class TaskObjectPool(RigidObjectCollection):
-    """Keep GPU actors; exclude shared-layout spares from dynamics."""
+    """Keep all actors and park unused slots with countergravity or legacy kinematics."""
 
     def __init__(self, cfg):
         self.parked_mask: torch.Tensor | None = None
         self._active_pattern: torch.Tensor | None = None
         self._active_flags: tuple[bool, ...] | None = None
         self._activation_attributes = None
+        self._dynamic_parking: bool | None = None
+        self._countergravity: torch.Tensor | None = None
         super().__init__(cfg)
 
     def write_object_link_pose_to_sim(self, object_pose, env_ids=None, object_ids=None) -> None:
@@ -1568,27 +1570,47 @@ class TaskObjectPool(RigidObjectCollection):
         # Installed SDK does not invalidate the separate COM-pose cache on writes.
         self._data._object_com_pose_w.timestamp = -1.0
 
-    def set_active_objects(self, active: torch.Tensor, env_ids=None) -> None:
-        """Commit a shared mask before pose writes; partial resets cannot change it.
-
-        Public USD flags preserve actor/GPU indices, unlike simulation OFF/ON.
-        Changes affect all inherited environments, so only a full reset may
-        change the mask. The usual partial reset never edits USD or flushes it.
-        """
+    def set_active_objects(self, active: torch.Tensor, env_ids=None, *, dynamic_parking: bool = False) -> None:
+        """Commit one shared mask before pose writes. Choose the parking mode once per run."""
         if env_ids is not None and len(env_ids) == 0:
             return
         ids = self._ALL_ENV_INDICES if env_ids is None else env_ids
         if active.dtype != torch.bool or active.shape != (len(ids), self.num_objects):
             raise ValueError("Object activity must be a boolean (selected environments, pool objects) tensor.")
+        if self._dynamic_parking is not None and self._dynamic_parking != dynamic_parking:
+            raise ValueError("Changing dynamic_parking requires a new environment.")
         if self._active_pattern is not None and torch.equal(active, self._active_pattern.expand_as(active)):
             return
         if len(ids) != self.num_instances or not torch.equal(ids.sort().values, self._ALL_ENV_INDICES):
             raise ValueError("Only a full shared-scene reset may change object activity.")
         if not torch.equal(active, active[:1].expand_as(active)):
             raise ValueError("All environments must share the same active object mask.")
+        if not dynamic_parking:
+            self._apply_kinematic_flags(active[0])
+        self._dynamic_parking = dynamic_parking
+        self._active_pattern = active[0].clone()
+        self.parked_mask[:] = ~self._active_pattern
+
+    def refresh_parking(self, env_ids: torch.Tensor, gravity) -> None:
+        """Restore permanent COM forces for the reset rows after writing their new poses."""
+        if not self._dynamic_parking or len(env_ids) == 0:
+            return
+        if self._countergravity is None:
+            # Pool masses and scene gravity are fixed throughout a run.
+            masses = self.data.default_mass.to(self.device)
+            self._countergravity = -masses * torch.as_tensor(gravity, device=self.device, dtype=masses.dtype)
+        # Native reset clears selected rows. Invalidate the composer's link frames
+        # also for repeated pose writes at one timestamp, without touching other rows.
+        composer = self.permanent_wrench_composer
+        composer.reset(env_ids)
+        forces = self._countergravity[env_ids] * self.parked_mask[env_ids, :, None]
+        composer.set_forces_and_torques(forces=forces, env_ids=env_ids, is_global=True)
+
+    def _apply_kinematic_flags(self, pattern: torch.Tensor) -> None:
+        """Legacy path. Flush shared USD changes before writing any new dynamic poses."""
         if self._activation_attributes is None:
             self._cache_activation_attributes()
-        flags = tuple(active[0].cpu().tolist())
+        flags = tuple(pattern.cpu().tolist())
         old_flags = self._active_flags or (True,) * self.num_objects
         changed = [index for index, (old, new) in enumerate(zip(old_flags, flags)) if old != new]
         if changed:
@@ -1610,8 +1632,6 @@ class TaskObjectPool(RigidObjectCollection):
                 self.write_object_state_to_sim(previous_state)
                 raise
         self._active_flags = flags
-        self._active_pattern = active[0].clone()
-        self.parked_mask[:] = ~self._active_pattern
 
     def _cache_activation_attributes(self) -> None:
         """Resolve editable body roots without touching shared mesh prototypes."""

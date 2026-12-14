@@ -30,7 +30,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--task", default="Isaac-Contact-Manipulation-Symmetric-UR5e-v0")
 parser.add_argument("--agent", default="rsl_rl_cfg_entry_point")
 parser.add_argument("--num_envs", type=int, default=None)
-parser.add_argument("--seed", type=int, default=None)
+parser.add_argument("--seed", type=int, default=-1)
 parser.add_argument("--max_iterations", type=int, default=None)
 parser.add_argument("--video", action="store_true")
 parser.add_argument("--video_length", type=int, default=200)
@@ -181,6 +181,8 @@ def main(env_cfg, agent_cfg):
                    if agent_cfg.resume else None)
     resume_completed = checkpoint_completed_iterations(resume_path)
     prepare_scene_layout(env_cfg, agent_cfg, completed_iterations=resume_completed, training=True)
+    parking = "dynamic with gravity compensation" if env_cfg.dynamic_parking else "kinematic"
+    print(f"[INFO] Unused object parking: {parking}", flush=True)
     object_count_phase = None
     if env_cfg.scene_layout_mode == "rollback":
         object_count_phase = prepare_scene_object_curriculum(

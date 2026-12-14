@@ -54,12 +54,31 @@ Manager의 dt1회 적용·snapshot·부분 reset은 유지한다. 이전 signed/
 두 모드 모두 기본 배치 상한은 Target과 Blocker를 포함해 15개다.
 환경마다 학습 물체 10종을 5개씩 총 50개 준비하며, 정책의 물체 관측은 최대 10개로 유지한다.
 기존 15–25개 배치와 80개 물체 풀을 재현하려면 당시의 배치 모드를 선택하고
-실행 명령 앞에 `CONTACT_MANIPULATION_NUM_OBJECTS=25`를 붙인다.
+실행 명령 앞에 `CONTACT_MANIPULATION_NUM_OBJECTS=25`를 붙인다. 대기 물체를 키네마틱으로
+전환했던 실험이라면 명령 끝에 `env.dynamic_parking=false`도 붙인다.
 
 ```bash
 ./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --num_envs 1024 --headless
 ./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --num_envs 1024 --headless env.scene_layout_mode=rollback
 ```
+
+### 대기 물체의 중력 상쇄
+
+학습과 재생에서 `env.dynamic_parking=true`가 기본값이다. 모든 물체는 Dynamic 상태를 유지한다.
+선반에 놓지 않은 물체만 기존 공중 대기 위치에서 질량중심에 중력과 크기가 같고 방향이 반대인 힘을 받는다.
+선반에 놓인 물체의 상쇄력은 0이다. 부분 리셋에서는 해당 환경의 상쇄력만 복원한다.
+기존 Kinematic 방식은 명령 끝에 `env.dynamic_parking=false`를 추가해 선택한다.
+물체 배치 규칙과 대기 방식은 독립적으로 지정할 수 있다.
+
+로봇 접촉 없이 각 배치의 첫 200 ms를 비교하려면 아래 명령을 실행한다.
+두 결과는 별도 디렉터리에 저장되며 `parking_error`는 대기 물체의 최대 위치 오차(m)다.
+
+```bash
+./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/tests/probe_shelf_scan.py --headless --num_envs 1024 --seed 42 --start 0 --end 30
+./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/tests/probe_shelf_scan.py --headless --num_envs 1024 --seed 42 --start 0 --end 30 --kinematic-parking
+```
+
+### 물체 수 증가 일정
 
 | 완료한 iteration | `main`의 배치 | 쉬움 / 중간 / 어려움 |
 |---|---|---|

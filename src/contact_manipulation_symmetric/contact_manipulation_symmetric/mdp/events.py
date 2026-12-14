@@ -7278,14 +7278,16 @@ def _write_robot_reset(env, ids, joint_positions):
 
 
 def _write_physical_reset(env, ids, object_state, joint_positions, active):
-    """Commit flags before GPU poses; unchanged shared masks require no flag work."""
+    """Commit the shared mask, then refresh only the selected physical rows."""
     objects = env.scene["object_collection"]
-    # USD flag changes must reach PhysX before writing the new dynamic poses.
-    # A partial reset can only reuse the scene's existing shared active mask.
-    objects.set_active_objects(active, env_ids=ids)
+    dynamic_parking = getattr(getattr(env, "cfg", None), "dynamic_parking", False)
+    objects.set_active_objects(active, env_ids=ids, dynamic_parking=dynamic_parking)
     states = object_state.clone()
     states[..., :3] += env.scene.env_origins[ids, None, :]
     objects.write_object_state_to_sim(states, env_ids=ids)
+    if dynamic_parking:
+        # Even a partial reset with unchanged roles clears the selected wrench rows.
+        objects.refresh_parking(ids, env.sim.cfg.gravity)
     _write_robot_reset(env, ids, joint_positions)
 
 

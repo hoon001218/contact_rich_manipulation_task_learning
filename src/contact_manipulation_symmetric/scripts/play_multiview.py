@@ -216,6 +216,7 @@ def main(env_cfg, agent_cfg):
         metadata = {
             "checkpoint": str(checkpoint), "iteration": runner.current_learning_iteration,
             "scene_layout_mode": env_cfg.scene_layout_mode,
+            "dynamic_parking": env_cfg.dynamic_parking,
             "layout_warmup": env_cfg.layout_warmup,
             "layout_probabilities": env_cfg.layout_probabilities,
             "layout_initial_neighbor_range": env_cfg.layout_initial_neighbor_range if env_cfg.scene_layout_mode == "main" else None,

@@ -234,6 +234,8 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     # One switch for train, play and multiview. "rollback" restores the old packer,
     # its count schedule, 0.1 mm spawn gap and full-density checkpoint playback.
     scene_layout_mode: str = "main"
+    # Keep every pool body dynamic. False restores the shared USD kinematic switch.
+    dynamic_parking: bool = True
     layout_two_object_warmup_iterations: int = 0
     # Includes route obstacles, excludes Target and Blocker. None restores the legacy fill schedule.
     layout_initial_neighbor_range: tuple[int, int] | None = (5, 7)
@@ -288,7 +290,7 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     episode_length_s: float = 8.0
 
     def __post_init__(self):
-        for name in ("transition_cuda_graph", "support_cuda_graph", "robot_start_cuda_graph",
+        for name in ("transition_cuda_graph", "support_cuda_graph", "robot_start_cuda_graph", "dynamic_parking",
                      "relocation_include_front_corridors", "access_region_to_back_wall"):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a boolean.")

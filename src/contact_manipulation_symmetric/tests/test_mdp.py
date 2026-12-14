@@ -7571,7 +7571,7 @@ def episode_reset_fixture(batch=5, selected=2):
             self.activity_calls = []
             self.operations = []
 
-        def set_active_objects(self, active, env_ids=None):
+        def set_active_objects(self, active, env_ids=None, *, dynamic_parking=False):
             value = torch.as_tensor(active, dtype=torch.bool)
             self.activity_calls.append((value.clone(), None if env_ids is None else env_ids.clone()))
             self.parked_mask[env_ids if env_ids is not None else slice(None)] = ~value

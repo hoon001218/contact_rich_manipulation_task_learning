@@ -40,6 +40,11 @@ def scan(args):
     cfg.layout_two_object_warmup_iterations = 5000
     cfg.layout_initial_neighbor_range = None
     cfg.layout_curriculum_start_weights = cur.LEGACY_LAYOUT_WEIGHTS
+    if args.kinematic_parking:
+        cfg.dynamic_parking = False
+    if args.output is None:
+        mode = 'dynamic' if cfg.dynamic_parking else 'kinematic'
+        args.output = ROOT / f"outputs/contact_manipulation_symmetric/warmup_drop_{mode}_seed{args.seed}"
     cur.prepare_scene_layout(cfg, SimpleNamespace(num_steps_per_env=rollout), completed_iterations=0, training=True)
     assert cfg.scene_layout_mode == "main" and cfg.layout_warmup
     wrapped = gym.make(task_name, cfg=cfg)
@@ -110,6 +115,7 @@ def scan(args):
                     if step == args.steps + 1:
                         reset(ids[1::2])
                         traces.append(pose())
+                    objects.write_data_to_sim()
                     env.sim.step(render=False)
                     traces.append(pose())
                 objects.update(dt=2 * args.steps * cfg.sim.dt)
@@ -160,7 +166,8 @@ if __name__ == "__main__":
     parser.add_argument("--num_envs", type=int, default=1024)
     parser.add_argument("--scenes", type=int, default=450)
     parser.add_argument("--steps", type=int, default=20)
-    parser.add_argument("--output", type=Path, default=ROOT / "outputs/contact_manipulation_symmetric/warmup_drop_seed42")
+    parser.add_argument("--kinematic-parking", action="store_true", help="Use the previous shared kinematic switch.")
+    parser.add_argument("--output", type=Path)
     AppLauncher.add_app_launcher_args(parser)
     args = parser.parse_args()
     app = AppLauncher(args).app
