@@ -30,13 +30,14 @@ play는 저장된 readout을 자동 복원한다. 이전 checkpoint에서 해당
 `MdpCfg.object_drop_rotation`이다. 기존 성공의 지지·잔류 검사와 Object stability 비용은
 유지한다. 사용자가 주석 처리한 `success` 종료는 그대로이며 실행 검증은 하지 않았다.
 
-**2026-11-17 Clearance·Relocation은 양의 개선량만 지급:** 양·음 분리 대신
-각각의 `max(진행량,0)` 항만 사용한다. 현재 Blocker 접촉 pad 수를 곱하며 weight는 각각30이다.
+**Clearance와 Relocation**은 양의 개선량에 현재 Blocker와 접촉한 pad 수를 곱한다.
+기본 실험 E는 Base B의 설정에서 주변 물체 이동 비용인 `object_collision`의 가중치만 −0.5에서 −1.5로 변경했다.
 
 | TensorBoard 항목 | Weight 적용 전 값 | Weight |
 |---|---|---:|
 | `Episode_Reward/clearance` | `n_t * max(C_t-C_prev, 0)` | +30 |
-| `Episode_Reward/blocker_relocation` | `n_t * max(s,0)` | +30 |
+| `Episode_Reward/blocker_relocation` | `n_t * max(s,0)` | +75 |
+| `Episode_Reward/object_collision` | 주변 물체별 OBB 꼭짓점 8개의 평균 속력을 모두 합한 값 | −1.5 |
 
 `C=1-O/O0`, `s=clip((d_prev-d)/(4.0*step_dt),-1,1)`이다.
 악화·정체·무접촉에서는 두 항이0이다. `clearance_regression`과
@@ -44,26 +45,29 @@ play는 저장된 readout을 자동 복원한다. 이전 checkpoint에서 해당
 Relocation의 목표는 기존 목적지·전방 통로의 합집합이며 기준 거리는50Hz에서80mm다.
 Manager의 dt1회 적용·snapshot·부분 reset은 유지한다. 이전 signed/regression 함수는
 보존하지만 활성 설정에서는 호출하지 않는다. 학습2·3의 과거 exponential 양수 함수도 유지한다.
-과거 signed 로그와 현재 양수 전용 로그는 의미가 다르다. 학습 중이므로 실행·테스트하지 않았다.
+과거 signed 로그와 현재 양수 전용 로그는 의미가 다르다.
 
 ## 물체 배치와 커리큘럼
 
-`shelf_manipulation_env_cfg.py`의 `scene_layout_mode`로 학습과 재생에 쓸 배치를 고른다.
-기본값은 `"main"`이다. 기존 배치로 돌아갈 때는 `"rollback"`으로 바꾸거나
-학습, 재개, `play.py`, `play_multiview.py` 명령 끝에 `env.scene_layout_mode=rollback`을 붙인다.
-이전 체크포인트와 같은 배치를 재현할 때도 이 옵션을 지정한다.
+**실험 E**는 B와 같은 `scene_layout_mode="main"` 커리큘럼을 사용한다.
+처음 5,000회는 Target과 Blocker만 배치하고 양쪽 직행 경로를 확보한다.
 
 ```bash
-./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --num_envs 1024 --headless
-./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --num_envs 1024 --headless env.scene_layout_mode=rollback
+./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --num_envs 1024 --headless --seed 42 --max_iterations 90000
 ```
 
-| 완료한 iteration | `main`의 배치 | 쉬움 / 중간 / 어려움 |
+| 완료한 iteration | 추가 배경 물체 비율 | 쉬움 / 중간 / 어려움 |
 |---|---|---|
-| 0 이상 5,000 미만 | Target·Blocker만 배치하고 양옆 경로 확보 | 양쪽 직접 이동 고정 |
-| 5,000 | 경로를 구분하는 물체부터 배치 | 85% / 10% / 5% |
-| 10,000 | 추가 배경 물체 수의 50% 배치 | 59.17% / 21.67% / 19.17% |
-| 15,000 이상 | 전체 15–25개 요청 | 각 1/3 |
+| 0–4,999 | 0% | 양쪽 직행 |
+| 5,000 | 0% | 85% / 10% / 5% |
+| 10,000 | 50% | 59.17% / 21.67% / 19.17% |
+| 15,000 이상 | 100% | 각 1/3 |
+
+5,000회부터는 먼저 Target, Blocker와 경로를 제한하는 물체를 놓는다. 쉬운 배치에서는 가까운 쪽은 항상
+직행할 수 있고, 반대쪽은 직행·전방 우회·차단 중 하나를 같은 확률로 뽑는다.
+추가 배경 물체 비율은 이 장면의 최종
+목표 개수(총 15–25개)에서 Target, Blocker와 경로를 제한하는 물체 수를 뺀 값에 적용한다.
+소수점 이하는 버린다. 배경 물체 비율이 0%일 때도 경로를 제한하는 물체는 배치한다.
 
 경로는 Blocker에 가까운 경계와 반대쪽 경계에서 각각 측면 직행, 앞쪽 우회, 통과 불가로 구분한다.
 가까운 쪽으로 직행할 수 있으면 쉬움, 가까운 쪽 우회 또는 반대쪽 직행이 최선이면 중간,
@@ -75,9 +79,25 @@ Relocation에는 생성기가 비워 둔 목적지와 그 앞쪽 통로를 사�
 5,000–15,000 구간에서 난이도 확률과 추가 배경 물체 비율을 선형으로 변경한다.
 부분 리셋에서는 배치가 유지되고 공통 장면이 교체될 때 새 설정을 적용한다.
 재개 시 저장된 `iter + 1`부터 진행하며 재생은 해당 시점의 확률과 밀도를 유지한다.
+첫 장면 번호는 `initial_scene_index`에서 다시 시작하며 기본값은 0이다.
 TensorBoard에서 `Curriculum/scene_layout`은 목표 분포와 진행률,
 `Reset/layout_difficulty`는 뽑힌 난이도(0·1·2), `Reset/scene_object_count`는 실제 배치 수다.
 공간이 부족하면 실제 개수는 요청한 수보다 적을 수 있다.
+
+### 이전 실험 설정으로 실행
+
+학습, 재개, `play.py`, `play_multiview.py` 명령 끝에 아래 옵션을 붙인다.
+이전 실험의 배치 설정은 체크포인트에서 자동 복원되지 않는다.
+
+| 실험 | 추가 옵션 |
+|---|---|
+| A (Server) | `env.rewards.blocker_relocation.weight=60.0 env.rewards.object_collision.weight=-0.5` |
+| B (Base) | `env.rewards.object_collision.weight=-0.5` |
+| C (Local) | `env.layout_two_object_warmup_iterations=0 'env.layout_curriculum_start_weights=[1.0,0.0,0.0]' env.rewards.object_collision.weight=-0.5` |
+| 기존 배치 생성기 | `env.scene_layout_mode=rollback` |
+
+C는 첫 장면부터 쉬운 배치 세 유형을 무작위로 선택하고 주변 물체를 한 개 이상 요청한다.
+5,000회부터 15,000회까지 난이도 확률을 100%·0%·0%에서 각 1/3까지 선형으로 조정한다.
 
 `rollback`에서는 기존 생성기와 `scene_object_count` 커리큘럼을 사용한다.
 완료한 iteration 10,000까지 두 물체만 두고 45,000까지 총 15–25개로 늘린다.

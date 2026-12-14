@@ -5715,7 +5715,7 @@ class SequentialSceneGenerator:
             destination_envelope='union of actual collision/visual footprint and rotated full local OBB; 3mm per side')
         return self.snapshot()
 
-    def step7_background(self, *, background_progress=None):
+    def step7_background(self, *, background_progress=None, min_scene_objects=2):
         gap=float(_sequential_attr(self.rules,'gap',.003))
         free=[self.shelf]
         exclusions=[self._world_rect(self.target),self.state['clearance'],self._world_rect(self.blocker)]+self.state['pockets']+self.state['pocket_front_corridors']
@@ -5729,10 +5729,13 @@ class SequentialSceneGenerator:
         final_min = int(_sequential_attr(self.rules, 'min_objects', 15))
         final_max = int(_sequential_attr(self.rules, 'max_objects', 25))
         full_target = self.rng.randint(final_min, final_max)
-        requested = max(len(fixed_ids), full_target) if background_progress is None else background_object_count(
-            len(fixed_ids), full_target, background_progress)
-        minimum = final_min if background_progress is None else background_object_count(
-            len(fixed_ids), final_min, background_progress)
+        if background_progress is None:
+            requested, minimum = max(len(fixed_ids), full_target), final_min
+        else:
+            # Count route obstacles toward the minimum, never add them twice.
+            minimum = max(min(min_scene_objects, final_max),
+                          background_object_count(len(fixed_ids), final_min, background_progress))
+            requested = max(minimum, background_object_count(len(fixed_ids), full_target, background_progress))
         copies=min(len(v) for name,v in self.by_type.items() if name!=self.target_type)
         # Early curriculum scenes contain only the role objects, so a type
         # count cannot exceed the requested body count. Full scenes keep the
@@ -5861,7 +5864,7 @@ class SequentialSceneGenerator:
 
 def sample_sequential_scene(geometries, rules, rng=None, *, seed=None,
                             target_id=None, blocker_id=None, active_ids=None, margin=.01,
-                            layout=None, hand_width_m=None, background_progress=None):
+                            layout=None, hand_width_m=None, background_progress=None, min_scene_objects=2):
     """Generate one layout directly; no visibility catalog or scene retry.
 
     ``seed`` matches the diagnostic generator exactly. A supplied RNG supports
@@ -5885,7 +5888,7 @@ def sample_sequential_scene(geometries, rules, rng=None, *, seed=None,
         for step in (builder.step1_target,builder.step2_place_target,builder.step3_clearance,
                      builder.step4_blocker,builder.step5_place_blocker,builder.step6_pockets):
             step()
-    builder.step7_background(background_progress=background_progress)
+    builder.step7_background(background_progress=background_progress, min_scene_objects=min_scene_objects)
     return builder.as_sample()
 
 
