@@ -30,6 +30,7 @@ from numba import njit
 import warp as wp
 from isaaclab.utils.math import convert_quat, matrix_from_quat
 
+from ..config.object_pool import MAX_ACTIVE_OBJECTS, MIN_ACTIVE_ASSET_TYPES, MIN_ACTIVE_OBJECTS
 from .observations import (
     SI_200_8_RANGES, SI_200_8_RESOLUTION, ROBOT_SAMPLE_DIM, calibrate_wrench,
     dynamic_sample, geometry_in_eef_frame, pack_policy_observation, prepare_initial_geometry,
@@ -1782,7 +1783,7 @@ class SpawnRules:
     ceiling: float = 1.35
     min_objects: int = _DEFAULT_MAX_OBJECTS
     max_objects: int = _DEFAULT_MAX_OBJECTS
-    min_asset_types: int = 4
+    min_asset_types: int = MIN_ACTIVE_ASSET_TYPES
     max_asset_types: int = 10
     all_asset_types: bool = False
     generation_mode: str = "constructive"
@@ -5715,7 +5716,7 @@ class SequentialSceneGenerator:
             destination_envelope='union of actual collision/visual footprint and rotated full local OBB; 3mm per side')
         return self.snapshot()
 
-    def step7_background(self, *, background_progress=None):
+    def step7_background(self, *, background_progress=None, initial_neighbors=0):
         gap=float(_sequential_attr(self.rules,'gap',.003))
         free=[self.shelf]
         exclusions=[self._world_rect(self.target),self.state['clearance'],self._world_rect(self.blocker)]+self.state['pockets']+self.state['pocket_front_corridors']
@@ -5726,17 +5727,14 @@ class SequentialSceneGenerator:
         exclusions.extend(self.state.get('protected_layout_rectangles', ()))
         for rectangle in exclusions:
             free=_sequential_maxrects_cut_all(free,_sequential_inflate(rectangle,gap))
-        final_min = int(_sequential_attr(self.rules, 'min_objects', 15))
-        final_max = int(_sequential_attr(self.rules, 'max_objects', 25))
+        final_min = int(_sequential_attr(self.rules, 'min_objects', MIN_ACTIVE_OBJECTS))
+        final_max = int(_sequential_attr(self.rules, 'max_objects', MAX_ACTIVE_OBJECTS))
         full_target = self.rng.randint(final_min, final_max)
-        requested = max(len(fixed_ids), full_target) if background_progress is None else background_object_count(
-            len(fixed_ids), full_target, background_progress)
+        requested = background_object_count(len(fixed_ids), full_target, background_progress, initial_neighbors)
         minimum = final_min if background_progress is None else background_object_count(
-            len(fixed_ids), final_min, background_progress)
+            len(fixed_ids), final_min, background_progress, initial_neighbors)
         copies=min(len(v) for name,v in self.by_type.items() if name!=self.target_type)
-        # Early curriculum scenes contain only the role objects, so a type
-        # count cannot exceed the requested body count. Full scenes keep the
-        # original bounds and random draw sequence.
+        # Sparse scenes may have fewer bodies than the configured type limit.
         maximum_types=min(int(_sequential_attr(self.rules,'max_asset_types',10)),len(self.types),requested)
         minimum_types=min(maximum_types,max(int(_sequential_attr(self.rules,'min_asset_types',4)),math.ceil((requested-1)/copies)+1))
         k=(maximum_types
@@ -5861,14 +5859,14 @@ class SequentialSceneGenerator:
 
 def sample_sequential_scene(geometries, rules, rng=None, *, seed=None,
                             target_id=None, blocker_id=None, active_ids=None, margin=.01,
-                            layout=None, hand_width_m=None, background_progress=None):
+                            layout=None, hand_width_m=None, background_progress=None, initial_neighbors=0):
     """Generate one layout directly; no visibility catalog or scene retry.
 
     ``seed`` matches the diagnostic generator exactly. A supplied RNG supports
     the generic scene-sampling API without deriving or resetting its stream.
     Explicit roles are supported; a fixed legacy composition is intentionally
     rejected because this rule chooses its balanced count from remaining space.
-    Background progress applies after the roles and any route obstacles are placed.
+    The initial neighbor budget includes the obstacles required by the selected routes.
     """
     if active_ids is not None:
         raise ValueError('Sequential scenes choose their own composition; active_ids is unsupported.')
@@ -5885,7 +5883,7 @@ def sample_sequential_scene(geometries, rules, rng=None, *, seed=None,
         for step in (builder.step1_target,builder.step2_place_target,builder.step3_clearance,
                      builder.step4_blocker,builder.step5_place_blocker,builder.step6_pockets):
             step()
-    builder.step7_background(background_progress=background_progress)
+    builder.step7_background(background_progress=background_progress, initial_neighbors=initial_neighbors)
     return builder.as_sample()
 
 

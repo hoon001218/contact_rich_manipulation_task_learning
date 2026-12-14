@@ -1,0 +1,15 @@
+variant,n_neighbors,n_direct_available,n_direct_unavailable,n_total,majority_correct
+min1,1,44,0,44,44
+min1,2,88,0,88,88
+min1,3,88,0,88,88
+min1,4,4,57,61,57
+min1,5,0,135,135,135
+min1,6,0,33,33,33
+min1,7,0,1,1,1
+draw4to6,4,74,17,91,74
+draw4to6,5,77,106,183,106
+draw4to6,6,73,102,175,102
+draw4to6,7,0,1,1,1
+draw5to7,5,74,62,136,74
+draw5to7,6,77,86,163,86
+draw5to7,7,73,78,151,78

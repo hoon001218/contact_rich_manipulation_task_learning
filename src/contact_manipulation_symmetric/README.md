@@ -51,7 +51,10 @@ Manager의 dt1회 적용·snapshot·부분 reset은 유지한다. 이전 signed/
 `shelf_manipulation_env_cfg.py`의 `scene_layout_mode`로 학습과 재생에 쓸 배치를 고른다.
 기본값은 `"main"`이다. 기존 배치로 돌아갈 때는 `"rollback"`으로 바꾸거나
 학습, 재개, `play.py`, `play_multiview.py` 명령 끝에 `env.scene_layout_mode=rollback`을 붙인다.
-이전 체크포인트와 같은 배치를 재현할 때도 이 옵션을 지정한다.
+두 모드 모두 기본 배치 상한은 Target과 Blocker를 포함해 15개다.
+환경마다 학습 물체 10종을 5개씩 총 50개 준비하며, 정책의 물체 관측은 최대 10개로 유지한다.
+기존 15–25개 배치와 80개 물체 풀을 재현하려면 당시의 배치 모드를 선택하고
+실행 명령 앞에 `CONTACT_MANIPULATION_NUM_OBJECTS=25`를 붙인다.
 
 ```bash
 ./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --num_envs 1024 --headless
@@ -60,10 +63,9 @@ Manager의 dt1회 적용·snapshot·부분 reset은 유지한다. 이전 signed/
 
 | 완료한 iteration | `main`의 배치 | 쉬움 / 중간 / 어려움 |
 |---|---|---|
-| 0 이상 5,000 미만 | Target·Blocker만 배치하고 양옆 경로 확보 | 양쪽 직접 이동 고정 |
-| 5,000 | 경로를 구분하는 물체부터 배치 | 85% / 10% / 5% |
-| 10,000 | 추가 배경 물체 수의 50% 배치 | 59.17% / 21.67% / 19.17% |
-| 15,000 이상 | 전체 15–25개 요청 | 각 1/3 |
+| 0~5,000 | 주변 물체 5~7개, Target·Blocker 포함 총 7~9개 | 각 1/3 |
+| 10,000 | 총 11~12개 요청 | 각 1/3 |
+| 15,000 이상 | 총 15개 요청 | 각 1/3 |
 
 경로는 Blocker에 가까운 경계와 반대쪽 경계에서 각각 측면 직행, 앞쪽 우회, 통과 불가로 구분한다.
 가까운 쪽으로 직행할 수 있으면 쉬움, 가까운 쪽 우회 또는 반대쪽 직행이 최선이면 중간,
@@ -72,15 +74,24 @@ Access 폭은 Target 정면 폭과 202 mm 중 큰 값에 좌우 10 mm씩 더한�
 Relocation에는 생성기가 비워 둔 목적지와 그 앞쪽 통로를 사용한다.
 
 `train.py`는 환경 생성 전에 `CurriculumCfg.scene_layout`에 Isaac Lab의 `CurriculumTermCfg`를 등록한다.
-5,000–15,000 구간에서 난이도 확률과 추가 배경 물체 비율을 선형으로 변경한다.
+초기 주변 물체 수는 장면마다 5·6·7개 중 하나를 같은 확률로 추첨한다.
+경로를 제한하는 물체도 여기에 포함한다. 경로에 필요한 수가 추첨값을 넘으면 필요한 물체를 모두 유지한다.
+5,000~15,000 구간에서는 장면별 초기 수에서 최종 수까지 선형 보간하고 소수점 이하는 버린다.
+난이도별 추첨 확률은 전 구간 동일하다.
 부분 리셋에서는 배치가 유지되고 공통 장면이 교체될 때 새 설정을 적용한다.
 재개 시 저장된 `iter + 1`부터 진행하며 재생은 해당 시점의 확률과 밀도를 유지한다.
 TensorBoard에서 `Curriculum/scene_layout`은 목표 분포와 진행률,
 `Reset/layout_difficulty`는 뽑힌 난이도(0·1·2), `Reset/scene_object_count`는 실제 배치 수다.
 공간이 부족하면 실제 개수는 요청한 수보다 적을 수 있다.
 
+이전 `main`의 두 물체 시작과 난이도 일정을 재현하려면 다음 세 옵션을 함께 지정한다.
+
+```bash
+env.layout_initial_neighbor_range=null env.layout_two_object_warmup_iterations=5000 'env.layout_curriculum_start_weights=[0.85,0.10,0.05]'
+```
+
 `rollback`에서는 기존 생성기와 `scene_object_count` 커리큘럼을 사용한다.
-완료한 iteration 10,000까지 두 물체만 두고 45,000까지 총 15–25개로 늘린다.
+완료한 iteration 10,000까지 두 물체만 두고 45,000까지 총 15개로 늘린다.
 재생은 체크포인트 시점과 무관하게 전체 배치로 한다.
 `env.scene_layout_mode=rollback env.scene_object_curriculum_start_iteration=null`을 함께 지정하면
 학습 첫 장면부터 기존 전체 배치를 적용한다.
@@ -178,7 +189,7 @@ Asset과 Isaac Lab checkout은 저장소의 공통 경로를 사용하고, 초�
 | Observation | 물체100 + 현재66 + 직전66 =232D |
 | 물리 / 정책 | 100Hz / 50Hz (`dt=.01`, `decimation=2`) |
 | Episode / Actor 비전 | 8초 / reset-only (`actor_vision_update_interval=0`) |
-| Clutter | 활성15–25개, 관측10slot |
+| Clutter | 환경당 50개 준비, 최대 15개 배치, 관측 10슬롯 |
 | PPO | rollout36, epochs8, minibatches4, γ=.95, λ=.95 |
 | LR / KL / entropy | 1e-3 adaptive / .02 / .01 |
 | 학습 길이 / 저장 | 최대90,000 iteration / 50 iteration |
@@ -513,7 +524,7 @@ Asset 위치 등은 원본과 같은 `CONTACT_MANIPULATION_*` 환경변수를 �
 현재 스폰은 `spawn_rules.generation_mode="sequential"`이다. Target 배치 → 폭 기반 Clearance →
 10–50% 정면 가로폭을 가리는 Blocker → Clearance 옆 빈 목적지 최소1개 → 주변 물체 순서로
 직접 생성한다. 목적지와 초기 Blocker의 앞은 선반 정면까지 비우고, 목적지 yaw는 초기
-Blocker와 독립적으로 뽑는다. 물체 수는 기본15–25개를 요청하며 빈 공간·종류 균형에 따라
+Blocker와 독립적으로 뽑는다. 최종 단계에서는 기본 15개를 요청하며 빈 공간·종류 균형에 따라
 수용 가능한 수에서 멈춘다. 최소 수 미달은 생성 결과 metadata에 기록한다.
 
 한 장면의 배치·초기 ray 관측은 전체 환경이 공유한다. 부분 reset은 이를 재사용하며 로봇
@@ -545,7 +556,7 @@ CUDA를 사용한다. 초기 구현의25물체 예시·실측은 학습 기록14
   --output docs/figures/sequential_spawn_layouts30_blocker_front_2026-11-08
 ```
 
-물체는 각 배치에서15–25개다. 치울 영역은 왼쪽만·오른쪽만·양쪽 중 가능한 조합을 선택하며
+물체는 각 배치에서 최대 15개다. 치울 영역은 왼쪽만·오른쪽만·양쪽 중 가능한 조합을 선택하며
 최소1개다. Target–Blocker 깊이 간격은 목적지 공간이 성립하는 연속 구간에서 랜덤화한다.
 주변 물체는 연속 yaw를 사용하고, 목적지 yaw는 초기 Blocker yaw와 별도로 정한다.
 Blocker의 초기 회전 OBB 앞면부터 선반 정면까지도 비운다. 폭은 전체 OBB/실제 형상 폭에

@@ -65,6 +65,7 @@ def freeze(value):
 
 def load_configs():
     configclass = native_configclass()
+    pool = runpy.run_path(str(PACKAGE / "config/object_pool.py"))
 
     @configclass
     class ManagerBasedRLEnvCfg:
@@ -101,6 +102,7 @@ def load_configs():
         RewardTermCfg=TermCfg, TerminationTermCfg=TermCfg, SceneEntityCfg=record,
         EventTermCfg=record, ActionTermCfg=object, joint_vel_out_of_manual_limit=object,
         mdp=mdp, math=math, os=os, BlockerContactHold=type("BlockerContactHold", (), {}),
+        MIN_ACTIVE_OBJECTS=pool["MIN_ACTIVE_OBJECTS"], MAX_ACTIVE_OBJECTS=pool["MAX_ACTIVE_OBJECTS"],
         ShelfManipulationSceneCfg=record,
         ObservationsCfg=lambda: record(policy=record(marker="actor"), critic=record(marker="critic")),
         EventCfg=record, CurriculumCfg=lambda: record(time_penalty=None),
@@ -138,6 +140,29 @@ class ExperimentConfigurationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.baseline_env, cls.baseline_runner, cls.variants, cls.mdp = load_configs()
+
+    def test_balanced_sparse_start_is_the_training_default(self):
+        cfg = self.baseline_env()
+        self.assertEqual(cfg.scene_layout_mode, "main")
+        self.assertEqual(cfg.layout_two_object_warmup_iterations, 0)
+        self.assertEqual(cfg.layout_initial_neighbor_range, (5, 7))
+        self.assertEqual((cfg.layout_curriculum_start_iteration, cfg.layout_curriculum_end_iteration), (5000, 15000))
+        self.assertEqual(cfg.layout_curriculum_start_weights, (1 / 3,) * 3)
+        self.assertEqual(cfg.layout_curriculum_end_weights, (1 / 3,) * 3)
+
+    def test_full_density_bounds_and_pool_copies_share_one_capacity(self):
+        key = "CONTACT_MANIPULATION_NUM_OBJECTS"
+        for override, bounds, copies in ((None, (15, 15), 5), ("25", (15, 25), 8), ("9", (9, 9), 3)):
+            with self.subTest(override=override), patch.dict(os.environ):
+                if override is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = override
+                pool = runpy.run_path(str(PACKAGE / "config/object_pool.py"))
+                cfg, _, _, _ = load_configs()
+                rules = cfg().spawn_rules
+                self.assertEqual((rules.min_objects, rules.max_objects), bounds)
+                self.assertEqual(pool["OBJECT_COPIES_PER_ASSET"], copies)
 
     def test_variants_change_only_their_declared_baseline_fields(self):
         baseline = freeze(self.baseline_env())

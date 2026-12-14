@@ -2,7 +2,6 @@
 
 from dataclasses import MISSING
 import math
-import os
 
 import isaaclab.sim as sim_utils
 from isaaclab.assets import ArticulationCfg, AssetBaseCfg, RigidObjectCfg, RigidObjectCollectionCfg
@@ -15,6 +14,7 @@ from isaaclab.sensors import FrameTransformerCfg
 from isaaclab.utils import configclass
 
 from . import mdp
+from .config.object_pool import MAX_ACTIVE_OBJECTS, MIN_ACTIVE_OBJECTS
 from .mdp.events import MdpCfg, SpawnRules, RobotStartRules
 from .mdp.sensors import BlockerContactHold, InitialVisionCfg
 from .mdp.materials import SceneFrictionRandomization
@@ -234,10 +234,12 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     # One switch for train, play and multiview. "rollback" restores the old packer,
     # its count schedule, 0.1 mm spawn gap and full-density checkpoint playback.
     scene_layout_mode: str = "main"
-    layout_two_object_warmup_iterations: int = 5000
+    layout_two_object_warmup_iterations: int = 0
+    # Includes route obstacles, excludes Target and Blocker. None restores the legacy fill schedule.
+    layout_initial_neighbor_range: tuple[int, int] | None = (5, 7)
     layout_curriculum_start_iteration: int = 5000
     layout_curriculum_end_iteration: int = 15000
-    layout_curriculum_start_weights: tuple[float, float, float] = (0.85, 0.10, 0.05)
+    layout_curriculum_start_weights: tuple[float, float, float] = (1.0 / 3.0,) * 3
     layout_curriculum_end_weights: tuple[float, float, float] = (1.0 / 3.0,) * 3
     layout_spawn_height_offset: float = 0.001  # main only, metres above shelf
     # Runtime state of the next shared scene. Partial resets never resample a layout.
@@ -254,8 +256,8 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     mdp: MdpCfg = MdpCfg()
     # Construct one shared layout directly; partial resets reuse its vision.
     spawn_rules: SpawnRules = SpawnRules(
-        generation_mode="sequential", min_objects=15, spawn_height_offset=0.0001,
-        max_objects=int(os.environ.get("CONTACT_MANIPULATION_NUM_OBJECTS", "25")),
+        generation_mode="sequential", min_objects=MIN_ACTIVE_OBJECTS, max_objects=MAX_ACTIVE_OBJECTS,
+        spawn_height_offset=0.0001,
     )
     robot_start: RobotStartRules = RobotStartRules()
     initial_vision: InitialVisionCfg = InitialVisionCfg()

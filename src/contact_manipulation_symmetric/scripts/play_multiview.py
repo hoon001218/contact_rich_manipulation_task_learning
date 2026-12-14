@@ -153,7 +153,7 @@ def main(env_cfg, agent_cfg):
     saved_checkpoint = prepare_inference_checkpoint(agent_cfg, checkpoint)
     prepare_playback_layout(env_cfg, agent_cfg, saved_checkpoint)
     print(f"[INFO] Scene layout: {env_cfg.scene_layout_mode}, warm-up: {env_cfg.layout_warmup}, "
-          f"background fraction: {env_cfg.layout_background_progress:.3f}", flush=True)
+          f"count ramp progress: {env_cfg.layout_background_progress:.3f}", flush=True)
 
     out_dir = args_cli.output_dir or (checkpoint.parent / "videos/multiview" / f"{checkpoint.stem}-{time.time_ns()}")
     out_dir = out_dir.expanduser().resolve()
@@ -217,6 +217,8 @@ def main(env_cfg, agent_cfg):
             "checkpoint": str(checkpoint), "iteration": runner.current_learning_iteration,
             "scene_layout_mode": env_cfg.scene_layout_mode,
             "layout_warmup": env_cfg.layout_warmup,
+            "layout_probabilities": env_cfg.layout_probabilities,
+            "layout_initial_neighbor_range": env_cfg.layout_initial_neighbor_range if env_cfg.scene_layout_mode == "main" else None,
             "layout_background_progress": env_cfg.layout_background_progress,
             "seed": raw_env.cfg.seed, "start_scene": start_scene, "step_dt_s": dt, "video_fps": 1.0 / dt,
             "steps_per_scene": raw_env.max_episode_length, "requested_frames": limit,

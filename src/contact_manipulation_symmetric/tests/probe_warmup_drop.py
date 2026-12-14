@@ -36,6 +36,10 @@ def scan(args):
     cfg.sim.render_interval = 2**31 - 1
     cfg.tensorboard_sensor_monitor = False
     rollout = 36
+    # Reproduce the original two-object drop diagnostic independently of the training defaults.
+    cfg.layout_two_object_warmup_iterations = 5000
+    cfg.layout_initial_neighbor_range = None
+    cfg.layout_curriculum_start_weights = cur.LEGACY_LAYOUT_WEIGHTS
     cur.prepare_scene_layout(cfg, SimpleNamespace(num_steps_per_env=rollout), completed_iterations=0, training=True)
     assert cfg.scene_layout_mode == "main" and cfg.layout_warmup
     wrapped = gym.make(task_name, cfg=cfg)

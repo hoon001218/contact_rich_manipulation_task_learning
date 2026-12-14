@@ -27,6 +27,8 @@ from isaaclab.sim.spawners.spawner_cfg import RigidObjectSpawnerCfg
 from isaaclab.sim.utils import clone, get_current_stage
 from isaaclab.utils import configclass
 
+from ..object_pool import MAX_ACTIVE_OBJECTS, OBJECT_COPIES_PER_ASSET
+
 NUCLEUS_ROOT = os.environ.get("CONTACT_MANIPULATION_NUCLEUS_ROOT", "omniverse://192.168.0.13").rstrip("/")
 DEFAULT_SHELF_USD_PATH = f"{NUCLEUS_ROOT}/Library/Shelf/Arena/Collected_speedrack_shape/speedrack_shape.usd"
 SHELF_POSITION = (-0.7, 0.0, 0.0)
@@ -84,21 +86,8 @@ ASSET_SPECS = (
     ObjectSpec("ycb_005_tomato_soup_can", f"{_YCB_FOLDER}/005_tomato_soup_can.usd", _YCB_UPRIGHT),
     ObjectSpec("ycb_006_mustard_bottle", f"{_YCB_FOLDER}/006_mustard_bottle.usd", _YCB_UPRIGHT),
 )
-# Load enough copies for balanced non-Target counts at the smallest allowed
-# number of distinct types. Target's type has exactly one active instance.
-# Capacity is selected before USD/PhysX topology is built; reset only moves bodies.
-# This is the physical scene count, independent of the policy's 10 object slots.
-# Twenty-five active objects and four possible types require 8 copies of each of the
-# ten assets so that any type can be selected as a repeated non-Target object.
-try:
-    MAX_ACTIVE_OBJECTS = int(os.environ.get("CONTACT_MANIPULATION_NUM_OBJECTS", "25"))
-except ValueError as error:
-    raise ValueError("CONTACT_MANIPULATION_NUM_OBJECTS must be an integer.") from error
-MIN_ACTIVE_ASSET_TYPES = 4
-if MAX_ACTIVE_OBJECTS < MIN_ACTIVE_ASSET_TYPES:
-    raise ValueError(f"CONTACT_MANIPULATION_NUM_OBJECTS must be at least {MIN_ACTIVE_ASSET_TYPES}.")
+# The physical pool is independent of the policy's ten observation slots.
 MAX_ACTIVE_ASSET_TYPES = min(MAX_ACTIVE_OBJECTS, len(ASSET_SPECS))
-OBJECT_COPIES_PER_ASSET = math.ceil((MAX_ACTIVE_OBJECTS - 1) / (MIN_ACTIVE_ASSET_TYPES - 1))
 OBJECT_SPECS = tuple(
     ObjectSpec(
         name=spec.name if copy_index == 0 else f"{spec.name}_copy_{copy_index + 1:02d}",

@@ -10,7 +10,7 @@ SCENE_LAYOUTS_BY_DIFFICULTY = (
     (("front", "direct"), ("front", "front"), ("front", "blocked"), ("blocked", "direct")),
     (("blocked", "front"),),
 )
-INITIAL_LAYOUT_WEIGHTS = (.85, .10, .05)
+LEGACY_LAYOUT_WEIGHTS = (.85, .10, .05)
 EQUAL_LAYOUT_WEIGHTS = (1.0 / 3.0,) * 3
 
 
@@ -29,7 +29,7 @@ def layout_difficulty(near_status, far_status):
 
 
 def scene_layout_probabilities(step, *, start_step, end_step,
-                               start_weights=INITIAL_LAYOUT_WEIGHTS, end_weights=EQUAL_LAYOUT_WEIGHTS):
+                               start_weights=EQUAL_LAYOUT_WEIGHTS, end_weights=EQUAL_LAYOUT_WEIGHTS):
     """Interpolate the easy, medium, and hard probabilities on the training clock."""
     step = _nonnegative_integer(step, "step")
     start_step = _nonnegative_integer(start_step, "start_step")
@@ -111,13 +111,14 @@ def curriculum_spawn_rules(env):
     return replace(rules, min_objects=low, max_objects=high)
 
 
-def background_object_count(fixed_count, full_target, progress):
-    """Count the roles and route obstacles first, then scale the optional fill."""
+def background_object_count(fixed_count, full_target, progress, initial_neighbors=0):
+    """Include route obstacles in the initial draw and keep all required obstacles."""
     if progress is None:
         return max(fixed_count, full_target)
     if not 0.0 <= progress <= 1.0:
         raise ValueError("Background progress must be in [0, 1].")
-    return fixed_count + math.floor(progress * max(0, full_target - fixed_count))
+    start = max(fixed_count, min(2 + initial_neighbors, full_target))
+    return start + math.floor(progress * max(0, full_target - start))
 
 
 def _update_layout_phase(cfg, step, *, start_step, end_step, warmup_steps):
@@ -129,8 +130,9 @@ def _update_layout_phase(cfg, step, *, start_step, end_step, warmup_steps):
     progress = min(1.0, max(0.0, (step - start_step) / (end_step - start_step)))
     cfg.layout_warmup = step < warmup_steps
     cfg.layout_probabilities = weights
-    # main treats zero warm-up as full density from the first layout.
-    cfg.layout_background_progress = 0.0 if cfg.layout_warmup else (progress if warmup_steps else 1.0)
+    # A sparse start can use all route types even with no two-object warm-up.
+    ramp = warmup_steps > 0 or getattr(cfg, "layout_initial_neighbor_range", None) is not None
+    cfg.layout_background_progress = 0.0 if cfg.layout_warmup else (progress if ramp else 1.0)
     easy, medium, hard = (1.0, 0.0, 0.0) if cfg.layout_warmup else weights
     return dict(progress=progress, warmup=float(cfg.layout_warmup),
                 easy_probability=easy, medium_probability=medium, hard_probability=hard,
@@ -160,6 +162,14 @@ def prepare_scene_layout(env_cfg, agent_cfg, *, completed_iterations, training):
         raise ValueError("scene_layout_mode must be 'main' or 'rollback'.")
     if env_cfg.spawn_rules.generation_mode != "sequential":
         raise ValueError("The main layout curriculum requires sequential generation.")
+    bounds = getattr(env_cfg, "layout_initial_neighbor_range", None)
+    if bounds is not None:
+        if not isinstance(bounds, (tuple, list)) or len(bounds) != 2:
+            raise ValueError("layout_initial_neighbor_range must contain two integers.")
+        low = _nonnegative_integer(bounds[0], "initial neighbor minimum")
+        high = _nonnegative_integer(bounds[1], "initial neighbor maximum")
+        if low > high:
+            raise ValueError("Initial neighbor minimum must not exceed maximum.")
     rollout = _nonnegative_integer(agent_cfg.num_steps_per_env, "num_steps_per_env")
     if rollout == 0:
         raise ValueError("num_steps_per_env must be positive.")
@@ -206,5 +216,11 @@ def scene_sampling_parameters(env, scene_generation):
     if cfg.layout_warmup:
         return replace(rules, min_objects=2, max_objects=2), {"layout": (near, "direct", "direct")}
     progress = cfg.layout_background_progress
-    return rules, {"layout": (near, near_status, far_status),
-                   "background_progress": progress if progress < 1.0 else None}
+    kwargs = {"layout": (near, near_status, far_status),
+              "background_progress": progress if progress < 1.0 else None}
+    bounds = getattr(cfg, "layout_initial_neighbor_range", None)
+    if progress < 1.0 and bounds is not None:
+        # Separate RNG preserves the route and placement draws for a given seed and scene.
+        count_rng = random.Random(f"neighbor-count/{int(cfg.seed)}/{generation}")
+        kwargs["initial_neighbors"] = count_rng.randint(*bounds)
+    return rules, kwargs

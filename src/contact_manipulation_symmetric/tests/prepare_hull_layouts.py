@@ -24,7 +24,7 @@ def scenes(assets, mode, seed, count):
         scene_layout_mode=mode, seed=seed, curriculum=SimpleNamespace(), layout_spawn_height_offset=.001,
         spawn_rules=task.SpawnRules(**(assets["rules"] | {"spawn_height_offset": .0001})),
         layout_curriculum_start_iteration=5000, layout_curriculum_end_iteration=15000,
-        layout_two_object_warmup_iterations=5000, layout_curriculum_start_weights=cur.INITIAL_LAYOUT_WEIGHTS,
+        layout_two_object_warmup_iterations=5000, layout_curriculum_start_weights=cur.LEGACY_LAYOUT_WEIGHTS,
         layout_curriculum_end_weights=cur.EQUAL_LAYOUT_WEIGHTS,
     )
     cur.prepare_scene_layout(cfg, SimpleNamespace(num_steps_per_env=36), completed_iterations=0, training=False)
