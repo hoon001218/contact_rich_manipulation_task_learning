@@ -601,7 +601,7 @@ def spawn_ur5e_hand(
         make_instanceable=False,
         self_collision=False,
         collider_type="convex_hull",
-        rigid_props=sim_utils.RigidBodyPropertiesCfg(max_depenetration_velocity=0.1),
+        rigid_props=sim_utils.RigidBodyPropertiesCfg(max_depenetration_velocity=1.0),
         activate_contact_sensors=True,
         # The native implicit actuator sets all twelve position-drive gains.
         joint_drive=None,
@@ -1651,10 +1651,7 @@ def make_object_collection_cfg() -> RigidObjectCollectionCfg:
                 prim_path=f"{{ENV_REGEX_NS}}/{spec.name}",
                 spawn=(FlatBoxUsdCfg if spec.asset_name in YCB_BOX_ASSETS else sim_utils.UsdFileCfg)(
                     usd_path=spec.usd_path,
-                    collision_props=(
-                        sim_utils.CollisionPropertiesCfg(contact_offset=0.005)
-                        if spec.asset_name.startswith("ycb_") else None
-                    ),
+                    # Keep each USD collider's offsets. Flat boxes copy the source mesh's authored values.
                     rigid_props=sim_utils.RigidBodyPropertiesCfg(
                         disable_gravity=False,
                         kinematic_enabled=False,

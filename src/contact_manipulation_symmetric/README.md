@@ -206,7 +206,9 @@ Asset과 Isaac Lab checkout은 저장소의 공통 경로를 사용하고, 초�
 | 모델 | 독립 Actor/Critic, GNN2층·64D(ReLU), role attention, MLP256→128(ELU) |
 | Action | sensor-frame wrench6 + Hand6 =12D |
 | Observation | 물체100 + 현재66 + 직전66 =232D |
-| 물리 / 정책 | 100Hz / 50Hz (`dt=.01`, `decimation=2`) |
+| 물리·OSC / 정책 | 200 Hz / 50 Hz (`dt=0.005`, `decimation=4`) |
+| PhysX 접촉 순서 | `solve_articulation_contact_last=True` |
+| 기본 렌더링 | 정책 스텝마다 1회, 시뮬레이션 시간 기준 50 Hz (`render_interval=decimation`) |
 | Episode / Actor 비전 | 8초 / reset-only (`actor_vision_update_interval=0`) |
 | Clutter | 환경당 50개 준비, 최대 15개 배치, 관측 10슬롯 |
 | PPO | rollout36, epochs8, minibatches4, γ=.95, λ=.95 |
@@ -338,8 +340,8 @@ wrist3 회전각·OSC 및 actuator 제출 토크를 표시한다. 각 단계는 
 차례로 접촉·분리한다. [Tactile 영상](../../docs/videos/tactile_contact_2026-11-08/all_pads.mp4)에
 손 전체·접촉부 확대, 실제17채널 ON/OFF와 법선 합력 그래프를 표시한다. 학습과 같은
 grouped `ContactSensor`·`SensorReader`를 사용하며 기준은 합력 크기 `>0.01N`이다.
-별도의 probe-only contact view로 실제 시험 구 접촉도 대조한다. Sensor는 physics100Hz로
-기록하고 정책50Hz 표본도 구분하며, 영상은25fps다. 외부 시험 구만 native prismatic drive로
+별도의 probe-only contact view로 실제 시험 구 접촉도 대조한다. 기존 영상은 물리 100 Hz로
+기록했고 정책 50 Hz 표본도 구분하며, 영상은 25 fps다. 외부 시험 구만 native prismatic drive로
 움직이고 각 pad 시험 사이에만 초기 자세를 복구한다. 표시용 marker에는 물리 schema가 없다.
 원자료는 `logs/diagnostics/tactile_contact_2026-11-08/report.json`, 결과는 학습 기록138절이다.
 같은 지름3mm 구로17개 모두 OFF→ON→OFF를 확인했다. 총51초·5100physics 표본이며,
@@ -384,7 +386,7 @@ position drive로 구동한다. `UrdfCoupledHandAction`은 공식 `JointPosition
 모든 Hand drive의 초기 PD는20/1, 임시 armature는0.0001kg·m²이며, 원문 URDF의 위치·속도·
 effort 상한(1N·m)은 보존한다.
 Startup의 master soft position limit 교집합·관측 가능한 Hand6관절·17개 tactile 링크·충돌 형상·
-센서 설정도 유지한다. Physics100Hz·policy50Hz·solver32/1은 변경하지 않는다.
+센서 설정도 유지한다. 현재 물리 200 Hz, 정책 50 Hz, 로봇 solver 32/1을 사용한다.
 이는 물리적인 기어 제약 대신 목표각 연동과12개 drive를 쓰는 대체 모델이다. 실제 각도의
 연동 등식은 강제하지 않으며, 추가 drive로 기존6모터 모델보다 유지력이 커질 수 있다.
 현재 구조의 checkpoint를 읽을 수 있어도 구동 동역학이 바뀌므로 이전과 같은 조건의 재생은 아니다.

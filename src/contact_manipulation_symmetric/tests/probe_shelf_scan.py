@@ -1,6 +1,7 @@
 """Native shelf-only reset scan. No policy inference, gradients, camera or automatic termination.
 
 From the repo root: ./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/tests/probe_shelf_scan.py --headless
+This historical scan retains 100 Hz physics and the original contact order.
 Each file covers one shared scene, from just after reset through the first 200 ms.
 The first generation is preceded by a physical reset to its predecessor for the
 same active-mask transition. Resume only at completed file boundaries.
@@ -35,6 +36,9 @@ def scan(args):
     if args.kinematic_parking:
         cfg.dynamic_parking = False
     cfg.tensorboard_sensor_monitor = False
+    # Match the 10 ms traces and free-fall reference in summarize_shelf_scan.py.
+    cfg.sim.dt, cfg.decimation = 0.01, 2
+    cfg.sim.physx.solve_articulation_contact_last = False
     cfg.sim.render_interval = 2**31 - 1
     cur.prepare_scene_layout(cfg, SimpleNamespace(num_steps_per_env=36), completed_iterations=0, training=True)
     assert cfg.scene_layout_mode == 'main' and cfg.target_asset is None and cfg.blocker_asset is None

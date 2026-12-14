@@ -151,6 +151,16 @@ class ExperimentConfigurationTests(unittest.TestCase):
         self.assertEqual(cfg.layout_curriculum_start_weights, (1 / 3,) * 3)
         self.assertEqual(cfg.layout_curriculum_end_weights, (1 / 3,) * 3)
 
+    def test_200hz_contact_solver_preserves_50hz_control_and_rendering(self):
+        cfg = self.baseline_env()
+        self.assertIs(cfg.sim.physx.solve_articulation_contact_last, True)
+        self.assertIs(cfg.sim.physx.enable_external_forces_every_iteration, True)
+        self.assertAlmostEqual(cfg.sim.dt, 0.005)
+        self.assertEqual(cfg.decimation, 4)
+        self.assertEqual(cfg.sim.render_interval, cfg.decimation)
+        self.assertAlmostEqual(cfg.sim.dt * cfg.decimation, 0.02)
+        self.assertAlmostEqual(cfg.episode_length_s / (cfg.sim.dt * cfg.decimation), 400)
+
     def test_full_density_bounds_and_pool_copies_share_one_capacity(self):
         key = "CONTACT_MANIPULATION_NUM_OBJECTS"
         for override, bounds, copies in ((None, (15, 15), 5), ("25", (15, 25), 8), ("9", (9, 9), 3)):

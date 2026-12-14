@@ -286,7 +286,7 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     # Training-only TensorBoard diagnostics; uses the native runner's writer.
     tensorboard_sensor_monitor: bool = True
 
-    decimation: int = 2
+    decimation: int = 4
     episode_length_s: float = 8.0
 
     def __post_init__(self):
@@ -300,12 +300,14 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
                 or not isinstance(self.actor_vision_update_interval, int)
                 or self.actor_vision_update_interval < 0):
             raise ValueError("actor_vision_update_interval must be a nonnegative integer.")
-        # Policy, physics and OSC all run at 100 Hz.
-        self.sim.dt = 0.01
+        # Physics and OSC run at 200 Hz. Policy and render updates stay at 50 Hz.
+        self.sim.dt = 0.005
         self.sim.render_interval = self.decimation
+        self.sim.physx.solve_articulation_contact_last = True
+        # Spread gravity and external forces across the TGS position iterations.
+        self.sim.physx.enable_external_forces_every_iteration = True
         self.sim.physx.bounce_threshold_velocity = 0.05
-        # Native solver setting measured with 1024 environments; retain dt and
-        # solver iterations while reducing partition/launch overhead.
+        # Keep the existing GPU partition and solver iteration budgets.
         self.sim.physx.gpu_max_num_partitions = 1
         # Whole-scene contact patches exceeded the native 163840 default.
         # Keep margin above the observed 184896-patch peak.

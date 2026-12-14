@@ -37,6 +37,8 @@ def scan(args):
     cfg.tensorboard_sensor_monitor = False
     rollout = 36
     # Reproduce the original two-object drop diagnostic independently of the training defaults.
+    cfg.sim.dt, cfg.decimation = 0.01, 2
+    cfg.sim.physx.solve_articulation_contact_last = False
     cfg.layout_two_object_warmup_iterations = 5000
     cfg.layout_initial_neighbor_range = None
     cfg.layout_curriculum_start_weights = cur.LEGACY_LAYOUT_WEIGHTS
