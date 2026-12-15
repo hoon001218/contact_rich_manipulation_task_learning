@@ -30,7 +30,16 @@ from numba import njit
 import warp as wp
 from isaaclab.utils.math import convert_quat, matrix_from_quat
 
-from ..config.object_pool import MAX_ACTIVE_OBJECTS, MIN_ACTIVE_ASSET_TYPES, MIN_ACTIVE_OBJECTS
+# Re-export the existing geometry API for legacy planners and offline tooling.
+from ..placement.sampling import (  # noqa: F401
+    ObjectGeometry, SpawnRules, object_spawn_height, PlanarPose, PlanarMotion, SceneSample, _episode_seed,
+    footprint_polygon, polygons_separated, _cross, _convex_hull, _hull_vertices,
+    _rotation_envelopes, _motion_envelopes, _SweepPolygons, _supported, _asset_type,
+    _pose_polygon, _motion_pose, motion_sweeps, _path_sweeps, _path_supported_clear, _check_inputs,
+    SequentialSceneGenerator, sample_sequential_scene, _sequential_attr, _sequential_rect,
+    _sequential_rot, _sequential_corners, _sequential_translate, _sequential_inflate,
+    _sequential_maxrects_cut_all, _sequential_fitting_yaw_intervals, _sequential_patches,
+)
 from .observations import (
     SI_200_8_RANGES, SI_200_8_RESOLUTION, ROBOT_SAMPLE_DIM, calibrate_wrench,
     dynamic_sample, geometry_in_eef_frame, spaces_in_eef_frame, pack_policy_observation, prepare_initial_geometry,
@@ -1597,7 +1606,8 @@ def reset_task(env, env_ids=None):
     runtime = getattr(env, "_episode_reset", None)
     # Only the native producer can authorize reuse, after a successful commit.
     # Consume this marker: direct/external SceneBatch resets keep full validation.
-    shared = (runtime is not None and getattr(runtime, "mdp_reset_scene", None) is scene
+    shared = (runtime is not None and hasattr(runtime, "shared_template")
+              and getattr(runtime, "mdp_reset_scene", None) is scene
               and getattr(runtime, "mdp_reset_ids", None) is env_ids)
     if runtime is not None:
         runtime.mdp_reset_scene = None
@@ -1661,6 +1671,11 @@ def reset_task(env, env_ids=None):
                 workspace_bounds=scene.workspace_bounds[ids], shelf_top=scene.shelf_top[ids],
                 ceiling=scene.ceiling[ids], shelf_local_corners=scene.shelf_local_corners[ids],
                 step=env.common_step_counter, batch_is_selected=True)
+    # Kit's render callback runs after the frame has been drawn. Replace the
+    # previous episode's lines now, before the new bodies are first rendered.
+    visualizer = getattr(env, "_role_obb_visualizer", None)
+    if visualizer is not None:
+        visualizer.update()
     if "terminal_observation" in env.extras:
         # Reuse IDs already computed by native auto-reset; the learner can skip
         # timeout value inference without a second GPU nonzero()/scalar read.
@@ -1694,7 +1709,9 @@ def refresh_actor_vision(env, state):
     if dones is not None:
         eligible = eligible & ~dones[ids]
     b, scene = state.bindings, env.task_scene_data
-    active_ids = torch.where(eligible[:, None], b.object_ids[ids], -1)
+    # Physics gather indices clamp padding to zero. The ray caster needs -1
+    # for unused slots so an inactive body cannot enter the observation.
+    active_ids = torch.where(eligible[:, None], scene.object_ids[ids], -1)
     roles = torch.stack((scene.target_id[ids], scene.blocker_id[ids]), -1)
     data = b.robot.data
     roots = torch.cat((data.root_pos_w[ids], data.root_quat_w[ids]), -1)
@@ -1780,59 +1797,6 @@ ROBOT_START_TCP_ROTATION = (
 )
 
 
-@dataclass(frozen=True)
-class ObjectGeometry:
-    name: str
-    lower: tuple[float, float, float]
-    upper: tuple[float, float, float]
-    asset_name: str | None = None
-    support_vertices: tuple[tuple[float, float, float], ...] = field(default=(), compare=False, repr=False)
-    support_error: float = field(default=0.0, compare=False)
-    collision_footprint_vertices: tuple[Point, ...] = field(default=(), compare=False, repr=False)
-    visual_footprint_vertices: tuple[Point, ...] = field(default=(), compare=False, repr=False)
-
-
-@dataclass
-class SpawnRules:
-    x_range: tuple[float, float] = (-0.89, -0.51)
-    y_range: tuple[float, float] = (-0.455, 0.455)
-    shelf_top: float = 1.05
-    # Initial vertical clearance only; the physical support plane stays shelf_top.
-    spawn_height_offset: float = 0.0
-    ceiling: float = 1.35
-    min_objects: int = _DEFAULT_MAX_OBJECTS
-    max_objects: int = _DEFAULT_MAX_OBJECTS
-    min_asset_types: int = MIN_ACTIVE_ASSET_TYPES
-    max_asset_types: int = 10
-    all_asset_types: bool = False
-    generation_mode: str = "constructive"
-    parameter_cache_directory: str = ""
-    edge_margin: float = 0.015
-    gap: float = 0.003
-    max_neighbor_gap: float = 0.010
-    hand_width: float = 0.10
-    approach_margin: float = 0.01
-    min_blocked_ratio: float = 0.30
-    min_x_coverage: float = 0.55
-    min_y_coverage: float = 0.65
-    neighbor_distance: float = 0.04
-    min_neighbor_fraction: float = 0.75
-    min_shelf_occupancy: float = 0.0
-    region_grid: tuple[int, int] = (2, 3)
-    min_region_occupancy: float = 0.0
-    reserve_blocker_front: bool = True
-    max_attempts: int = 300
-
-
-def object_spawn_height(rules, geometry):
-    """Root height with one initial clearance, shared by sampling and GPU packing."""
-    offset = float(_sequential_attr(rules, "spawn_height_offset", 0.0))
-    if not math.isfinite(offset) or offset < 0.0:
-        raise ValueError("spawn_height_offset must be finite and nonnegative.")
-    return (float(_sequential_attr(rules, "shelf_top")) + offset
-            - float(_sequential_attr(geometry, "lower")[2]))
-
-
 @dataclass
 class RobotStartRules:
     """Bounded, collision-checked hand starts in front of the episode Blocker.
@@ -1863,26 +1827,6 @@ class RobotStartRules:
     domain_probe_count: int = 8
     domain_probe_min_success: int = 4
     enabled: bool = True
-
-
-@dataclass(frozen=True)
-class PlanarPose:
-    x: float
-    y: float
-    yaw: float
-
-
-@dataclass(frozen=True)
-class PlanarMotion:
-    """One supported SE(2) motion; ``pivot`` specifies an exact fixed-pivot arc.
-
-    Without a pivot the bounding center interpolates linearly while yaw changes.
-    A pivot rotates the entire footprint about that world XY point instead.
-    """
-
-    start: PlanarPose
-    end: PlanarPose
-    pivot: Point | None = None
 
 
 @dataclass(frozen=True)
@@ -1918,32 +1862,6 @@ class _PoseMapping(Mapping):
         return self._values[key]
 
 
-@dataclass(frozen=True)
-class SceneSample:
-    active_ids: tuple[int, ...]
-    target_id: int
-    blocker_id: int
-    positions: Mapping[int, tuple[float, float, float]]
-    yaws: Mapping[int, float]
-    access_region: Region
-    clearance_witness: Point
-    clearance_path: tuple[PlanarMotion, ...] = ()
-    clearance_kind: str = "translation"
-    # Keep the packer's coordinates on device for IK and physics. CPU mappings
-    # remain available for independent validation/debugging and role metadata.
-    planar_poses: torch.Tensor | None = field(default=None, repr=False, compare=False)
-    planar_ids: tuple[int, ...] = field(default=(), repr=False, compare=False)
-    neighbor_pairs: tuple[tuple[int, int], ...] = ()
-    reserved_regions: tuple[Region, ...] = ()
-    camera_pose: tuple[float, ...] | None = None
-    # A fixed finite construction domain, not new random scene proposals. The
-    # sensor evaluates every layout/view pair once before choosing parameters.
-    visibility_variants: tuple["SceneSample", ...] = field(default=(), repr=False, compare=False)
-    # Offline parameter-domain provenance; this is not a live visibility
-    # measurement and must never be inserted into the policy observation.
-    parameter_certificate: Mapping | None = field(default=None, repr=False, compare=False)
-
-
 def rectangle_polygon(region: Region) -> Polygon:
     """Return a counterclockwise polygon for (xmin, xmax, ymin, ymax)."""
     xmin, xmax, ymin, ymax = region
@@ -1958,17 +1876,6 @@ def _blocker_front_region(polygon: Polygon, rules: SpawnRules) -> Region:
     """
     return (max(x for x, _ in polygon), rules.x_range[1],
             min(y for _, y in polygon) - rules.gap, max(y for _, y in polygon) + rules.gap)
-
-
-def footprint_polygon(geometry: ObjectGeometry, center_xy: Point, yaw: float) -> Polygon:
-    """Rotate the conservative upright footprint about its own bounding center."""
-    hx = 0.5 * (geometry.upper[0] - geometry.lower[0])
-    hy = 0.5 * (geometry.upper[1] - geometry.lower[1])
-    cosine, sine = math.cos(yaw), math.sin(yaw)
-    return tuple(
-        (center_xy[0] + cosine * x - sine * y, center_xy[1] + sine * x + cosine * y)
-        for x, y in ((-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy))
-    )
 
 
 def _validate_robot_start_rules(spawn_rules, robot_start):
@@ -2130,32 +2037,6 @@ def planar_polygon_area(polygon: Polygon) -> float:
     return abs(sum(a[0] * b[1] - a[1] * b[0] for a, b in zip(polygon, polygon[1:] + polygon[:1]))) * 0.5
 
 
-def polygons_separated(first: Polygon, second: Polygon, gap: float = 0.0) -> bool:
-    """SAT separation with at least ``gap`` on one normalized edge axis.
-
-    Requiring a gap on an edge axis is conservative for diagonal corner gaps.
-    Boundary touching counts as separated when gap is zero.
-    """
-    for polygon in (first, second):
-        for a, b in zip(polygon, polygon[1:] + polygon[:1]):
-            dx, dy = b[0] - a[0], b[1] - a[1]
-            length = math.hypot(dx, dy)
-            if length <= _EPS:
-                continue
-            axis = (-dy / length, dx / length)
-            projection_a = [p[0] * axis[0] + p[1] * axis[1] for p in first]
-            projection_b = [p[0] * axis[0] + p[1] * axis[1] for p in second]
-            if max(projection_a) + gap <= min(projection_b) + _EPS:
-                return True
-            if max(projection_b) + gap <= min(projection_a) + _EPS:
-                return True
-    return False
-
-
-def _cross(first: Point, second: Point) -> float:
-    return first[0] * second[1] - first[1] * second[0]
-
-
 def overlap_area(first: Polygon, second: Polygon) -> float:
     """Clip counterclockwise convex polygons and return their intersection area."""
     output = list(first)
@@ -2187,128 +2068,6 @@ def overlap_area(first: Polygon, second: Polygon) -> float:
     return planar_polygon_area(tuple(output))
 
 
-def _convex_hull(points: Sequence[Point]) -> Polygon:
-    unique = sorted(set(points))
-
-    def turn(origin: Point, first: Point, second: Point) -> float:
-        return _cross((first[0] - origin[0], first[1] - origin[1]), (second[0] - origin[0], second[1] - origin[1]))
-
-    lower: list[Point] = []
-    upper: list[Point] = []
-    for point in unique:
-        while len(lower) >= 2 and turn(lower[-2], lower[-1], point) <= _EPS:
-            lower.pop()
-        lower.append(point)
-    for point in reversed(unique):
-        while len(upper) >= 2 and turn(upper[-2], upper[-1], point) <= _EPS:
-            upper.pop()
-        upper.append(point)
-    return tuple(lower[:-1] + upper[:-1])
-
-
-@njit(cache=True)
-def _hull_vertices(points):
-    """The same monotone chain/EPS as _convex_hull, without Python containers."""
-    ordered = points.copy()
-    for i in range(1, len(ordered)):
-        x, y = ordered[i]
-        j = i - 1
-        while j >= 0 and (ordered[j, 0] > x or (ordered[j, 0] == x and ordered[j, 1] > y)):
-            ordered[j + 1] = ordered[j]
-            j -= 1
-        ordered[j + 1, 0], ordered[j + 1, 1] = x, y
-    count = 0
-    for i in range(len(ordered)):
-        if count == 0 or ordered[i, 0] != ordered[count - 1, 0] or ordered[i, 1] != ordered[count - 1, 1]:
-            ordered[count] = ordered[i]
-            count += 1
-    hull = np.empty((2 * count, 2))
-    written = 0
-    for reverse in range(2):
-        begin = written
-        for i in range(count):
-            point = ordered[i if reverse == 0 else count - 1 - i]
-            while written - begin >= 2:
-                a, b = hull[written - 2], hull[written - 1]
-                turn = (b[0] - a[0]) * (point[1] - a[1]) - (b[1] - a[1]) * (point[0] - a[0])
-                if turn > _EPS:
-                    break
-                written -= 1
-            hull[written] = point
-            written += 1
-        written -= 1
-    return hull[:written]
-
-
-@njit(cache=True)
-def _rotation_envelopes(footprints, padding):
-    """Compile the expensive two hulls per rotation interval together."""
-    # Keep room for all 8 endpoint corners expanded by 4 offsets. Near-collinear
-    # EPS decisions can retain more vertices than the ideal Minkowski bound.
-    vertices = np.zeros((len(footprints) - 1, 32, 2))
-    counts = np.zeros(len(vertices), dtype=np.int64)
-    offsets = ((-padding, -padding), (padding, -padding), (padding, padding), (-padding, padding))
-    for i in range(len(vertices)):
-        hull = _hull_vertices(np.concatenate((footprints[i], footprints[i + 1])))
-        expanded = np.empty((len(hull) * 4, 2))
-        for j in range(len(hull)):
-            for k in range(4):
-                expanded[j * 4 + k, 0] = hull[j, 0] + offsets[k][0]
-                expanded[j * 4 + k, 1] = hull[j, 1] + offsets[k][1]
-        envelope = _hull_vertices(expanded)
-        counts[i] = len(envelope)
-        vertices[i, :len(envelope)] = envelope
-    return vertices, counts
-
-
-@njit(cache=True)
-def _motion_envelopes(hx, hy, start, end, pivot, has_pivot):
-    """Generate a selected motion's complete sweep without Python corner objects."""
-    delta = end[2] - start[2]
-    divisions = max(1, math.ceil(abs(delta) / math.radians(5.0))) if abs(delta) > _EPS else 1
-    footprints = np.empty((divisions + 1, 4, 2))
-    signs = ((-1., -1.), (1., -1.), (1., 1.), (-1., 1.))
-    for step in range(divisions + 1):
-        fraction = step / divisions
-        x, y, yaw = start
-        if step:
-            yaw += fraction * delta
-            if has_pivot and abs(delta) > _EPS:
-                c, s = math.cos(fraction * delta), math.sin(fraction * delta)
-                dx, dy = start[0] - pivot[0], start[1] - pivot[1]
-                x, y = pivot[0] + c*dx - s*dy, pivot[1] + s*dx + c*dy
-            else:
-                x += fraction * (end[0] - start[0])
-                y += fraction * (end[1] - start[1])
-        # Translation follows the scalar endpoint semantics, including tiny yaw.
-        if abs(delta) <= _EPS and step:
-            x, y, yaw = end
-        c, s = math.cos(yaw), math.sin(yaw)
-        for k in range(4):
-            dx, dy = hx * signs[k][0], hy * signs[k][1]
-            footprints[step, k, 0] = x + c*dx - s*dy
-            footprints[step, k, 1] = y + s*dx + c*dy
-    if abs(delta) <= _EPS:
-        hull = _hull_vertices(footprints.reshape(8, 2))
-        vertices = np.zeros((1, 32, 2))
-        vertices[0, :len(hull)] = hull
-        return vertices, np.array([len(hull)], dtype=np.int64)
-    ox, oy = (pivot[0], pivot[1]) if has_pivot else (start[0], start[1])
-    radius = 0.
-    for k in range(4):
-        radius = max(radius, math.hypot(footprints[0, k, 0] - ox, footprints[0, k, 1] - oy))
-    return _rotation_envelopes(footprints, radius * (1. - math.cos(abs(delta) / (2 * divisions))))
-
-
-@dataclass
-class _SweepPolygons:
-    vertices: np.ndarray           # interval, padded vertex, XY; host preparation only
-    counts: np.ndarray             # interval; no per-polygon tuple conversion
-
-    def __len__(self):
-        return len(self.counts)
-
-
 def _swept_polygon(polygon: Polygon, displacement: Point) -> Polygon:
     translated = tuple((x + displacement[0], y + displacement[1]) for x, y in polygon)
     return _convex_hull(polygon + translated)
@@ -2319,14 +2078,6 @@ def _half_extents(geometry: ObjectGeometry, yaw: float) -> Point:
     hy = 0.5 * (geometry.upper[1] - geometry.lower[1])
     cosine, sine = abs(math.cos(yaw)), abs(math.sin(yaw))
     return (cosine * hx + sine * hy, sine * hx + cosine * hy)
-
-
-def _supported(polygon: Polygon, rules: SpawnRules) -> bool:
-    return all(
-        rules.x_range[0] + rules.edge_margin - _EPS <= x <= rules.x_range[1] - rules.edge_margin + _EPS
-        and rules.y_range[0] + rules.edge_margin - _EPS <= y <= rules.y_range[1] - rules.edge_margin + _EPS
-        for x, y in polygon
-    )
 
 
 def _cluster_measurements(polygons: Sequence[Polygon]) -> Point:
@@ -2348,10 +2099,6 @@ def cluster_metrics(sample: SceneSample, geometries: Sequence[ObjectGeometry]) -
         footprint_polygon(geometries[index], sample.positions[index][:2], sample.yaws[index])
         for index in sample.active_ids
     ))
-
-
-def _asset_type(geometry: ObjectGeometry) -> str:
-    return geometry.asset_name or geometry.name
 
 
 def _point_segment_distance(point: Point, start: Point, end: Point) -> float:
@@ -2928,109 +2675,6 @@ def scene_metrics(sample: SceneSample, geometries: Sequence[ObjectGeometry], rul
     """Whole-shelf coverage/occupancy and independent local-clutter measurements."""
     return _scene_measurements(tuple(footprint_polygon(geometries[index], sample.positions[index][:2],
                                                        sample.yaws[index]) for index in sample.active_ids), rules)
-
-
-def _pose_polygon(geometry: ObjectGeometry, pose: PlanarPose) -> Polygon:
-    return footprint_polygon(geometry, (pose.x, pose.y), pose.yaw)
-
-
-def _motion_pose(motion: PlanarMotion, fraction: float) -> PlanarPose:
-    delta = motion.end.yaw - motion.start.yaw
-    yaw = motion.start.yaw + fraction * delta
-    if motion.pivot is None:
-        return PlanarPose(motion.start.x + fraction * (motion.end.x - motion.start.x),
-                          motion.start.y + fraction * (motion.end.y - motion.start.y), yaw)
-    px, py = motion.pivot
-    dx, dy = motion.start.x - px, motion.start.y - py
-    cosine, sine = math.cos(fraction * delta), math.sin(fraction * delta)
-    return PlanarPose(px + cosine * dx - sine * dy, py + sine * dx + cosine * dy, yaw)
-
-
-def motion_sweeps(geometry: ObjectGeometry, motion: PlanarMotion) -> tuple[Polygon, ...]:
-    """Enclose every footprint during a motion, including rotation between poses.
-
-    Each rotation interval is <= 5 degrees. Its endpoint convex hull is expanded
-    by R*(1-cos(angle/2)), the maximum corner-arc departure from its chord. The
-    square expansion contains that circular error bound. Fixed-pivot R measures
-    corners from the pivot; ordinary SE(2) R measures corners from the center.
-    Thus checking only clear endpoints cannot conceal a mid-rotation collision.
-    """
-    delta = motion.end.yaw - motion.start.yaw
-    start_polygon = _pose_polygon(geometry, motion.start)
-    if abs(delta) <= _EPS:
-        return (_convex_hull(start_polygon + _pose_polygon(geometry, motion.end)),)
-    origin = motion.pivot or (motion.start.x, motion.start.y)
-    radius = max(math.hypot(x - origin[0], y - origin[1]) for x, y in start_polygon)
-    divisions = max(1, math.ceil(abs(delta) / math.radians(5.0)))
-    padding = radius * (1.0 - math.cos(abs(delta) / (2 * divisions)))
-    footprints = np.asarray([start_polygon, *(_pose_polygon(geometry, _motion_pose(motion, step / divisions))
-                                              for step in range(1, divisions + 1))])
-    vertices, counts = _rotation_envelopes(footprints, padding)
-    return tuple(tuple(map(tuple, polygon[:count].tolist())) for polygon, count in zip(vertices, counts))
-
-
-def _path_sweeps(geometry: ObjectGeometry, path: Sequence[PlanarMotion], *, packed=False):
-    if packed:
-        half = ((geometry.upper[0] - geometry.lower[0]) * .5, (geometry.upper[1] - geometry.lower[1]) * .5)
-        arrays = [_motion_envelopes(*half, (m.start.x, m.start.y, m.start.yaw),
-                  (m.end.x, m.end.y, m.end.yaw), m.pivot or (0., 0.), m.pivot is not None) for m in path]
-        return _SweepPolygons(np.concatenate([a[0] for a in arrays]), np.concatenate([a[1] for a in arrays]))
-    return tuple(polygon for motion in path for polygon in motion_sweeps(geometry, motion))
-
-
-def _path_supported_clear(geometry: ObjectGeometry, path: Sequence[PlanarMotion], obstacles: Sequence[Polygon],
-                          rules: SpawnRules, *, return_sweeps=False):
-    # Endpoint rejection is necessary (never sufficient) for a clear sweep.
-    # It avoids constructing dozens of convex rotation envelopes for the many
-    # candidate pivots that plainly end outside the shelf or inside Target.
-    for motion in path:
-        polygon = _pose_polygon(geometry, motion.end)
-        if not _supported(polygon, rules) or any(
-            not polygons_separated(polygon, obstacle, rules.gap) for obstacle in obstacles
-        ):
-            return None if return_sweeps else False
-    sweeps = _path_sweeps(geometry, path)
-    clear = all(_supported(polygon, rules) and all(polygons_separated(polygon, obstacle, rules.gap)
-                                                  for obstacle in obstacles) for polygon in sweeps)
-    return (sweeps if clear else None) if return_sweeps else clear
-
-
-def _check_inputs(geometries: Sequence[ObjectGeometry], rules: SpawnRules) -> None:
-    values = (*rules.x_range, *rules.y_range, rules.shelf_top, rules.ceiling, rules.edge_margin,
-              rules.gap, rules.hand_width, rules.approach_margin, rules.min_blocked_ratio,
-              rules.min_x_coverage, rules.min_y_coverage, rules.neighbor_distance, rules.min_neighbor_fraction,
-              rules.min_shelf_occupancy, rules.min_region_occupancy)
-    if not all(math.isfinite(value) for value in values):
-        raise ValueError("Spawn rules must have finite dimensions and thresholds.")
-    if not 2 <= rules.min_objects <= rules.max_objects <= len(geometries):
-        raise ValueError("Active object limits must satisfy 2 <= min <= max <= catalog size.")
-    if not 2 <= rules.min_asset_types <= rules.max_asset_types <= len({_asset_type(geometry) for geometry in geometries}):
-        raise ValueError("Asset type limits must satisfy 2 <= min <= max <= catalog type count.")
-    if len(rules.region_grid) != 2 or any(not isinstance(value, int) or value < 1 for value in rules.region_grid):
-        raise ValueError("Region grid must contain two positive integer cell counts.")
-    if not isinstance(rules.reserve_blocker_front, bool):
-        raise ValueError("reserve_blocker_front must be boolean.")
-    if rules.max_attempts < 1 or not 0.0 < rules.min_blocked_ratio <= 1.0:
-        raise ValueError("max_attempts must be positive and min_blocked_ratio must be in (0, 1].")
-    if any(not 0.0 <= value <= 1.0 for value in
-           (rules.min_x_coverage, rules.min_y_coverage, rules.min_neighbor_fraction,
-            rules.min_shelf_occupancy, rules.min_region_occupancy)):
-        raise ValueError("Coverage and neighbor fraction thresholds must be in [0, 1].")
-    if min(rules.edge_margin, rules.gap, rules.approach_margin, rules.neighbor_distance) < 0 or rules.hand_width <= 0:
-        raise ValueError("Margins, neighbor distance and gap must be nonnegative; hand_width must be positive.")
-    if rules.x_range[1] - rules.x_range[0] <= 2.0 * rules.edge_margin:
-        raise ValueError("Shelf X range has no usable support area.")
-    if rules.y_range[1] - rules.y_range[0] <= 2.0 * rules.edge_margin:
-        raise ValueError("Shelf Y range has no usable support area.")
-    if rules.ceiling <= rules.shelf_top:
-        raise ValueError("Ceiling must be above shelf support.")
-    if len({geometry.name for geometry in geometries}) != len(geometries):
-        raise ValueError("Catalog geometry names must be unique.")
-    for geometry in geometries:
-        if not all(math.isfinite(value) for value in (*geometry.lower, *geometry.upper)):
-            raise ValueError(f"Nonfinite bounds for {geometry.name}.")
-        if any(high <= low for low, high in zip(geometry.lower, geometry.upper)):
-            raise ValueError(f"Bounds must have positive extent for {geometry.name}.")
 
 
 def _validated_path(sample: SceneSample) -> tuple[PlanarMotion, ...]:
@@ -4075,6 +3719,18 @@ def _free_relocation_rectangles(obstacles, bounds, footprint_sizes):
     return rectangles[keep]
 
 
+def _independent_relocation(samples, rules, include_front_corridors, *, device, dtype):
+    """Pack zero, one or two goals per side and their corridors in a single upload."""
+    capacity = 4 if include_front_corridors else 2
+    points = np.zeros((len(samples), capacity, 4, 2), dtype=np.float64 if dtype == torch.float64 else np.float32)
+    for row, sample in enumerate(samples):
+        patches = _sequential_patches(sample, rules, include_front_corridors)
+        points[row, :len(patches)] = [rectangle_polygon(patch) for patch in patches]
+    vertices = torch.as_tensor(points, device=device, dtype=dtype)
+    valid = vertices[:, :, 1, 0] > vertices[:, :, 0, 0]
+    return vertices, valid.long() * 4, valid
+
+
 def build_initial_relocation_regions(sample, geometries, rules, *, device, dtype,
                                     include_front_corridors=False):
     """Initial free patches on either Y side of A0, in fixed environment XY.
@@ -4102,24 +3758,7 @@ def build_initial_relocation_regions(sample, geometries, rules, *, device, dtype
         # The generator already reserved empty patches for independently
         # rotated goal OBBs. Keep each side/corridor separate: taking one convex
         # hull would incorrectly fill the access region between destinations.
-        regions = tuple(sample.reserved_regions)
-        if not regions or any(len(r) != 4 or not all(math.isfinite(v) for v in r)
-                              or r[1] <= r[0] or r[3] <= r[2] for r in regions):
-            raise ValueError('Sequential scenes require nonempty valid relocation patches.')
-        if include_front_corridors:
-            certificate = sample.parameter_certificate
-            state = certificate.get('sequential_state') if isinstance(certificate, Mapping) else None
-            corridors = state.get('pocket_front_corridors') if isinstance(state, Mapping) else None
-            if not isinstance(corridors, (tuple, list)) or len(corridors) != len(regions):
-                raise ValueError('Sequential relocation requires its reserved front-corridor metadata.')
-            for pocket, corridor in zip(regions, corridors):
-                if (len(corridor) != 4 or not all(math.isfinite(v) for v in corridor)
-                        or corridor[1] <= corridor[0] or corridor[3] <= corridor[2]
-                        or not all(math.isclose(actual, expected, rel_tol=0., abs_tol=1.e-9)
-                            for actual, expected in zip(corridor,
-                                (pocket[1], rules.x_range[1], pocket[2], pocket[3])))):
-                    raise ValueError('Relocation corridors must match the actual reserved pocket-to-front strips.')
-            regions += tuple(tuple(corridor) for corridor in corridors)
+        regions = _sequential_patches(sample, rules, include_front_corridors)
         polygon = torch.tensor([rectangle_polygon(region) for region in regions], device=device, dtype=dtype)
         return (polygon, torch.full((len(regions),), 4, device=device, dtype=torch.long),
                 torch.ones(len(regions), device=device, dtype=torch.bool))
@@ -5338,574 +4977,6 @@ def construct_scene(geometries, rules, rng, target_id=None, blocker_id=None, act
                    visibility_variants=(base,) if guards else ())
 
 
-_SEQUENTIAL_EPS = 1e-9
-
-
-def _sequential_attr(obj, name, default=None):
-    return obj.get(name, default) if isinstance(obj, dict) else getattr(obj, name, default)
-
-
-def _sequential_rect(points):
-    a = np.asarray(points, dtype=np.float64)
-    return (float(a[:, 0].min()), float(a[:, 0].max()), float(a[:, 1].min()), float(a[:, 1].max()))
-
-
-def _sequential_rot(points, yaw):
-    c, s = math.cos(yaw), math.sin(yaw)
-    return np.asarray(points, dtype=np.float64) @ np.array(((c, s), (-s, c)))
-
-
-def _sequential_corners(rect):
-    x0, x1, y0, y1 = rect
-    return np.array(((x0,y0),(x1,y0),(x1,y1),(x0,y1)), dtype=np.float64)
-
-
-def _sequential_translate(rect, x, y):
-    return (rect[0]+x, rect[1]+x, rect[2]+y, rect[3]+y)
-
-
-def _sequential_inflate(rect, gap):
-    return (rect[0]-gap,rect[1]+gap,rect[2]-gap,rect[3]+gap)
-
-
-def _sequential_maxrects_cut_all(rectangles, obstacle):
-    """Keep overlapping maximal empty rectangles, all individually obstacle-free.
-
-    Overlap is intentional: a later object is subtracted from *every* free
-    rectangle. This preserves a wide/tall placement domain across artificial
-    partition boundaries without testing or rejecting any random object pose.
-    """
-    result=[]
-    for r in rectangles:
-        x0,x1,y0,y1=r;a0,a1,b0,b1=obstacle
-        if a1<=x0 or a0>=x1 or b1<=y0 or b0>=y1:
-            result.append(r);continue
-        for q in ((x0,min(x1,a0),y0,y1),(max(x0,a1),x1,y0,y1),
-                  (x0,x1,y0,min(y1,b0)),(x0,x1,max(y0,b1),y1)):
-            if q[1]-q[0]>_SEQUENTIAL_EPS and q[3]-q[2]>_SEQUENTIAL_EPS:
-                result.append(tuple(map(float,q)))
-    # Deterministic duplicate/containment pruning, not scene acceptance.
-    unique=list(dict.fromkeys(result));kept=[]
-    for i,r in enumerate(unique):
-        contained=any(i!=j and r[0]>=q[0]-_SEQUENTIAL_EPS and r[1]<=q[1]+_SEQUENTIAL_EPS
-                      and r[2]>=q[2]-_SEQUENTIAL_EPS and r[3]<=q[3]+_SEQUENTIAL_EPS
-                      for j,q in enumerate(unique))
-        if not contained:kept.append(r)
-    return kept
-
-
-def _sequential_fitting_yaw_intervals(width, depth, free_width, free_depth):
-    """Continuous angles whose enclosing rectangle fits a free rectangle.
-
-    In one quadrant the two extents are ``w*cos(t)+d*sin(t)`` and
-    ``w*sin(t)+d*cos(t)``. Remove the analytically forbidden cosine intervals,
-    then reflect the remaining intervals through all four quadrants. This is
-    conservative for the actual footprint and uses no angular grid or search.
-    """
-    amplitude=math.hypot(width,depth)
-    intervals=[(0.,math.pi/2)]
-    for cosine,sine,limit in ((width,depth,free_width-2.e-9),
-                              (depth,width,free_depth-2.e-9)):
-        if limit<=0:
-            return ()
-        if limit>=amplitude:
-            continue
-        phase=math.atan2(sine,cosine)
-        half_width=math.acos(max(-1.,min(1.,limit/amplitude)))
-        lower,upper=phase-half_width,phase+half_width
-        remaining=[]
-        for start,end in intervals:
-            if end<=lower or start>=upper:
-                remaining.append((start,end))
-            else:
-                if start<lower:
-                    remaining.append((start,min(end,lower)))
-                if end>upper:
-                    remaining.append((max(start,upper),end))
-        intervals=remaining
-    result=[]
-    for start,end in intervals:
-        # Positive-width intervals only; endpoints are inset for roundoff.
-        if end-start<=4.e-12:
-            continue
-        for lo,hi in ((start,end),(math.pi-end,math.pi-start),
-                      (math.pi+start,math.pi+end),(2*math.pi-end,2*math.pi-start)):
-            result.append((lo+1.e-12,hi-1.e-12))
-    return tuple(sorted(result))
-
-
-class SequentialSceneGenerator:
-    """Direct seeded layout shared by training resets and the rendering probe.
-
-    Rays and robot IK remain native reset steps outside this CPU layout.
-    The finite free-rectangle decomposition never redraws a whole scene.
-    """
-    def __init__(self, geometries, rules, seed=0, margin=.01, blocker_asset=None, *,
-                 rng=None, target_id=None, blocker_id=None, capture_snapshots=True):
-        self.geometries=geometries; self.rules=rules; self.blocker_asset=blocker_asset
-        self.rng=random.Random(seed) if rng is None else rng
-        self.seed=None if seed is None else int(seed); self.margin=float(margin)
-        self.capture_snapshots=bool(capture_snapshots)
-        self.requested_target_id=target_id;self.requested_blocker_id=blocker_id
-        for role_id in (target_id,blocker_id):
-            if role_id is not None and not 0<=role_id<len(geometries):
-                raise ValueError('Explicit sequential role ID is outside the object pool.')
-        if not math.isfinite(self.margin) or self.margin<0:
-            raise ValueError('Sequential Target width margin must be finite and nonnegative.')
-        if blocker_id is not None:
-            geometry=geometries[blocker_id]
-            selected=_sequential_attr(geometry,'asset_name') or _sequential_attr(geometry,'name')
-            if blocker_asset is not None and blocker_asset!=selected:
-                raise ValueError('Explicit Blocker ID and asset name disagree.')
-            self.blocker_asset=selected
-        self.state=dict(seed=self.seed,active_ids=[],positions={},yaws={},clearance=None,
-                        pockets=[],pocket_goals=[],pocket_front_corridors=[],blocker_front_corridor=None,target_id=None,blocker_id=None,
-                        metadata=dict(catalog_used=False,layout_resampling=0,pose_rejection=0,
-                                      target_width_margin_m=float(margin)))
-        self.types=None; self.by_type=None; self.shapes={}
-
-    def _shape(self, index, yaw):
-        geo=self.geometries[index]
-        lo=np.asarray(_sequential_attr(geo,'lower'),dtype=float); hi=np.asarray(_sequential_attr(geo,'upper'),dtype=float)
-        fallback=_sequential_corners((lo[0],hi[0],lo[1],hi[1]))
-        collision=_sequential_attr(geo,'collision_footprint_vertices',())
-        visual=_sequential_attr(geo,'visual_footprint_vertices',())
-        midpoint=(lo[:2]+hi[:2])*.5
-        collision=_sequential_rot(np.asarray(collision if len(collision) else fallback)-midpoint,yaw)
-        visual=_sequential_rot(np.asarray(visual if len(visual) else fallback)-midpoint,yaw)
-        # Conservatively enclose both collision and visual geometry for support/packing.
-        outer=_sequential_rect(np.concatenate((collision,visual)))
-        return dict(collision=collision,visual=visual,bounds=outer,collision_bounds=_sequential_rect(collision),
-                    visual_bounds=_sequential_rect(visual),z=object_spawn_height(self.rules,geo))
-
-    def _goal_shape(self,index,yaw):
-        # Reward/success use the complete local OBB, including its empty
-        # corners. Reserve its rotated envelope as well as actual geometry.
-        shape=self._shape(index,yaw)
-        geo=self.geometries[index]
-        half=(np.asarray(_sequential_attr(geo,'upper'),dtype=float)[:2]
-              -np.asarray(_sequential_attr(geo,'lower'),dtype=float)[:2])*.5
-        obb=_sequential_rot(_sequential_corners((-half[0],half[0],-half[1],half[1])),yaw)
-        shape['goal_obb']=obb
-        shape['bounds']=_sequential_rect(np.concatenate((shape['collision'],shape['visual'],obb)))
-        return shape
-
-    def _add(self,index,x,y,yaw):
-        self.state['active_ids'].append(int(index))
-        shape=self._shape(index,yaw)
-        self.state['positions'][int(index)]=(float(x),float(y),shape['z'])
-        self.state['yaws'][int(index)]=float(yaw)
-        return shape
-
-    def _world_rect(self,index):
-        x,y,_=self.state['positions'][index]
-        return _sequential_translate(self._shape(index,self.state['yaws'][index])['bounds'],x,y)
-
-    def snapshot(self):
-        return copy.deepcopy(self.state) if self.capture_snapshots else self.state
-
-    def step1_target(self):
-        self.by_type={}
-        for i,g in enumerate(self.geometries):
-            asset=_sequential_attr(g,'asset_name') or _sequential_attr(g,'name')
-            self.by_type.setdefault(asset,[]).append(i)
-        self.types=tuple(self.by_type)
-        if self.requested_target_id is None:
-            eligible=tuple(name for name in self.types if name!=self.blocker_asset)
-            if not eligible:
-                raise ValueError('Sequential Target requires an asset type different from the Blocker.')
-            target_type=self.rng.choice(eligible)
-            self.target=self.by_type[target_type][0]
-        else:
-            self.target=int(self.requested_target_id)
-            geometry=self.geometries[self.target]
-            target_type=_sequential_attr(geometry,'asset_name') or _sequential_attr(geometry,'name')
-        if target_type==self.blocker_asset:
-            raise ValueError('Sequential Target and Blocker must use different asset types.')
-        self.target_type=target_type
-        self.target_yaw=self.rng.uniform(-math.pi,math.pi)
-        self.state['target_id']=self.target
-        self.state['metadata'].update(target_asset=target_type,target_yaw=self.target_yaw,
-                                      asset_types=list(self.types))
-        return self.snapshot()
-
-    def step2_place_target(self):
-        edge=float(_sequential_attr(self.rules,'edge_margin',.015))
-        x0,x1=_sequential_attr(self.rules,'x_range');y0,y1=_sequential_attr(self.rules,'y_range')
-        self.shelf=(float(x0+edge),float(x1-edge),float(y0+edge),float(y1-edge))
-        self.blocker_yaws={name:self.rng.uniform(-math.pi,math.pi)
-                           for name in self.types if name!=self.target_type}
-        candidates=(tuple(self.blocker_yaws) if self.blocker_asset is None else (self.blocker_asset,))
-        if any(name not in self.blocker_yaws for name in candidates):
-            raise ValueError('Explicit Blocker must be a known non-Target type.')
-        t=self._shape(self.target,self.target_yaw);a,b,c,d=t['bounds']
-        va,vb,vc,vd=t['visual_bounds']
-        gap=float(_sequential_attr(self.rules,'gap',.003));start_gap=float(_sequential_attr(self.rules,'approach_margin',.01))
-        self.target_domains={}
-        self.destination_yaws={name:(self.rng.uniform(-math.pi,math.pi),self.rng.uniform(-math.pi,math.pi))
-                               for name in candidates}
-        self.arrival_shapes={name:{side:self._goal_shape(self.by_type[name][0],yaw)
-                                  for side,yaw in zip((-1,1),self.destination_yaws[name])}
-                             for name in candidates}
-        for name in candidates:
-            initial=self._shape(self.by_type[name][0],self.blocker_yaws[name])
-            initial_depth=initial['bounds'][1]-initial['bounds'][0]
-            initial_width=initial['bounds'][3]-initial['bounds'][2]
-            for sides in ((-1,),(1,),(-1,1)):
-                arrivals=[self.arrival_shapes[name][side] for side in sides]
-                # This plan leaves a selected destination in front of the
-                # initial Blocker whenever their Y strips overlap. The later
-                # X sampler uses this entire continuous reserved-plan domain.
-                depth=(initial_depth+max(g['bounds'][1]-g['bounds'][0] for g in arrivals)+3*gap)
-                width={side:(self.arrival_shapes[name][side]['bounds'][3]
-                             -self.arrival_shapes[name][side]['bounds'][2]+2*gap)
-                       for side in sides}
-                # Initial Blocker must also fit when it occludes either side.
-                # This is pose-placement room, not an unselected goal reserve.
-                left_width=max(initial_width+gap,width.get(-1,0.))
-                right_width=max(initial_width+gap,width.get(1,0.))
-                tx0=self.shelf[0]-a
-                tx1=self.shelf[1]-max(b,vb)-depth-start_gap
-                ty0=max(self.shelf[2]-c,self.shelf[2]+left_width+3*gap-vc+self.margin)
-                ty1=min(self.shelf[3]-d,self.shelf[3]-right_width-3*gap-vd-self.margin)
-                if tx1>tx0+_SEQUENTIAL_EPS and ty1>ty0+_SEQUENTIAL_EPS:
-                    self.target_domains[(name,sides)]=(float(tx0),float(tx1),float(ty0),float(ty1))
-        if not self.target_domains:
-            raise ValueError('No positive Target domain for any Blocker and one/two destination plan; no resampling.')
-        domains=tuple(self.target_domains.values())
-        weights=[(r[1]-r[0])*(r[3]-r[2]) for r in domains]
-        component=self.rng.choices(domains,weights=weights,k=1)[0]
-        tx=self.rng.uniform(component[0],component[1]);ty=self.rng.uniform(component[2],component[3])
-        self.allowed_destination_sides={}
-        for (name,sides),r in self.target_domains.items():
-            if r[0]-_SEQUENTIAL_EPS<=tx<=r[1]+_SEQUENTIAL_EPS and r[2]-_SEQUENTIAL_EPS<=ty<=r[3]+_SEQUENTIAL_EPS:
-                self.allowed_destination_sides.setdefault(name,[]).append(sides)
-        self.allowed_blockers=tuple(self.allowed_destination_sides)
-        self._add(self.target,tx,ty,self.target_yaw)
-        self.state['shelf_bounds']=self.shelf
-        self.state['metadata'].update(target_origin_domain_component=component,
-            target_origin_domains_by_plan=[dict(asset=name,sides=sides,bounds=r)
-                for (name,sides),r in self.target_domains.items()],
-            allowed_blockers_at_target=self.allowed_blockers,
-            allowed_destination_sides_at_target=self.allowed_destination_sides,
-            target_sampling='area-weighted union of Blocker/side-plan components, then uniform XY; overlaps receive mixture weight',
-            blocker_type_feasibility_conditioned=True,blocker_orientation_draw_stage=2,
-            initial_blocker_yaws=self.blocker_yaws,
-            destination_yaws_by_future_blocker=self.destination_yaws,
-            destination_orientation_sampling='independent continuous uniform [-pi,pi) for left and right; independent of initial Blocker yaw')
-        self.camera=(float(x1+.75),float(ty),float(_sequential_attr(self.rules,'shelf_top')+.18),.5,-.5,-.5,.5)
-        return self.snapshot()
-
-    def step3_clearance(self):
-        tx,ty,_=self.state['positions'][self.target]
-        t=self._shape(self.target,self.target_yaw)
-        front=tx+max(t['bounds'][1],t['visual_bounds'][1])+float(_sequential_attr(self.rules,'approach_margin',.01))
-        self.state['clearance']=(float(front),float(self.shelf[1]),
-                                float(ty+t['visual_bounds'][2]-self.margin),
-                                float(ty+t['visual_bounds'][3]+self.margin))
-        self.state['camera_pose']=self.camera
-        self.state['metadata']['target_frontal_world_width_m']=t['visual_bounds'][3]-t['visual_bounds'][2]
-        return self.snapshot()
-
-    def step4_blocker(self):
-        self.blocker_type=(self.blocker_asset if self.blocker_asset is not None
-                           else self.rng.choice(self.allowed_blockers))
-        self.destination_sides=self.rng.choice(self.allowed_destination_sides[self.blocker_type])
-        self.blocker=(self.by_type[self.blocker_type][0] if self.requested_blocker_id is None
-                      else int(self.requested_blocker_id))
-        self.blocker_yaw=self.blocker_yaws[self.blocker_type]
-        self.state['blocker_id']=self.blocker
-        self.state['metadata'].update(blocker_asset=self.blocker_type,blocker_yaw=self.blocker_yaw,
-                                      destination_sides=self.destination_sides,destination_count=len(self.destination_sides),
-                                      blocker_type_selection=('explicit diagnostic Blocker' if self.blocker_asset else 'uniform among non-Target types feasible at the sampled Target pose'))
-        return self.snapshot()
-
-    def _projection(self,index,x,y,yaw):
-        points=self._shape(index,yaw)['visual']+np.array((x,y))
-        u=(points[:,1]-self.camera[1])/(self.camera[0]-points[:,0])
-        return (float(u.min()),float(u.max()))
-
-    def step5_place_blocker(self):
-        tx,ty,_=self.state['positions'][self.target]
-        t=self._shape(self.target,self.target_yaw)
-        b=self._shape(self.blocker,self.blocker_yaw)
-        gap=float(_sequential_attr(self.rules,'gap',.003))
-        front=tx+t['bounds'][1]
-        bx0=front+gap-b['bounds'][0]
-        selected_depth=max(self.arrival_shapes[self.blocker_type][side]['bounds'][1]
-                           -self.arrival_shapes[self.blocker_type][side]['bounds'][0]+2*gap
-                           for side in self.destination_sides)
-        bx1=self.shelf[1]-b['bounds'][1]-selected_depth-gap
-        if bx1<bx0:
-            raise ValueError('Blocker front depth interval empty; no resampling.')
-        # Uniform across the entire computed X interval, retaining forward
-        # room for every selected goal if its strip crosses initial Blocker.
-        # This is a conservative reserved-plan domain, not all possible XY plans.
-        bx=self.rng.uniform(bx0,bx1)
-        tl,tr=self._projection(self.target,tx,ty,self.target_yaw)
-        tw=tr-tl; ex,ey=self.camera[:2]; visual=b['visual']; di=ex-bx-visual[:,0]
-        if np.any(di<=0):
-            raise ValueError('Blocker crosses virtual camera plane.')
-        options=[]
-        for side in (-1,1):
-            # Reflect Y for the left solution: the right-hand overlap problem
-            # then has exactly the same linear interval boundaries.
-            yy=side*visual[:,1]; eye=side*ey
-            target_right=tr if side==1 else -tl
-            lower=target_right-.5*tw; upper=target_right-.1*tw
-            lo=max(float(np.max(lower*di-yy+eye)),
-                   float(np.min(target_right*di-yy+eye)))
-            hi=float(np.max(upper*di-yy+eye))
-            if side==1:
-                lo=max(lo,self.shelf[2]-b['bounds'][2])
-                hi=min(hi,self.shelf[3]-b['bounds'][3])
-                # Actual world XY intersection with the clearance rectangle.
-                lo=max(lo,self.state['clearance'][2]-b['bounds'][3]+1e-6)
-                hi=min(hi,self.state['clearance'][3]-b['bounds'][2]-1e-6)
-            else:
-                lo=max(lo,-self.shelf[3]+b['bounds'][3])
-                hi=min(hi,-self.shelf[2]+b['bounds'][2])
-                lo=max(lo,-self.state['clearance'][3]+b['bounds'][2]+1e-6)
-                hi=min(hi,-self.state['clearance'][2]+b['bounds'][3]-1e-6)
-            if hi>=lo:
-                options.append((side,float(lo),float(hi)))
-        if not options:
-            raise ValueError('No analytical frontal-width overlap interval; no resampling.')
-        side,lo,hi=self.rng.choice(options); by=side*self.rng.uniform(lo,hi)
-        self._add(self.blocker,bx,by,self.blocker_yaw)
-        bl,br=self._projection(self.blocker,bx,by,self.blocker_yaw)
-        overlap=max(0.,min(tr,br)-max(tl,bl))/tw
-        if not .1-1e-8<=overlap<=.5+1e-8:
-            raise AssertionError(f'Analytic overlap implementation failure: {overlap}')
-        self.state['metadata'].update(frontal_overlap_ratio=overlap,
-             overlap_kind='perspective frontal horizontal visual extent',
-             target_horizontal_projection=(tl,tr),blocker_horizontal_projection=(bl,br),
-             blocker_y_interval=(lo,hi),blocker_y_interval_reflection=side,
-             blocker_x_interval=(bx0,bx1),
-             blocker_x_sampling='uniform across full reserved-plan feasible interval',
-             target_blocker_depth_gap_m=bx+b['bounds'][0]-front,
-             target_blocker_depth_gap_interval_m=(gap,bx1+b['bounds'][0]-front),
-             depth_gap_definition='world X AABB support-plane gap of actual collision/visual envelopes; not Euclidean closest distance')
-        self.blocker_side=side
-        envelope=self._goal_shape(self.blocker,self.blocker_yaw)['bounds']
-        raw_corridor=(bx+envelope[1],float(_sequential_attr(self.rules,'x_range')[1]),
-                      by+envelope[2]-gap,by+envelope[3]+gap)
-        shelf_y0,shelf_y1=_sequential_attr(self.rules,'y_range')
-        corridor=(raw_corridor[0],raw_corridor[1],
-                  max(float(shelf_y0),raw_corridor[2]),min(float(shelf_y1),raw_corridor[3]))
-        self.state['blocker_front_corridor']=tuple(map(float,corridor))
-        self.state['metadata'].update(blocker_front_corridor_reserved=True,
-            blocker_front_corridor_unclipped=raw_corridor,
-            blocker_front_corridor_definition='from initial Blocker full rotated local OBB/collision/visual front envelope to physical shelf front; full Y envelope plus 3mm each side; Y clipped only at actual shelf edges',
-            blocker_front_corridor_has_no_back_extension=True)
-        return self.snapshot()
-
-    def step6_pockets(self):
-        a=self.state['clearance'];s=self.shelf
-        gap=float(_sequential_attr(self.rules,'gap',.003))
-        blocker=_sequential_inflate(self._world_rect(self.blocker),gap)
-        reports=[]
-        for side in self.destination_sides:
-            slot=0 if side<0 else 1
-            # Arrival yaw is independent of initial Blocker orientation.
-            yaw=self.destination_yaws[self.blocker_type][slot]
-            shape=self._goal_shape(self.blocker,yaw)
-            bx0,bx1,by0,by1=shape['bounds']
-            width=by1-by0+2*gap;depth=bx1-bx0+2*gap
-            bottom,top=((a[2]-width,a[2]) if side<0 else (a[3],a[3]+width))
-            lo=max(a[0],s[0]);hi=min(a[1],s[1])-depth
-            if top>blocker[2] and bottom<blocker[3]:lo=max(lo,blocker[1])
-            if bottom<s[2]-_SEQUENTIAL_EPS or top>s[3]+_SEQUENTIAL_EPS or hi<lo:
-                raise ValueError(f'No adjoining destination for side {side}; upstream domain guarantee failed; no resampling.')
-            left=self.rng.uniform(lo,hi)
-            pocket=(left,left+depth,bottom,top)
-            goal=(left+gap-bx0,bottom+gap-by0,shape['z'],yaw)
-            self.state['pockets'].append(tuple(map(float,pocket)))
-            self.state['pocket_goals'].append(tuple(map(float,goal)))
-            self.state['pocket_front_corridors'].append((float(left+depth),
-                float(_sequential_attr(self.rules,'x_range')[1]),float(bottom),float(top)))
-            reports.append(dict(side=side,selected_yaw=yaw,relative_to_initial_yaw_rad=yaw-self.blocker_yaw,
-                width_m=width,depth_m=depth,x_interval=(lo,hi),sampled_x=left,
-                feasible_candidates=[dict(yaw=yaw,width_m=width,depth_m=depth,x_interval=(lo,hi))]))
-        self.state['metadata'].update(pocket_count=len(self.destination_sides),
-            pocket_goal_yaw='independent continuous uniform [-pi,pi) per side; not based on initial Blocker yaw',
-            pocket_options=reports,pocket_adjoins_clearance=True,pocket_front_corridors_reserved=True,
-            pocket_per_selected_side=1,pocket_x_sampling='uniform across complete feasible interval',
-            full_blocker_route_reserved=False,
-            destination_envelope='union of actual collision/visual footprint and rotated full local OBB; 3mm per side')
-        return self.snapshot()
-
-    def step7_background(self, *, background_progress=None, initial_neighbors=0):
-        gap=float(_sequential_attr(self.rules,'gap',.003))
-        free=[self.shelf]
-        exclusions=[self._world_rect(self.target),self.state['clearance'],self._world_rect(self.blocker)]+self.state['pockets']+self.state['pocket_front_corridors']
-        if self.state['blocker_front_corridor'] is not None:
-            exclusions.append(self.state['blocker_front_corridor'])
-        fixed_ids = set(self.state['active_ids'])
-        exclusions.extend(self._world_rect(index) for index in self.state['metadata'].get('layout_guards', ()))
-        exclusions.extend(self.state.get('protected_layout_rectangles', ()))
-        for rectangle in exclusions:
-            free=_sequential_maxrects_cut_all(free,_sequential_inflate(rectangle,gap))
-        final_min = int(_sequential_attr(self.rules, 'min_objects', MIN_ACTIVE_OBJECTS))
-        final_max = int(_sequential_attr(self.rules, 'max_objects', MAX_ACTIVE_OBJECTS))
-        full_target = self.rng.randint(final_min, final_max)
-        requested = background_object_count(len(fixed_ids), full_target, background_progress, initial_neighbors)
-        minimum = final_min if background_progress is None else background_object_count(
-            len(fixed_ids), final_min, background_progress, initial_neighbors)
-        copies=min(len(v) for name,v in self.by_type.items() if name!=self.target_type)
-        # Sparse scenes may have fewer bodies than the configured type limit.
-        maximum_types=min(int(_sequential_attr(self.rules,'max_asset_types',10)),len(self.types),requested)
-        minimum_types=min(maximum_types,max(int(_sequential_attr(self.rules,'min_asset_types',4)),math.ceil((requested-1)/copies)+1))
-        k=(maximum_types
-           if _sequential_attr(self.rules,'all_asset_types',False)
-           else self.rng.randint(minimum_types,maximum_types))
-        fixed_types = [name for name in self.types if name != self.target_type and
-                       name != self.blocker_type and any(index in fixed_ids for index in self.by_type[name])]
-        extras=[t for t in self.types if t not in (self.target_type,self.blocker_type) and t not in fixed_types]
-        selected=[self.blocker_type]+fixed_types+self.rng.sample(extras,max(0,k-2-len(fixed_types)))
-        self.background_base_yaws={name:self.rng.uniform(-math.pi,math.pi) for name in selected}
-        counts={name:sum(i in fixed_ids for i in self.by_type[name]) for name in selected}
-        next_copy={name:0 for name in selected}
-        background_ids={name:[i for i in self.by_type[name] if i not in fixed_ids] for name in selected}
-        placed=[];stopped=None;domains=[];skipped=[]
-        recovery_attempted=False;recoveries=[]
-        for ordinal in range(max(0,requested-len(fixed_ids))):
-            available=[name for name in selected if next_copy[name]<len(background_ids[name])]
-            if not available:
-                stopped='Selected type pool capacity exhausted';break
-            # Evaluate all type/orientation/free-rectangle domains once. Choose
-            # among fitting types with the smallest count; a non-fitting large
-            # type never causes an immediate stop while other types still fit.
-            type_choices={}
-            for name in available:
-                index=background_ids[name][next_copy[name]]
-                base=self.background_base_yaws[name];choices=[]
-                for yaw in (base,base+math.pi/2):
-                    shape=self._shape(index,yaw);r0=shape['bounds'];dx=r0[1]-r0[0];dy=r0[3]-r0[2]
-                    for j,r in enumerate(free):
-                        sx=r[1]-r[0]-dx;sy=r[3]-r[2]-dy
-                        if sx>=0 and sy>=0:
-                            score=((r[1]-r[0])*(r[3]-r[2])-dx*dy,min(sx,sy),max(sx,sy))
-                            choices.append((score,j,yaw,r0,dx,dy))
-                if choices:type_choices[name]=min(choices,key=lambda item:item[0])
-                else:skipped.append(dict(placement_ordinal=ordinal,asset=name,count=counts[name],
-                    reason='No free rectangle fits either evaluated orientation'))
-            least=min(counts.values())
-            balanced=[name for name in type_choices if counts[name]==least]
-            if not balanced and len(self.state['active_ids'])<minimum:
-                recovery_attempted=True
-                alternatives={}
-                for name in available:
-                    if counts[name]!=least:
-                        continue
-                    index=background_ids[name][next_copy[name]]
-                    bounds=self._shape(index,0.)['bounds']
-                    width,depth=bounds[1]-bounds[0],bounds[3]-bounds[2]
-                    candidates=[]
-                    for j,r in enumerate(free):
-                        angles=_sequential_fitting_yaw_intervals(width,depth,r[1]-r[0],r[3]-r[2])
-                        if angles:
-                            candidates.append(((r[1]-r[0])*(r[3]-r[2])-width*depth,j,angles))
-                    if candidates:
-                        alternatives[name]=(width*depth,min(candidates,key=lambda item:item[0]))
-                if alternatives:
-                    name=max(alternatives,key=lambda name:alternatives[name][0])
-                    _,(_,j,angles)=alternatives[name]
-                    lo,hi=self.rng.choices(angles,weights=[b-a for a,b in angles],k=1)[0]
-                    yaw=self.rng.uniform(lo,hi)
-                    index=background_ids[name][next_copy[name]]
-                    r0=self._shape(index,yaw)['bounds'];dx=r0[1]-r0[0];dy=r0[3]-r0[2];r=free[j]
-                    sx,sy=r[1]-r[0]-dx,r[3]-r[2]-dy
-                    score=((r[1]-r[0])*(r[3]-r[2])-dx*dy,min(sx,sy),max(sx,sy))
-                    type_choices[name]=(score,j,yaw,r0,dx,dy)
-                    balanced=[name]
-                    recoveries.append(dict(asset=name,object_id=index,free_rectangle=r,
-                        feasible_yaw_intervals=angles,selected_yaw=yaw,
-                        count_before=len(self.state['active_ids'])))
-            if not balanced:
-                stopped=('No least-populated type has a continuous enclosing-box yaw domain in the remaining free space'
-                         if len(self.state['active_ids'])<minimum else
-                         'No currently least-populated type fits; stop to preserve count balance' if type_choices else
-                         'No selected non-Target type fits any remaining free rectangle')
-                break
-            name=max(balanced,key=lambda name:type_choices[name][-2]*type_choices[name][-1])
-            index=background_ids[name][next_copy[name]]
-            _,j,yaw,r0,dx,dy=type_choices[name]
-            r=free[j];slackx=r[1]-r[0]-dx;slacky=r[3]-r[2]-dy
-            # Compact at a real free-rectangle corner. No throwaway RNG draws.
-            left=r[0]
-            bottom=r[2]
-            x=left-r0[0];y=bottom-r0[2]
-            self._add(index,x,y,yaw)
-            occupied=(left,left+dx,bottom,bottom+dy)
-            domains.append(dict(asset=name,free_rectangle=r,yaw=yaw,x_domain=[r[0]-r0[0],r[1]-r0[1]],
-                                y_domain=[r[2]-r0[2],r[3]-r0[3]]))
-            free=_sequential_maxrects_cut_all(free,_sequential_inflate(occupied,gap))
-            placed.append(index);counts[name]+=1;next_copy[name]+=1
-        self.state['metadata'].update(requested_count=requested,actual_count=len(self.state['active_ids']),
-            selected_types=[self.target_type]+selected,non_target_counts=counts,
-            background_stop_reason=stopped,free_rectangle_count=len(free),
-            background_domains=domains,background_yaws='continuous uniform base yaw per type; base + 90 degree arrival option',
-            background_base_yaws=self.background_base_yaws,
-            background_free_space='overlapping maximal empty rectangles; containment pruned',
-            background_corner='deterministic lower X / lower Y; zero positional jitter',
-            background_all_asset_types=bool(_sequential_attr(self.rules,'all_asset_types',False)),
-            background_nonfitting_types=skipped,non_target_count_spread=max(counts.values())-min(counts.values()),
-            minimum_count_guaranteed=False,globally_optimal_capacity_claimed=False,
-            minimum_count_recovery_attempted=recovery_attempted,
-            minimum_count_yaw_recoveries=recoveries,
-            minimum_count_shortfall=max(0,minimum-len(self.state['active_ids'])),
-            minimum_count_remaining_capacity_reason=(stopped if len(self.state['active_ids'])<minimum else None),
-            background_type_selection='all types' if _sequential_attr(self.rules,'all_asset_types',False) else 'random type count',
-            background_tie_break='largest footprint among currently least-populated fitting types')
-        if recoveries:
-            self.state['metadata']['background_yaws']+='; minimum-count recovery uses analytic continuous fitting intervals'
-        self.state['free_rectangles']=free
-        return self.snapshot()
-
-    def as_sample(self, sample_type=None):
-        """Return an immutable layout snapshot with goal-only reserved regions."""
-        if sample_type is None:
-            sample_type=SceneSample
-        state=copy.deepcopy(self.state)
-        certificate=dict(state['metadata'])
-        certificate['sequential_state']=state
-        return sample_type(tuple(state['active_ids']),state['target_id'],state['blocker_id'],
-            state['positions'],state['yaws'],state['clearance'],tuple(state['pocket_goals'][0][:2]),
-            clearance_kind='sequential',reserved_regions=tuple(state['pockets']),
-            camera_pose=tuple(state['camera_pose']),parameter_certificate=certificate)
-
-
-def sample_sequential_scene(geometries, rules, rng=None, *, seed=None,
-                            target_id=None, blocker_id=None, active_ids=None, margin=.01,
-                            layout=None, hand_width_m=None, background_progress=None, initial_neighbors=0):
-    """Generate one layout directly; no visibility catalog or scene retry.
-
-    ``seed`` matches the diagnostic generator exactly. A supplied RNG supports
-    the generic scene-sampling API without deriving or resetting its stream.
-    Explicit roles are supported; a fixed legacy composition is intentionally
-    rejected because this rule chooses its balanced count from remaining space.
-    The initial neighbor budget includes the obstacles required by the selected routes.
-    """
-    if active_ids is not None:
-        raise ValueError('Sequential scenes choose their own composition; active_ids is unsupported.')
-    _check_inputs(geometries,rules)
-    if rng is None and seed is None:
-        seed=0
-    builder=SequentialSceneGenerator(geometries,rules,seed=seed,margin=margin,rng=rng,
-        target_id=target_id,blocker_id=blocker_id,capture_snapshots=False)
-    if layout is not None:
-        from .layout_generator import HAND_APPROACH_WIDTH_METERS, populate_layout
-
-        populate_layout(builder, layout, HAND_APPROACH_WIDTH_METERS if hand_width_m is None else hand_width_m)
-    else:
-        for step in (builder.step1_target,builder.step2_place_target,builder.step3_clearance,
-                     builder.step4_blocker,builder.step5_place_blocker,builder.step6_pockets):
-            step()
-    builder.step7_background(background_progress=background_progress, initial_neighbors=initial_neighbors)
-    return builder.as_sample()
-
-
 def sample_scene(geometries: Sequence[ObjectGeometry], rules: SpawnRules, rng: random.Random,
                  target_id: int | None = None, blocker_id: int | None = None,
                  active_ids: Sequence[int] | None = None) -> SceneSample:
@@ -6507,7 +5578,10 @@ def _scene_boxes_tensor(env, samples, proposals):
         constants["shelf_centers"] = proposed.new_tensor(np.asarray([b.center for b in model.shelf_boxes])).reshape(-1,3)
         constants["shelf_rotations"] = proposed.new_tensor(np.asarray([b.rotation for b in model.shelf_boxes])).reshape(-1,3,3)
         constants["shelf_half"] = proposed.new_tensor(np.asarray([b.half_extents for b in model.shelf_boxes])).reshape(-1,3)
-    ids = slots[:,:max(len(sample.active_ids) for sample in samples)]
+    # A stable obstacle dimension lets all clutter levels reuse the same
+    # captured IK kernels. Padding is masked out by obstacle_valid.
+    ids = (slots if getattr(getattr(env, "cfg", None), "independent_scene_resets", False)
+           else slots[:, :max(len(sample.active_ids) for sample in samples)])
     lookup = ids.clamp_min(0)
     selected = proposed.gather(1,lookup[...,None].expand(-1,-1,4))
     centers = selected[...,:3]+proposed.new_tensor(model.base_origin)
@@ -6613,7 +5687,7 @@ def _robot_kinematics_precision():
 @torch.no_grad()
 @_robot_kinematics_precision()
 def _sample_robot_starts(env, samples, seeds, *, proposals=None, scene_cache=None, return_tensors=False,
-                         recovery=False, max_attempts=None, diagnostics=None):
+                         recovery=False, max_attempts=None, diagnostics=None, anchor_positions=None):
     """Find a scene anchor, or sample continuous starts around its valid pose.
 
     A new scene uses a fixed 3x3x3 TCP grid at 5/50/95% of its existing bounds,
@@ -6673,20 +5747,26 @@ def _sample_robot_starts(env, samples, seeds, *, proposals=None, scene_cache=Non
         constants["start_rotation"] = torch.tensor(ROBOT_START_TCP_ROTATION, device=device, dtype=dtype)
     origin, rotation = constants["start_origin"], constants["start_rotation"]
     template = getattr(scene_cache, "template", None)
-    anchored = template is not None
+    anchored = template is not None or anchor_positions is not None
     if anchored:
-        anchor = getattr(scene_cache, "start_anchor", None)
-        if anchor is None or anchor[0] is not template:
-            arm = template.joint_positions[0, constants["arm_ids"]].to(device=device, dtype=dtype)
-            tcp = model.arm_forward_batch(arm[None])[2][0]
-            anchor = (template, arm, tcp[:3, :3].clone(), tcp[:3, 3] - origin)
-            scene_cache.start_anchor = anchor
-        anchor_arm = anchor[1].expand(count, -1)
-        nominal_rotation = anchor[2].expand(count, -1, -1)
+        if anchor_positions is not None:
+            anchor_arm = anchor_positions[:, constants["arm_ids"]].to(device=device, dtype=dtype)
+            tcp = model.arm_forward_batch(anchor_arm)[2]
+            nominal_rotation, anchor_xyz = tcp[:, :3, :3], tcp[:, :3, 3] - origin
+        else:
+            anchor = getattr(scene_cache, "start_anchor", None)
+            if anchor is None or anchor[0] is not template:
+                arm = template.joint_positions[0, constants["arm_ids"]].to(device=device, dtype=dtype)
+                tcp = model.arm_forward_batch(arm[None])[2][0]
+                anchor = (template, arm, tcp[:3, :3].clone(), tcp[:3, 3] - origin)
+                scene_cache.start_anchor = anchor
+            anchor_arm = anchor[1].expand(count, -1)
+            nominal_rotation = anchor[2].expand(count, -1, -1)
+            anchor_xyz = anchor[3]
         if recovery:
             half_width = regions.new_tensor(rules.recovery_position_half_width)
-            low = torch.maximum(regions[:, ::2], anchor[3] - half_width)
-            high = torch.minimum(regions[:, 1::2], anchor[3] + half_width)
+            low = torch.maximum(regions[:, ::2], anchor_xyz - half_width)
+            high = torch.minimum(regions[:, 1::2], anchor_xyz + half_width)
             regions = torch.stack((low, high), -1).flatten(-2)
     else:
         if recovery:
@@ -6759,7 +5839,14 @@ def _sample_robot_starts(env, samples, seeds, *, proposals=None, scene_cache=Non
             # rows inside the IK/clearance kernels; there is no host readback or
             # variable-size GPU nonzero between chunks. Capture the tensor dispatch
             # as one graph so inactive tail chunks have little Python overhead.
-            maximum = min(32 if count <= 32 else 8, attempts_limit, rules.ik_batch_size)
+            independent = getattr(env.cfg, "independent_scene_resets", False)
+            # An anchor grid has 27 positions and 4 branches per orientation.
+            # Replay a fixed group of 9 poses, stopping as soon as all rows
+            # have a solution. The branch seeds are unperturbed for this grid.
+            grid = independent and not anchored and max_attempts is None and rules.ik_batch_size >= 36
+            budget = 36 if grid else attempts_limit
+            maximum = min(36 if grid else (32 if independent or count <= 32 else 8),
+                          budget, rules.ik_batch_size)
             group_size = 1 << max(0, (rules.ik_batch_size // maximum).bit_length() - 1)
             use_cuda_graph = getattr(env.cfg, "robot_start_cuda_graph", True)
             cache = getattr(model, "_robot_start_graphs", {})
@@ -6767,7 +5854,9 @@ def _sample_robot_starts(env, samples, seeds, *, proposals=None, scene_cache=Non
             for begin in range(0, count, group_size):
                 rows = min(group_size, count - begin)
                 bucket = 1 << (rows - 1).bit_length()
-                key = (str(noise.device), dtype, bucket, centers.shape[1], maximum, attempts_limit, anchored, recovery,
+                if independent:
+                    bucket = max(bucket, min(8, group_size))
+                key = (str(noise.device), dtype, bucket, centers.shape[1], maximum, budget, grid, anchored, recovery,
                        tuple(vars(rules).items()), singularity_settings, use_cuda_graph,
                        torch.backends.cuda.matmul.allow_tf32)
 
@@ -6778,8 +5867,8 @@ def _sample_robot_starts(env, samples, seeds, *, proposals=None, scene_cache=Non
                     accepted_rows = ~enabled_rows
                     output = torch.zeros((bucket, result.shape[1]), device=device, dtype=dtype)
                     offset = 0
-                    while offset < attempts_limit:
-                        width = min(8 if offset == 0 else maximum, maximum, attempts_limit - offset)
+                    while offset < budget:
+                        width = min(8 if offset == 0 and not grid else maximum, maximum, budget - offset)
                         target, target_rotation, arm = candidate_inputs(
                             random, low, high, reference_rotation, reference_arm, offset, width)
                         active_candidates = (~accepted_rows[:, None]).expand(-1, width).reshape(-1).contiguous()
@@ -6835,18 +5924,31 @@ def _sample_robot_starts(env, samples, seeds, *, proposals=None, scene_cache=Non
                     # tensors were created outside capture and must stay alive.
                     cache[key] = (inputs, graph, output, origin, orientation_range)
                 inputs, graph, output, _, _ = cache[key]
-                for buffer, value in zip(inputs[:-1], (noise, centers, rotations, half, obstacle_valid, regions,
+                for buffer, value in zip(inputs[1:-1], (centers, rotations, half, obstacle_valid, regions,
                                                        nominal_rotation, anchor_arm)):
                     buffer[:rows].copy_(value[begin:begin + rows])
                 inputs[-1].zero_()
                 inputs[-1][:rows] = True
-                if graph is None:
-                    # Retain identical candidate ordering, masks and GPU kernels;
-                    # disable capture/replay without CPU acceptance polling.
-                    output = candidates(inputs)
-                else:
-                    graph.replay()
-                result[begin:begin + rows].copy_(output[:rows])
+                destination = result[begin:begin + rows]
+                for start in range(0, attempts_limit, budget):
+                    if grid:
+                        inputs[0][:rows, :9].copy_(noise[begin:begin + rows, start // 4:start // 4 + 9])
+                    else:
+                        inputs[0][:rows].copy_(noise[begin:begin + rows])
+                    if graph is None:
+                        output = candidates(inputs)
+                    else:
+                        graph.replay()
+                    if start == 0:
+                        destination.copy_(output[:rows])
+                    else:
+                        found = output[:rows, -1] > 0
+                        destination.copy_(torch.where(found[:, None], output[:rows], destination))
+                        destination[:, -1].add_(found * start)
+                    if grid:
+                        inputs[-1][:rows] = destination[:, -1] == 0
+                        if not bool(inputs[-1].any()):
+                            break
             if return_tensors:
                 return result, regions
             attempts = result[:, -1].to(torch.long).cpu().tolist()
@@ -7038,7 +6140,7 @@ def _check_physical_robot_starts(env, samples, starts, poses, origins, *, detail
     """
     if len(samples) != len(starts) or poses.shape[0] != len(starts):
         raise ValueError("Physical reset validation batch sizes differ.")
-    if not starts:
+    if len(starts) == 0:
         return torch.empty(0, device=poses.device, dtype=torch.bool)
     model = env.robot_pose_model
     output = []
@@ -7048,7 +6150,8 @@ def _check_physical_robot_starts(env, samples, starts, poses, origins, *, detail
         selected = starts[begin:begin + 128]
         # This startup-only check is an independent reference for the FP32 IK
         # result. TF32 rounding must not decide a 0.2 mm collision invariant.
-        q = torch.stack([torch.as_tensor(start[0],device=poses.device,dtype=torch.float64) for start in selected])
+        q = (selected.to(dtype=torch.float64) if isinstance(selected, torch.Tensor)
+             else torch.stack([torch.as_tensor(start[0],device=poses.device,dtype=torch.float64) for start in selected]))
         expected = model.forward_batch(q)
         actual = poses[begin:begin + len(selected)].to(torch.float64)
         positions = (actual[..., :3] - origins[begin:begin + len(selected), None].to(torch.float64)
@@ -7194,11 +6297,6 @@ def pack_episode_states(default_state, samples, lower, upper, upright, *, propos
     states[..., 3:7] = torch.where(active[..., None], quat_mul(rotation, upright[None]), states[..., 3:7])
     states[..., 7:] = 0
     return states, active, slots
-
-
-def _episode_seed(base_seed, env_id, reset_count):
-    """A row's random stream is independent of reset batching and ordering."""
-    return random.Random(f"{base_seed}:{env_id}:{reset_count}").randrange(2**63 - 1)
 
 
 def _initialize_episode_reset(env):
@@ -8808,6 +7906,26 @@ def _capture_constructive_views(env, runtime, samples, requests, default, origin
         tuple(value[selection] for value in proposed), states[selection], active[selection], slots[selection])
 
 
+def _sample_independent_layouts(env, runtime, seeds, roles):
+    """Dispatch only the current reset's rows. Keep the serial and CPU pool draws identical."""
+    if not hasattr(runtime, "layout_geometry_cache"):
+        from ..placement.layout_generator import LayoutGeometryCache
+        from ..placement.workers import ResetWorkers, worker_count
+
+        runtime.layout_geometry_cache = LayoutGeometryCache()
+        count = worker_count(getattr(env.cfg, "layout_workers", 0), env.num_envs)
+        runtime.workers = ResetWorkers(env.spawn_geometries, count) if count > 1 else None
+    jobs = []
+    for seed, (target, blocker) in zip(seeds, roles):
+        rules, kwargs = scene_sampling_parameters(env, seed)
+        jobs.append((rules, seed, target, blocker, kwargs))
+    if runtime.workers is not None and len(jobs) > 1:
+        return runtime.workers.layouts(jobs)
+    return [sample_sequential_scene(env.spawn_geometries, rules, seed=seed, target_id=target,
+                blocker_id=blocker, geometry_cache=runtime.layout_geometry_cache, **kwargs)
+            for rules, seed, target, blocker, kwargs in jobs]
+
+
 def _build_episode_batch(env, runtime, ids, *, scene_generation=None):
     """Prepare checked episodes, or a singleton template for a shared scene round.
 
@@ -8820,19 +7938,25 @@ def _build_episode_batch(env, runtime, ids, *, scene_generation=None):
     scene, specs, m = env.task_scene_data, runtime.specs, ids.numel()
     capacity, observation_capacity = _active_object_capacity(env), env.cfg.mdp.max_objects
     sequential = env.spawn_rules.generation_mode == 'sequential'
-    sampling_rules, layout_kwargs = scene_sampling_parameters(env, scene_generation)
+    independent = scene_generation is None and getattr(env.cfg, "independent_scene_resets", False)
+    if not independent:
+        sampling_rules, layout_kwargs = scene_sampling_parameters(env, scene_generation)
     clutter = env.spawn_rules.generation_mode == 'clutter'
     parameterized = env.spawn_rules.generation_mode in ('parameterized', 'clutter')
     constructive = sequential or parameterized or env.spawn_rules.generation_mode == "constructive"
     layout_budget = 1 if constructive else env.cfg.initial_vision.max_layout_attempts
-    selected = ids.tolist()
-    counts = runtime.reset_counts[ids].tolist()
+    selected, counts = torch.stack((ids, runtime.reset_counts[ids])).cpu().tolist()
+    if independent:
+        offset = getattr(env.cfg, "initial_scene_index", 0)
+        if type(offset) is not int or offset < 0:
+            raise ValueError("initial_scene_index must be a nonnegative integer.")
+        counts = [count + offset for count in counts]
     if scene_generation is not None:
         if m != 1:
             raise ValueError("A shared scene template must be prepared in one environment.")
         counts = [scene_generation]
     seeds = [_episode_seed(int(env.cfg.seed), index, count) for index, count in zip(selected, counts)]
-    streams = [random.Random(seed) for seed in seeds]
+    streams = [] if sequential else [random.Random(seed) for seed in seeds]
     roles = []
     if sequential:
         forced = []
@@ -8856,7 +7980,7 @@ def _build_episode_batch(env, runtime, ids, *, scene_generation=None):
             if not blockers:
                 raise ValueError("Blocker must have a different type from the unique Target.")
             roles.append((target, rng.choice(blockers)))
-    saved = (robot.data.root_state_w[ids].clone(),
+    saved = None if independent else (robot.data.root_state_w[ids].clone(),
              robot.data.joint_pos[ids].clone(), robot.data.joint_vel[ids].clone(),
              robot.data.joint_pos_target[ids].clone(), robot.data.joint_vel_target[ids].clone(),
              robot.data.joint_effort_target[ids].clone())
@@ -8865,13 +7989,14 @@ def _build_episode_batch(env, runtime, ids, *, scene_generation=None):
     if not hasattr(runtime, "support_heights"):
         runtime.support_heights = default.new_tensor([object_spawn_height(env.spawn_rules, g)
                                                      for g in env.spawn_geometries])
-    batch = EpisodeBatch(
+    batch = None if independent else EpisodeBatch(
         object_state=default.new_zeros((m, len(specs), 13)),
         object_ids=torch.full((m, capacity), -1, device=env.device, dtype=torch.long),
         active=torch.zeros((m, len(specs)), device=env.device, dtype=torch.bool),
         target_id=torch.tensor([-1 if role[0] is None else role[0] for role in roles], device=env.device),
         blocker_id=torch.tensor([-1 if role[1] is None else role[1] for role in roles], device=env.device),
-        access_region=default.new_zeros((m, 4)), joint_positions=torch.zeros_like(saved[1]),
+        access_region=default.new_zeros((m, 4)),
+        joint_positions=default.new_zeros((m, robot.data.joint_pos.shape[1])),
         geometry_b=default.new_zeros((m, observation_capacity, 10)),
         spaces_b=default.new_zeros((m, env.cfg.max_spaces, 9)) if getattr(env.cfg, "max_spaces", 0) else None,
         geometry_valid=torch.zeros((m, observation_capacity), device=env.device, dtype=torch.bool),
@@ -8888,8 +8013,9 @@ def _build_episode_batch(env, runtime, ids, *, scene_generation=None):
         with runtime.vision.capture_session():
             for attempt in range(layout_budget):
                 candidates, samples = [], []
-                # print(f"[Episode reset] sampling {len(pending)} independent episodes, proposal {attempt + 1}", flush=True)
-                if sequential:
+                if independent:
+                    proposals = _sample_independent_layouts(env, runtime, seeds, roles)
+                elif sequential:
                     proposals = [sample_sequential_scene(env.spawn_geometries, sampling_rules,
                         seed=seeds[row], target_id=roles[row][0], blocker_id=roles[row][1], **layout_kwargs) for row in pending]
                 elif clutter:
@@ -8944,6 +8070,37 @@ def _build_episode_batch(env, runtime, ids, *, scene_generation=None):
                             object_poses=vision_poses, root_poses=roots)
                     else:
                         snapshots = runtime.vision.capture_batch(requests, object_poses=vision_poses, root_poses=roots)
+                if independent:
+                    # All rows have the same observation capacity. Keep the single
+                    # packed batch through IK, including rows with different clutter.
+                    if any(snapshot is None for snapshot in snapshots):
+                        raise RuntimeError("Independent scene camera failed to produce a snapshot.")
+                    valid = torch.stack([snapshot.valid for snapshot in snapshots])
+                    if not bool(valid[:, :2].all()):
+                        bad = (~valid[:, :2].all(1)).nonzero().flatten().tolist()
+                        failed = [(selected[i], seeds[i]) for i in bad[:3]]
+                        raise RuntimeError(f"Missing initial Target/Blocker observations for (env, seed) {failed}")
+                    # Build directly from the packed draws. The IK step fills
+                    # only the three robot fields before the physical commit.
+                    target_ids, blocker_ids = torch.tensor(
+                        [(s.target_id, s.blocker_id) for s in samples], device=env.device).unbind(1)
+                    batch = EpisodeBatch(
+                        object_state=states, active=active, object_ids=slots, geometry_valid=valid,
+                        target_id=target_ids, blocker_id=blocker_ids,
+                        access_region=default.new_tensor([s.access_region for s in samples]),
+                        visibility=default.new_tensor([s.visible_fractions if s.visible_fractions is not None
+                                                       else (-1., -1.) for s in snapshots]),
+                        geometry_b=torch.stack([s.geometry_b for s in snapshots]),
+                        observed_ids=torch.stack([s.observed_ids for s in snapshots]),
+                        camera_pose=torch.stack([s.camera_pose_w for s in snapshots]),
+                        camera_intrinsics=torch.stack([s.intrinsics for s in snapshots]),
+                        spaces_b=(torch.stack([s.spaces_b for s in snapshots])
+                                  if getattr(env.cfg, "max_spaces", 0) else None),
+                        seeds=torch.tensor(seeds, device=env.device, dtype=torch.long),
+                        joint_positions=default.new_zeros((m, robot.data.joint_pos.shape[1])),
+                        robot_regions=default.new_zeros((m, 6)), robot_tcp=default.new_zeros((m, 3)),
+                    )
+                    return batch, samples, proposed, seeds
                 visible = [index for index, snapshot in enumerate(snapshots) if snapshot is not None
                            and (not sequential or bool(snapshot.valid[:2].all()))]
                 diagnostics = getattr(runtime.vision, "last_diagnostics", ())
@@ -9142,6 +8299,15 @@ def _shared_reset_batch(env, runtime, ids, template, sample):
         cache = SimpleNamespace(template=template, sample=sample, proposals=_episode_proposals(
             [sample], len(runtime.specs), env.device, batch.object_state.dtype,
             support_heights=runtime.support_heights, max_objects=_active_object_capacity(env)), robot=None)
+    _randomize_episode_starts(env, runtime, ids, batch, seeds, template=template, cache=cache)
+    runtime.shared_inputs = cache
+    return batch
+
+
+def _randomize_episode_starts(env, runtime, ids, batch, seeds, *, template=None, cache=None,
+                              samples=None, proposals=None):
+    """Search continuously around the validated anchor for each row."""
+    count = ids.numel()
     rules = env.cfg.robot_start
     pending = list(range(count))
     recovery_count, searches = 0, 0
@@ -9152,9 +8318,16 @@ def _shared_reset_batch(env, runtime, ids, template, sample):
         before = len(pending)
         searches += 1
         tensor_starts = torch.device(env.device).type == "cuda"
+        if cache is not None:
+            current, kwargs = [cache.sample] * len(pending), dict(scene_cache=cache)
+        else:
+            current = [samples[row] for row in pending]
+            selection = slice(None) if before == count else torch.tensor(pending, device=env.device)
+            kwargs = dict(proposals=tuple(value[selection] for value in proposals),
+                          anchor_positions=batch.joint_positions[selection])
         starts = _sample_robot_starts(
-            env, [sample] * len(pending), [seeds[row] + 7_919 * (attempt + 1) for row in pending],
-            scene_cache=cache, return_tensors=tensor_starts, recovery=recovering)
+            env, current, [seeds[row] + 7_919 * (attempt + 1) for row in pending],
+            return_tensors=tensor_starts, recovery=recovering, **kwargs)
         if tensor_starts:
             result, regions = starts
             rows = torch.tensor(pending, device=env.device)
@@ -9186,8 +8359,11 @@ def _shared_reset_batch(env, runtime, ids, template, sample):
     # success so frequent recovery cannot silently collapse the start domain.
     if pending:
         rows = torch.tensor(pending, device=env.device, dtype=torch.long)
-        for name in ("joint_positions", "robot_regions", "robot_tcp"):
-            getattr(batch, name)[rows] = getattr(template, name).expand(len(pending), -1)
+        if template is not None:
+            for name in ("joint_positions", "robot_regions", "robot_tcp"):
+                getattr(batch, name)[rows] = getattr(template, name).expand(len(pending), -1)
+        # Independent rows were initialized with their own anchor. Only
+        # accepted candidates ever overwrite those three fields.
         runtime.last_robot_start_fallback = dict(
             env_ids=ids[rows].cpu().tolist(), seeds=[seeds[row] for row in pending],
             reset_counts=runtime.reset_counts[ids[rows]].cpu().tolist(),
@@ -9205,19 +8381,10 @@ def _shared_reset_batch(env, runtime, ids, template, sample):
         "Reset/robot_start_recovery_count": float(recovery_count),
         "Reset/robot_start_search_rounds": float(searches),
     }
-    runtime.shared_inputs = cache
-    return batch
 
 
-@torch.no_grad()
-def reset_scene(env, env_ids=None):
-    """Restore a shared scene, with freshly randomized robot starts on every reset."""
-    ids = torch.arange(env.num_envs, device=env.device) if env_ids is None else env_ids
-    if ids.numel() == 0:
-        return
-    if ids.ndim != 1 or ids.dtype != torch.long:
-        raise ValueError("Native reset IDs must be a one-dimensional int64 tensor.")
-    runtime = _initialize_episode_reset(env)
+def _reset_shared_scene(env, runtime, ids):
+    """Compatibility path for multi-attempt recordings of a single scene."""
     refresh = (not hasattr(runtime, "shared_template")
                or env.common_step_counter >= runtime.next_scene_step)
     if refresh:
@@ -9265,6 +8432,77 @@ def reset_scene(env, env_ids=None):
     contact_hold = getattr(env, "_blocker_contact_hold", None)
     if contact_hold is not None:
         contact_hold.configure_blocker(sample.blocker_id)
+
+
+def _reset_independent_scenes(env, runtime, ids):
+    """Construct, observe and commit exactly the requested rows at this reset."""
+    if not env.cfg.dynamic_parking or env.spawn_rules.generation_mode != "sequential":
+        raise ValueError("Independent resets require dynamic_parking and the sequential placement rules.")
+    batch, samples, proposals, seeds = _build_episode_batch(env, runtime, ids)
+    relocation = _independent_relocation(
+        samples, env.spawn_rules, env.cfg.relocation_include_front_corridors,
+        device=env.device, dtype=batch.object_state.dtype)
+    anchor_seeds = [seed + 7919 for seed in seeds]
+    anchors, regions = _sample_robot_starts(
+        env, samples, anchor_seeds, proposals=proposals, return_tensors=True)
+    missing = (anchors[:, -1] == 0).nonzero().flatten().tolist()
+    if missing:
+        rows = torch.tensor(missing, device=env.device)
+        recovered, details = _recover_initial_robot_starts(
+            env, [samples[i] for i in missing], [anchor_seeds[i] for i in missing],
+            [None] * len(missing), tuple(v[rows] for v in proposals))
+        for index, start in enumerate(recovered):
+            if start is None:
+                row = missing[index]
+                raise RuntimeError(f"No valid IK anchor for env {int(ids[row])}, seed {seeds[row]}: {details[index]}")
+            anchors[missing[index], :-5] = start[0]
+            anchors[missing[index], -5:-2] = start[2]
+    batch.joint_positions = anchors[:, :-5].contiguous()
+    batch.robot_regions = regions
+    batch.robot_tcp = anchors[:, -5:-2].contiguous()
+    _randomize_episode_starts(env, runtime, ids, batch, seeds, samples=samples, proposals=proposals)
+    apply_episode_batch(env, ids, batch)
+    # Validate the actual committed pose, including any anchor fallback.
+    # This avoids temporarily staging and restoring every robot for FK.
+    poses = env.scene["robot"].data.body_link_pose_w[ids]
+    poses[..., 3:] = convert_quat(poses[..., 3:], to="xyzw")
+    match = _check_physical_robot_starts(
+        env, samples, batch.joint_positions, poses, env.scene.env_origins[ids])
+    if not bool(match.all()):
+        raise RuntimeError(f"Native FK differs from validated starts for environments {ids[~match].tolist()}.")
+    scene = env.task_scene_data
+    for name, values in zip(("relocation_regions", "relocation_vertex_counts", "relocation_valid"), relocation):
+        if getattr(scene, name) is None:
+            setattr(scene, name, values.new_zeros((env.num_envs, *values.shape[1:])))
+        getattr(scene, name)[ids] = values
+    contact_hold = getattr(env, "_blocker_contact_hold", None)
+    if contact_hold is not None:
+        contact_hold.configure_blocker(scene.blocker_id, env_ids=ids)
+    metrics = runtime.pending_reset_metrics
+    metrics["Reset/scene_object_count"] = sum(len(s.active_ids) for s in samples) / len(samples)
+    certs = [s.parameter_certificate for s in samples]
+    if "layout_difficulty" in certs[0]:
+        metrics.update({
+            "Reset/layout_difficulty": sum(c["layout_difficulty"] for c in certs) / len(certs),
+            "Reset/scene_requested_object_count": sum(c["requested_count"] for c in certs) / len(certs),
+            "Reset/scene_route_obstacle_count": sum(len(c["layout_guards"]) for c in certs) / len(certs),
+            "Reset/layout_near_side": sum(c["layout_near_side"] for c in certs) / len(certs),
+        })
+
+
+@torch.no_grad()
+def reset_scene(env, env_ids=None):
+    """Generate a new scene per reset row, or keep a shared recording window."""
+    ids = torch.arange(env.num_envs, device=env.device) if env_ids is None else env_ids
+    if ids.numel() == 0:
+        return
+    if ids.ndim != 1 or ids.dtype != torch.long:
+        raise ValueError("Native reset IDs must be a one-dimensional int64 tensor.")
+    runtime = _initialize_episode_reset(env)
+    if getattr(env.cfg, "independent_scene_resets", False):
+        _reset_independent_scenes(env, runtime, ids)
+    else:
+        _reset_shared_scene(env, runtime, ids)
     runtime.mdp_reset_scene = env.task_scene_data
     runtime.mdp_reset_ids = env_ids
     fallback = getattr(runtime, "last_robot_start_fallback", None)

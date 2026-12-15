@@ -1,0 +1,5 @@
+asset,usd,source_approximation,contact_offset_m,rest_offset_m
+ycb_003_cracker_box,003_cracker_box.usd,convexHull,0.019999999552965164,0.0
+ycb_004_sugar_box,004_sugar_box.usd,convexHull,0.019999999552965164,0.0
+ycb_005_tomato_soup_can,005_tomato_soup_can.usd,convexHull,0.019999999552965164,0.0
+ycb_006_mustard_bottle,006_mustard_bottle.usd,convexDecomposition,0.019999999552965164,0.0

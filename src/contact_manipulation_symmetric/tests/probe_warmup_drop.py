@@ -32,6 +32,7 @@ def scan(args):
 
     task_name = "Isaac-Contact-Manipulation-Symmetric-UR5e-v0"
     cfg = load_cfg_from_registry(task_name, "env_cfg_entry_point")
+    cfg.independent_scene_resets = False  # This diagnostic compares repeated trials of one layout.
     cfg.seed, cfg.scene.num_envs, cfg.sim.device = args.seed, args.num_envs, args.device
     cfg.sim.render_interval = 2**31 - 1
     cfg.tensorboard_sensor_monitor = False

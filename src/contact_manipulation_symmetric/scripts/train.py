@@ -203,6 +203,9 @@ def main(env_cfg, agent_cfg):
         resume_path, max_spaces=env_cfg.max_spaces, scene_readout=readout,
     )
     prepare_scene_layout(env_cfg, agent_cfg, completed_iterations=resume_completed, training=True)
+    if env_cfg.independent_scene_resets and resume_completed:
+        # Each environment can have at most one episode reset per control step.
+        env_cfg.initial_scene_index += resume_completed * agent_cfg.num_steps_per_env + 1
     parking = "dynamic with gravity compensation" if env_cfg.dynamic_parking else "kinematic"
     print(f"[INFO] Unused object parking: {parking}", flush=True)
     object_count_phase = None
@@ -252,7 +255,7 @@ def main(env_cfg, agent_cfg):
             start, end = object_count_phase
             print(f"[INFO] Scene object curriculum: Target + Blocker only through iteration {start}; "
                   f"grow to {env_cfg.spawn_rules.min_objects}..{env_cfg.spawn_rules.max_objects} "
-                  f"by iteration {end} (completed rollouts: {completed}; new shared scenes only).", flush=True)
+                  f"by iteration {end} (completed rollouts: {completed}; new layouts only).", flush=True)
         dump_yaml(str(log_dir / "params/env.yaml"), env_cfg)
         dump_yaml(str(log_dir / "params/agent.yaml"), agent_cfg)
         started = time.time()
@@ -262,6 +265,8 @@ def main(env_cfg, agent_cfg):
         if runner is not None and runner.logger.writer is not None:
             runner.logger.writer.flush()
             runner.logger.writer.close()
+        from contact_manipulation_symmetric.placement.workers import close_reset_workers
+        close_reset_workers(env)
         env.close()
 
 

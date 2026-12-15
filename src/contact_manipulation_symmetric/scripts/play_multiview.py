@@ -132,7 +132,8 @@ class TelemetryWriter:
 def main(env_cfg, agent_cfg):
     agent_cfg = cli_args.update_rsl_rl_cfg(agent_cfg, args_cli)
     agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, installed_version)
-    # Match play.py and record the same environment in every view.
+    # Each recording keeps one layout across retries for the full scene window.
+    env_cfg.independent_scene_resets = False
     env_cfg.curriculum.scene_object_count = None
     env_cfg.spawn_object_count_range = None
     env_cfg.scene_object_curriculum_start_iteration = None
@@ -216,6 +217,7 @@ def main(env_cfg, agent_cfg):
         metadata = {
             "checkpoint": str(checkpoint), "iteration": runner.current_learning_iteration,
             "scene_layout_mode": env_cfg.scene_layout_mode,
+            "independent_scene_resets": env_cfg.independent_scene_resets,
             "dynamic_parking": env_cfg.dynamic_parking,
             "layout_warmup": env_cfg.layout_warmup,
             "layout_probabilities": env_cfg.layout_probabilities,

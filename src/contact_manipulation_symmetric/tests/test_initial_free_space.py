@@ -93,6 +93,10 @@ class PartitionTests(unittest.TestCase):
         self.assertEqual(result.shape, (6, 9))
         self.assertFalse(result[3:].any())
         np.testing.assert_array_equal(result[:2], select_space_nodes(space, (-1.15, .02), .005, capacity=2))
+        # Once full, an equally large component encountered later can still win
+        # by distance, even with a single available slot.
+        mask[30:50, 10:21] = False
+        np.testing.assert_array_equal(result[1:2], select_space_nodes(space, (-1.15, .02), .005, capacity=1))
         self.assertFalse(select_space_nodes(space, (-1.15, .02), .01).any())
 
     def check_partition(self, mask, priority="area"):
@@ -135,6 +139,18 @@ class PartitionTests(unittest.TestCase):
         self.assertEqual(partition_free_space(mask), [(0, 0, 40, 16), (8, 16, 32, 24)])
         self.assertEqual(self.check_partition(mask, "short_side"),
                          [(0, 0, 8, 16), (8, 0, 32, 24), (32, 0, 40, 16)])
+
+    def test_area_filter_keeps_large_strip_after_smaller_square(self):
+        mask = np.zeros((80, 100), dtype=bool)
+        mask[:10, :10] = True
+        mask[:2, :] = True
+        mask[20::2, ::2] = True  # disconnected fragments, each below threshold
+        space = SpaceMap(mask, mask, ~mask, GRID)
+        # Short-side partition first removes the 100-cell square. The remaining
+        # 180-cell strip qualifies even at the exact area cutoff.
+        nodes = select_space_nodes(space, (-1.1, .1), 180 * GRID.pitch**2)
+        np.testing.assert_allclose(nodes[0], [-1.195, .025, 0., 0., .225, 0., .005, 0., 0.])
+        self.assertFalse(nodes[1:].any())
 
     def test_invalid_priority(self):
         with self.assertRaises(ValueError):

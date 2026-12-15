@@ -234,6 +234,11 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     # One switch for train, play and multiview. "rollback" restores the old packer,
     # its count schedule, 0.1 mm spawn gap and full-density checkpoint playback.
     scene_layout_mode: str = "main"
+    # Training and play sample a new scene for every resetting row. The
+    # multiview evaluator explicitly requests the historical retry window.
+    independent_scene_resets: bool = True
+    # Maximum CPU processes for current reset requests. 0 runs synchronously in the simulator process.
+    layout_workers: int = 4
     # Keep every pool body dynamic. False restores the shared USD kinematic switch.
     dynamic_parking: bool = True
     layout_two_object_warmup_iterations: int = 0
@@ -244,7 +249,7 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     layout_curriculum_start_weights: tuple[float, float, float] = (1.0 / 3.0,) * 3
     layout_curriculum_end_weights: tuple[float, float, float] = (1.0 / 3.0,) * 3
     layout_spawn_height_offset: float = 0.001  # main only, metres above shelf
-    # Runtime state of the next shared scene. Partial resets never resample a layout.
+    # Current sampling distribution. Existing episodes keep their layout.
     layout_warmup: bool = False
     layout_probabilities: tuple[float, float, float] | None = None
     layout_background_progress: float = 1.0
@@ -254,9 +259,9 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     scene_object_curriculum_end_iteration: int = 45000
     # Runtime sampling bounds only. Never resize the physical pool/observation.
     spawn_object_count_range: tuple[int, int] | None = None
-    initial_scene_index: int = 0  # First shared layout index for the configured seed.
+    initial_scene_index: int = 0  # First layout index for the configured seed.
     mdp: MdpCfg = MdpCfg()
-    # Construct one shared layout directly; partial resets reuse its vision.
+    # Generate layouts at reset without a scene bank.
     spawn_rules: SpawnRules = SpawnRules(
         generation_mode="sequential", min_objects=MIN_ACTIVE_OBJECTS, max_objects=MAX_ACTIVE_OBJECTS,
         spawn_height_offset=0.0001,
@@ -296,7 +301,7 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
         if type(self.max_spaces) is not int or self.max_spaces not in (0, 6):
             raise ValueError("max_spaces must be 0 (objects only) or 6 (object-space graph).")
         for name in ("transition_cuda_graph", "support_cuda_graph", "robot_start_cuda_graph", "dynamic_parking",
-                     "relocation_include_front_corridors", "access_region_to_back_wall"):
+                     "relocation_include_front_corridors", "access_region_to_back_wall", "independent_scene_resets"):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a boolean.")
         if self.relocation_include_front_corridors and self.spawn_rules.generation_mode != "sequential":

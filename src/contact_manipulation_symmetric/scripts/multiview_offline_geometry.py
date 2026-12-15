@@ -20,7 +20,7 @@ from evaluate_multiview_metrics import reset_geometry
 
 NATIVE_SOURCE = Path(__file__).with_suffix(".cpp")
 _DEFAULT_ASSETS = Path("outputs/contact_manipulation_symmetric/layout_curriculum/layout_assets.json")
-DEFAULT_LAYOUT_SOURCE = Path(__file__).resolve().parents[1] / "contact_manipulation_symmetric/mdp/events.py"
+DEFAULT_LAYOUT_SOURCE = Path(__file__).resolve().parents[1] / "contact_manipulation_symmetric/placement/sampling.py"
 DEFAULT_ASSETS = Path(__file__).resolve().parents[3] / _DEFAULT_ASSETS
 
 
@@ -63,7 +63,7 @@ class FootprintGeometry:
 
 def _legacy_layout_module(source):
     """Load the pure sequential planner without importing Kit or Warp."""
-    wanted = {"SequentialSceneGenerator", "object_spawn_height", "_episode_seed"}
+    wanted = {"SequentialSceneGenerator", "object_spawn_height", "_episode_seed", "background_object_count"}
     tree = ast.parse(source.read_text(encoding="utf-8"), filename=str(source))
     definitions = []
     for node in tree.body:
@@ -74,7 +74,10 @@ def _legacy_layout_module(source):
             isinstance(target, ast.Name) and target.id == "_SEQUENTIAL_EPS" for target in node.targets
         ):
             definitions.append(node)
-    scope = dict(np=np, math=math, random=random, copy=copy)
+    scope = dict(np=np, math=math, random=random, copy=copy, MIN_ACTIVE_OBJECTS=15, MAX_ACTIVE_OBJECTS=15)
+    if source == DEFAULT_LAYOUT_SOURCE:
+        rules = ast.parse(source.with_name("rules.py").read_text(encoding="utf-8"))
+        definitions.extend(node for node in rules.body if getattr(node, "name", "") == "background_object_count")
     exec(compile(ast.Module(body=definitions, type_ignores=[]), str(source), "exec"), scope)
     return scope
 

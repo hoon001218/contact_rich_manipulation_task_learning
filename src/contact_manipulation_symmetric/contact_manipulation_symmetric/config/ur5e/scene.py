@@ -27,7 +27,7 @@ from isaaclab.sim.spawners.spawner_cfg import RigidObjectSpawnerCfg
 from isaaclab.sim.utils import clone, get_current_stage
 from isaaclab.utils import configclass
 
-from ..object_pool import MAX_ACTIVE_OBJECTS, OBJECT_COPIES_PER_ASSET
+from ..object_pool import MAX_ACTIVE_OBJECTS, OBJECT_COPIES_PER_ASSET, YCB_CONTACT_OFFSET_M
 
 NUCLEUS_ROOT = os.environ.get("CONTACT_MANIPULATION_NUCLEUS_ROOT", "omniverse://192.168.0.13").rstrip("/")
 DEFAULT_SHELF_USD_PATH = f"{NUCLEUS_ROOT}/Library/Shelf/Arena/Collected_speedrack_shape/speedrack_shape.usd"
@@ -88,6 +88,8 @@ ASSET_SPECS = (
 )
 # The physical pool is independent of the policy's ten observation slots.
 MAX_ACTIVE_ASSET_TYPES = min(MAX_ACTIVE_OBJECTS, len(ASSET_SPECS))
+if 1 + (MAX_ACTIVE_ASSET_TYPES - 1) * OBJECT_COPIES_PER_ASSET < MAX_ACTIVE_OBJECTS:
+    raise ValueError("CONTACT_MANIPULATION_POOL_COPIES cannot supply the requested count with a unique Target.")
 OBJECT_SPECS = tuple(
     ObjectSpec(
         name=spec.name if copy_index == 0 else f"{spec.name}_copy_{copy_index + 1:02d}",
@@ -1571,7 +1573,7 @@ class TaskObjectPool(RigidObjectCollection):
         self._data._object_com_pose_w.timestamp = -1.0
 
     def set_active_objects(self, active: torch.Tensor, env_ids=None, *, dynamic_parking: bool = False) -> None:
-        """Commit one shared mask before pose writes. Choose the parking mode once per run."""
+        """Update only reset rows. Legacy USD kinematics require one shared mask."""
         if env_ids is not None and len(env_ids) == 0:
             return
         ids = self._ALL_ENV_INDICES if env_ids is None else env_ids
@@ -1579,14 +1581,17 @@ class TaskObjectPool(RigidObjectCollection):
             raise ValueError("Object activity must be a boolean (selected environments, pool objects) tensor.")
         if self._dynamic_parking is not None and self._dynamic_parking != dynamic_parking:
             raise ValueError("Changing dynamic_parking requires a new environment.")
+        if dynamic_parking:
+            self.parked_mask[ids] = ~active
+            self._dynamic_parking = True
+            return
         if self._active_pattern is not None and torch.equal(active, self._active_pattern.expand_as(active)):
             return
         if len(ids) != self.num_instances or not torch.equal(ids.sort().values, self._ALL_ENV_INDICES):
             raise ValueError("Only a full shared-scene reset may change object activity.")
         if not torch.equal(active, active[:1].expand_as(active)):
             raise ValueError("All environments must share the same active object mask.")
-        if not dynamic_parking:
-            self._apply_kinematic_flags(active[0])
+        self._apply_kinematic_flags(active[0])
         self._dynamic_parking = dynamic_parking
         self._active_pattern = active[0].clone()
         self.parked_mask[:] = ~self._active_pattern
@@ -1651,7 +1656,12 @@ def make_object_collection_cfg() -> RigidObjectCollectionCfg:
                 prim_path=f"{{ENV_REGEX_NS}}/{spec.name}",
                 spawn=(FlatBoxUsdCfg if spec.asset_name in YCB_BOX_ASSETS else sim_utils.UsdFileCfg)(
                     usd_path=spec.usd_path,
-                    # Keep each USD collider's offsets. Flat boxes copy the source mesh's authored values.
+                    # Apply optional YCB overrides before sharing collider prototypes.
+                    collision_props=(
+                        sim_utils.CollisionPropertiesCfg(contact_offset=YCB_CONTACT_OFFSET_M)
+                        if YCB_CONTACT_OFFSET_M is not None and spec.asset_name.startswith("ycb_")
+                        else None
+                    ),
                     rigid_props=sim_utils.RigidBodyPropertiesCfg(
                         disable_gravity=False,
                         kinematic_enabled=False,
@@ -2027,7 +2037,7 @@ def inspect_geometry(env: object) -> tuple[tuple[ObjectGeometry, ...], SpawnRule
     return tuple(geometries), rules
 
 
-def share_rigid_body_geometry(stage, template_path: str, output_path: str) -> int:
+def share_rigid_body_geometry(stage, template_path: str, output_path: str, *, object_assets=None) -> int:
     """Bake completed body subtrees once, then share their geometry via USD instances.
 
     Body roots remain individually addressable and movable. Descendant bodies or
@@ -2053,14 +2063,8 @@ def share_rigid_body_geometry(stage, template_path: str, output_path: str) -> in
     flattened = stage.Flatten()
     layer = Sdf.Layer.CreateNew(output_path)
     library = Usd.Stage.Open(layer)
-    for index, path in enumerate(bodies):
-        live = stage.GetPrimAtPath(path)
-        physics_material, _ = UsdShade.MaterialBindingAPI(live).ComputeBoundMaterial("physics")
-        shared_material = (physics_material.GetPath() if physics_material
-                           and physics_material.GetPath().HasPrefix(Sdf.Path(f'{template_path}/ContactMaterials')) else None)
-        filtered_pairs = (UsdPhysics.FilteredPairsAPI(live).GetFilteredPairsRel().GetTargets()
-                          if live.HasAPI(UsdPhysics.FilteredPairsAPI) else [])
-        expected_meshes = sum(prim.IsA(UsdGeom.Mesh) for prim in Usd.PrimRange(stage.GetPrimAtPath(path)))
+
+    def bake_body(index, path, shared_material):
         destination = Sdf.Path(f'/Body_{index}')
         Sdf.CopySpec(flattened, Sdf.Path(path), layer, destination)
         prototype = library.GetPrimAtPath(destination)
@@ -2101,11 +2105,41 @@ def share_rigid_body_geometry(stage, template_path: str, output_path: str) -> in
                     prim.RemoveAPI(UsdPhysics.MaterialAPI)
                 if prim.HasAPI(PhysxSchema.PhysxMaterialAPI):
                     prim.RemoveAPI(PhysxSchema.PhysxMaterialAPI)
+        return destination
+
+    # All copies of a catalog entry use the same asset and collision edits.
+    # Limit sharing to those explicitly declared copies, never distinct hand
+    # links or bodies that merely happen to have similar names or geometry.
+    catalog = object_assets or {}
+    prototypes = {}
+    for index, path in enumerate(bodies):
+        live = stage.GetPrimAtPath(path)
+        physics_material, _ = UsdShade.MaterialBindingAPI(live).ComputeBoundMaterial("physics")
+        shared_material = (physics_material.GetPath() if physics_material
+                           and physics_material.GetPath().HasPrefix(Sdf.Path(f'{template_path}/ContactMaterials')) else None)
+        filtered_pairs = (UsdPhysics.FilteredPairsAPI(live).GetFilteredPairsRel().GetTargets()
+                          if live.HasAPI(UsdPhysics.FilteredPairsAPI) else [])
+        expected_meshes = sum(prim.IsA(UsdGeom.Mesh) for prim in Usd.PrimRange(live))
+        name, _, body_path = path.removeprefix(template_path + "/").partition("/")
+        key = (catalog.get(name, name), body_path, shared_material)
+        destination = prototypes.get(key) if name in catalog else None
+        reuse = destination is not None
+        if reuse:
+            transform = UsdGeom.Xformable(live).GetLocalTransformation()
+        else:
+            destination = bake_body(index, path, shared_material)
+            if name in catalog:
+                prototypes[key] = destination
         # Root bindings/poses remain editable; only descendants form prototypes.
         # The baked subtree contains the resolved asset and our collision edits.
         # An older, stronger reference can restore its original offsets or
         # colliders once local descendant edits become instance proxies.
         live.GetReferences().SetReferences([Sdf.Reference(output_path, destination)])
+        if reuse and UsdGeom.Xformable(live).GetLocalTransformation() != transform:
+            # A pose inherited from a reference instead of authored locally
+            # needs its own baked root, otherwise parked bodies could overlap.
+            destination = bake_body(index, path, shared_material)
+            live.GetReferences().SetReferences([Sdf.Reference(output_path, destination)])
         if shared_material is not None:
             UsdShade.MaterialBindingAPI.Apply(live).Bind(
                 UsdShade.Material(stage.GetPrimAtPath(shared_material)),
@@ -2127,6 +2161,9 @@ def share_rigid_body_geometry(stage, template_path: str, output_path: str) -> in
                     bound, _ = UsdShade.MaterialBindingAPI(prim).ComputeBoundMaterial('physics')
                     if not bound or bound.GetPath() != shared_material:
                         raise RuntimeError(f'Shared physics material binding was lost: {prim.GetPath()}')
+    if catalog:
+        print(f"[INFO] Baked {len(library.GetPseudoRoot().GetChildren())} geometry roots "
+              f"for {len(bodies)} body instances, {len(prototypes)} distinct object assets.", flush=True)
     layer.Save()
     return len(bodies)
 
@@ -2192,7 +2229,10 @@ def spawn_shared_geometry(prim_path, cfg, translation=None, orientation=None, **
     template_path = '/World/envs/env_0'
     _deinstance_subtree(stage, template_path)
     configure_contact_materials(stage, template_path, cfg)
-    count = share_rigid_body_geometry(stage, template_path, output)
+    count = share_rigid_body_geometry(
+        stage, template_path, output,
+        object_assets={spec.name: (spec.asset_name, spec.usd_path) for spec in OBJECT_SPECS},
+    )
     print(f'[INFO] Shared geometry for {count} rigid bodies before environment cloning.', flush=True)
     print('[INFO] Contact materials: 3 definitions per environment, shared across bodies; '
           'per-object friction uses the fixed reset palette.', flush=True)

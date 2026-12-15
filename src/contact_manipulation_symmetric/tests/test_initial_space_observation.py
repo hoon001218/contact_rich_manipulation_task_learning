@@ -74,6 +74,25 @@ class SpaceObservationTests(unittest.TestCase):
         self.sensor.env.cfg.max_spaces = 0
         self.assertTrue(all(s.spaces_b is None for s in self.capture()))
 
+    def test_chunking_keeps_depth_camera_roles_and_initial_spaces_together(self):
+        # Separate scenes can have different occlusions and valid node counts.
+        self.labels[0] = -1
+        depth, labels = self.sensor._trace.return_value
+        depth[0, :] = 2.5
+        self.requests[1]['active_ids'] = (1, 0)
+        expected = self.capture()
+        self.sensor.capacity = 1
+        self.sensor._trace = Mock(side_effect=[(d, m) for d, m in zip(depth.split(1), labels.split(1))])
+        actual = self.sensor.observe_at_viewpoint(
+            self.requests, self.cameras, object_poses=self.poses, root_poses=self.roots, retain_images=True)
+        self.assertEqual(self.sensor._trace.call_count, 2)
+        self.assertEqual(len(actual), 2)
+        for row, (before, after) in enumerate(zip(expected, actual)):
+            for key in ('geometry_b', 'geometry_valid', 'observed_ids', 'spaces_b', 'camera_pose_w', 'intrinsics'):
+                torch.testing.assert_close(getattr(before, key), getattr(after, key), rtol=0, atol=0)
+            torch.testing.assert_close(after.depth.flatten(), depth[row])
+            torch.testing.assert_close(after.role_masks[:, :, 1], self.labels[row] == 1)
+
 
 if __name__ == "__main__":
     unittest.main()

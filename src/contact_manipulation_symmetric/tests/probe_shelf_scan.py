@@ -32,6 +32,7 @@ def scan(args):
 
     name = 'Isaac-Contact-Manipulation-Symmetric-UR5e-v0'
     cfg = load_cfg_from_registry(name, 'env_cfg_entry_point')
+    cfg.independent_scene_resets = False  # This diagnostic compares repeated trials of one layout.
     cfg.seed, cfg.scene.num_envs, cfg.sim.device = args.seed, args.num_envs, args.device
     if args.kinematic_parking:
         cfg.dynamic_parking = False

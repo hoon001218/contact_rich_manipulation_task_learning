@@ -1,4 +1,4 @@
-"""Batched physical task predicates and shared-scene round truncation."""
+"""Batched physical task predicates and episode timeouts."""
 
 from __future__ import annotations
 
@@ -48,12 +48,13 @@ def object_drop_condition(height_world, rotation, active, *, height_condition=1.
 
 
 def scene_time_out(env):
-    """Native episode timeout plus a common boundary for replacing the shared scene.
+    """Truncate each independent episode when its own step budget expires.
 
-    Early reset counters remain episode-local. Scene expiry truncates every row,
-    including recently restarted rows, so PPO bootstraps instead of marking failure.
+    Shared-scene evaluation also bounds retries by the recording's scene clock.
     """
     expired = env.episode_length_buf >= env.max_episode_length
+    if getattr(getattr(env, "cfg", None), "independent_scene_resets", False):
+        return expired
     runtime = getattr(env, "_episode_reset", None)
     deadline = getattr(runtime, "next_scene_step", math.inf)
     if runtime is not None and env.common_step_counter >= deadline:

@@ -1,4 +1,4 @@
-"""CPU checks for the native layout term, shared scene timing and checkpoint playback."""
+"""CPU checks for reset-time layout sampling, episode timing and checkpoint playback."""
 
 import random
 import sys
@@ -108,7 +108,7 @@ class LayoutCurriculumTests(unittest.TestCase):
         self.assertLessEqual(requested, capacity)
         self.assertEqual(task.MdpCfg().max_objects, 10)
 
-    def test_partial_resets_do_not_draw_layout_or_change_current_scene(self):
+    def test_curriculum_update_does_not_draw_layout_or_change_current_scene(self):
         env = train_env(completed=5000)
         env._episode_reset = SimpleNamespace(shared_sample=object(), scene_generation=450)
         before = vars(env._episode_reset).copy()
@@ -119,6 +119,39 @@ class LayoutCurriculumTests(unittest.TestCase):
                 term.func(env, [0, 2], **term.params)
         self.assertEqual(before, vars(env._episode_reset))
         self.assertAlmostEqual(env.cfg.layout_background_progress, 399 / 360000)
+
+    def test_independent_draws_follow_row_key_and_current_curriculum(self):
+        env = train_env(independent_scene_resets=True)
+        term = env.cfg.curriculum.scene_layout
+
+        def draw(env_id, reset_count):
+            key = fixtures.task._episode_seed(env.cfg.seed, env_id, reset_count)
+            return cur.scene_sampling_parameters(env, key)[1]
+
+        with self.assertRaisesRegex(ValueError, "reset key"):
+            cur.scene_sampling_parameters(env, None)
+        first = [draw(row, 0) for row in range(64)]
+        self.assertEqual({cur.layout_difficulty(*item["layout"][1:]) for item in first}, {0, 1, 2})
+        self.assertEqual({item["layout"][0] for item in first}, {-1, 1})
+        self.assertEqual({item["initial_neighbors"] for item in first}, {5, 6, 7})
+        subset = [7, 3, 61, 5]
+        self.assertEqual([draw(row, 0) for row in subset], [first[row] for row in subset])
+        self.assertNotEqual([draw(row, 1) for row in subset], [first[row] for row in subset])
+        env.common_step_counter = 10000 * RUNNER.num_steps_per_env
+        term.func(env, subset, **term.params)
+        self.assertEqual([draw(row, 0) for row in subset],
+                         [dict(first[row], background_progress=.5) for row in subset])
+        self.assertTrue(all(item["background_progress"] == 0. for item in first))
+
+    def test_independent_timeouts_ignore_shared_deadline(self):
+        env = train_env(independent_scene_resets=True)
+        env.max_episode_length = 400
+        env.episode_length_buf = torch.tensor([1, 399, 400, 401])
+        env.common_step_counter = 800
+        env._episode_reset = SimpleNamespace(next_scene_step=800)
+        self.assertEqual(fixtures.terminations.scene_time_out(env).tolist(), [False, False, True, True])
+        env.cfg.independent_scene_resets = False
+        self.assertTrue(fixtures.terminations.scene_time_out(env).all())
 
     def test_resume_and_play_have_equal_initial_draws_but_only_train_advances(self):
         for completed in (4999, 5000, 8000, 15000):

@@ -80,12 +80,21 @@ class DynamicParkingTests(unittest.TestCase):
         self.clear_forces(ids)  # Native collection reset clears permanent wrenches.
         self.write(ids, self.active)
         torch.testing.assert_close(self.forces, expected)
-        with self.assertRaises(ValueError):
-            self.write(ids, ~self.active)
-        torch.testing.assert_close(self.pool.parked_mask, ~self.active)
+        self.write(ids, ~self.active)
+        torch.testing.assert_close(self.pool.parked_mask[ids], self.active[ids])
+        torch.testing.assert_close(self.pool.parked_mask[1], ~self.active[1])
+        torch.testing.assert_close(self.forces[1], expected[1])
+        self.assertFalse(self.forces[ids][~self.active[ids]].any())
+
+    def test_independent_masks_use_the_mass_and_gravity_for_each_row(self):
+        self.write(self.ids, self.batch.active)
+        torch.testing.assert_close(self.pool.parked_mask, ~self.batch.active)
+        expected = -self.pool.data.default_mass * torch.tensor(self.env.sim.cfg.gravity)
+        expected[self.batch.active] = 0
         torch.testing.assert_close(self.forces, expected)
 
-    def test_rejects_nonshared_scene_before_writing_poses_or_forces(self):
+    def test_kinematic_mode_rejects_nonshared_scene_before_writing_poses_or_forces(self):
+        self.env.cfg.dynamic_parking = False
         before = self.pool.data.object_state_w.clone()
         with self.assertRaises(ValueError):
             self.write(self.ids, self.batch.active)  # Fixture gives each row a different active set.

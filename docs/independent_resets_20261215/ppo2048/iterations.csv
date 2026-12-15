@@ -1,0 +1,4 @@
+attempt,iteration,collection_s,update_s,total_s,transitions,steps_s,mean_episode_length,hand_velocity,mean_objects,time_penalty
+first,0,187.707,63.817,251.524,73728,293,1.08,0.9985,8.0273,0.0
+repeat,0,162.066,47.751,209.817,73728,351,1.08,0.9985,8.0273,0.0
+repeat,1,140.35,2.991,143.341,73728,514,1.06,1.0,8.0241,0.0

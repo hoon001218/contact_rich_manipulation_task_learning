@@ -519,27 +519,65 @@ class TaskContactSensor(ContactSensor):
     fall back for other sensor configurations.
     """
 
+    _FILTER_ENVS_PER_VIEW = 128
+
+    def _clear_blocker_views(self):
+        self._blocker_filter_base_view = None
+        self._blocker_filter_views = ()
+        self._blocker_force_w = None
+        self._blocker_id = None
+        self._blocker_columns = None
+        self._blocker_filter_paths = None
+
+    def _invalidate_initialize_callback(self, event):
+        self._clear_blocker_views()
+        super()._invalidate_initialize_callback(event)
+
     def _initialize_impl(self):
         # A stop/play recreates native views; never retain handles from an old
         # PhysX scene. Filtering can be enabled again after initialization.
-        self._blocker_filter_base_view = None
-        self._blocker_force_w = None
-        self._blocker_id = None
-        self._blocker_filter_paths = None
+        self._clear_blocker_views()
         super()._initialize_impl()
 
-    def enable_blocker_filtering(self, objects, env_prim_paths, blocker_id: int) -> bool:
-        """Track only the shared scene's Blocker in one native force column.
+    def enable_scene_blocker_filtering(self, env, blocker_ids: torch.Tensor) -> bool:
+        """Keep fixed contact views across arbitrary asynchronous resets."""
+        if self._blocker_columns is not None:
+            # The scene usually owns a persistent tensor updated in place.
+            # Also support a new tensor after reinitializing the task state.
+            self._blocker_id = blocker_ids
+            return False
+        objects = env.scene["object_collection"]
+        if env.spawn_rules.generation_mode == "sequential":
+            # The sequential generator (including forced asset roles) always
+            # picks the first copy of a type. Copies used for clutter do not
+            # need force columns. Other generators can assign any pool ID.
+            slots = {}
+            for index, spec in enumerate(env._episode_reset.specs):
+                slots.setdefault(spec.asset_name, index)
+            candidates = tuple(slots.values())
+        else:
+            candidates = tuple(range(objects.num_objects))
+        return self.enable_blocker_filtering(
+            objects, env.scene.env_prim_paths, blocker_ids, candidates=candidates)
+
+    def enable_blocker_filtering(self, objects, env_prim_paths, blocker_id: int | torch.Tensor,
+                                 *, candidates=None) -> bool:
+        """Bind either a single shared Blocker or a pool of possible Blockers.
 
         Native ContactSensor's single filter list cannot express this pairing
         for multiple sensing bodies. PhysX accepts an explicit filter list for
         each sensor row. Net forces still include *all* contacting objects.
-        A new shared Blocker replaces the view; partial resets reuse it.
         """
-        if not 0 <= blocker_id < objects.num_objects:
-            raise ValueError("Blocker ID is outside the object collection.")
-        if getattr(self, "_blocker_id", None) == blocker_id:
-            return False
+        if candidates is None:
+            if not 0 <= blocker_id < objects.num_objects:
+                raise ValueError("Blocker ID is outside the object collection.")
+            if self._blocker_columns is None and self._blocker_id == blocker_id:
+                return False
+            slots = (blocker_id,)
+        else:
+            if blocker_id.shape != (self._num_envs,) or blocker_id.dtype != torch.long:
+                raise ValueError("An independent scene needs one long Blocker ID per environment.")
+            slots = candidates
         if self.cfg.filter_prim_paths_expr or self.cfg.history_length or not self._whole_batch_updates():
             raise ValueError("Blocker filtering requires the grouped, history-free tactile sensor configuration.")
         if objects.num_instances != self._num_envs or len(env_prim_paths) != self._num_envs:
@@ -561,21 +599,43 @@ class TaskContactSensor(ContactSensor):
                 raise RuntimeError("Native tactile/object row order does not match environment roots.")
             self._blocker_filter_paths = sensor_paths, object_paths
         sensor_paths, object_paths = self._blocker_filter_paths
-        offset = blocker_id * self._num_envs
-        filters = [[object_paths[offset + row // self._num_bodies]] for row in range(len(sensor_paths))]
-        view = self._physics_sim_view.create_rigid_contact_view(
-            sensor_paths, filter_patterns=filters, max_contact_data_count=0,
-        )
-        if (view.sensor_count != len(sensor_paths) or view.filter_count != 1
-                or list(view.sensor_paths) != sensor_paths):
-            raise RuntimeError("Blocker contact view changed native sensor or filter ordering.")
+        offsets = [slot * self._num_envs for slot in slots]
+        # Limit native contact filter tables without splitting an environment's
+        # pads across views. Single-column shared layouts keep the old backend.
+        group_size = self._num_envs if candidates is None else self._FILTER_ENVS_PER_VIEW
+        views = []
+        for start in range(0, self._num_envs, group_size):
+            end = min(start + group_size, self._num_envs)
+            first, last = start * self._num_bodies, end * self._num_bodies
+            paths = sensor_paths[first:last]
+            filters = [[object_paths[offset + row // self._num_bodies] for offset in offsets]
+                       for row in range(first, last)]
+            view = self._physics_sim_view.create_rigid_contact_view(
+                paths, filter_patterns=filters, max_contact_data_count=0,
+            )
+            if (view.sensor_count != len(paths) or view.filter_count != len(slots)
+                    or list(view.sensor_paths) != paths):
+                raise RuntimeError("Blocker contact view changed native sensor or filter ordering.")
+            views.append((slice(start, end), view))
         with torch.inference_mode(False):
             force = torch.zeros((self._num_envs, self._num_bodies, 3), device=self._device)
+            columns = None
+            if candidates is not None:
+                # Leave invalid roles at -1 so gather cannot silently select
+                # the contact forces for a different object.
+                lookup = [-1] * objects.num_objects
+                for column, slot in enumerate(slots):
+                    lookup[slot] = column
+                columns = torch.tensor(lookup, dtype=torch.long, device=self._device)
         # Retain only the original net-force view, never past Blocker views.
         if getattr(self, "_blocker_filter_base_view", None) is None:
             self._blocker_filter_base_view = self._contact_physx_view
-        self._contact_physx_view = view
+        self._blocker_filter_views = tuple(views)
+        # A split view only contains a subset of rows. Net contact observations
+        # always require all environments in their original sensor ordering.
+        self._contact_physx_view = views[0][1] if len(views) == 1 else self._blocker_filter_base_view
         self._blocker_id = blocker_id
+        self._blocker_columns = columns
         self._blocker_force_w = force
         self._task_outdated = True
         return True
@@ -585,9 +645,7 @@ class TaskContactSensor(ContactSensor):
         base = getattr(self, "_blocker_filter_base_view", None)
         if base is not None:
             self._contact_physx_view = base
-            self._blocker_filter_base_view = None
-            self._blocker_force_w = None
-            self._blocker_id = None
+            self._clear_blocker_views()
             self._task_outdated = True
 
     @property
@@ -600,10 +658,25 @@ class TaskContactSensor(ContactSensor):
 
     def _update_buffers_impl(self, env_ids):
         super()._update_buffers_impl(env_ids)
-        if getattr(self, "_blocker_filter_base_view", None) is not None:
+        if not getattr(self, "_blocker_filter_views", ()):
+            return
+        full = len(env_ids) == self._num_envs
+        if self._blocker_columns is None:
             matrix = self.contact_physx_view.get_contact_force_matrix(dt=self._sim_physics_dt)
-            rows = slice(None) if len(env_ids) == self._num_envs else env_ids
+            rows = slice(None) if full else env_ids
             self._blocker_force_w[rows] = matrix.view_as(self._blocker_force_w)[rows]
+            return
+        # Gather straight into the cache for normal whole-batch updates. No
+        # concatenation, device-to-host role lookup or mask scan per view.
+        result = self._blocker_force_w if full else torch.empty_like(self._blocker_force_w)
+        index = self._blocker_columns.index_select(0, self._blocker_id)
+        index = index[:, None, None, None].expand(-1, self._num_bodies, 1, 3)
+        for rows, view in self._blocker_filter_views:
+            matrix = view.get_contact_force_matrix(dt=self._sim_physics_dt)
+            forces = matrix.view(-1, self._num_bodies, view.filter_count, 3)
+            torch.gather(forces, 2, index[rows], out=result[rows].unsqueeze(2))
+        if not full:
+            self._blocker_force_w[env_ids] = result[env_ids]
 
     def _whole_batch_updates(self):
         return (self.cfg.update_period == 0.0 and not self.cfg.track_air_time
@@ -658,20 +731,24 @@ class BlockerContactHold(ManagerTermBase):
             self.new_count = torch.zeros(env.num_envs, device=env.device)
         self.last_step = env.common_step_counter
         self.blocker_id = None
-        # The reset event supplies the committed shared Blocker as a host int.
-        # No object-column gather or device-to-host role lookup during steps.
+        # Keep the committed roles to reconnect after a timeline restart.
         env._blocker_contact_hold = self
 
-    def configure_blocker(self, blocker_id: int):
-        """Bind a committed shared Blocker; same-ID partial resets reuse it."""
+    def configure_blocker(self, blocker_id: int | torch.Tensor, env_ids=None):
+        """Bind the committed roles without invalidating other episodes."""
         if self.cfg.weight == 0:
             return
-        changed = self.sensor.enable_blocker_filtering(
-            self._env.scene["object_collection"], self._env.scene.env_prim_paths, blocker_id)
+        if isinstance(blocker_id, torch.Tensor):
+            changed = self.sensor.enable_scene_blocker_filtering(self._env, blocker_id)
+        else:
+            changed = self.sensor.enable_blocker_filtering(
+                self._env.scene["object_collection"], self._env.scene.env_prim_paths, blocker_id)
         self.blocker_id = blocker_id
         if changed:
             self.reset()
             self.last_step = self._env.common_step_counter
+        elif env_ids is not None:
+            self.reset(env_ids)
 
     def reset(self, env_ids=None):
         rows = slice(None) if env_ids is None else env_ids
@@ -687,7 +764,7 @@ class BlockerContactHold(ManagerTermBase):
 
         state = get_task_state(env)
         # A timeline PLAY recreates sensor views without necessarily resetting
-        # the environment. Reconnect from the retained host ID in that case.
+        # the environment. Reconnect from the retained roles in that case.
         if self.sensor._blocker_id is None:
             if self.blocker_id is None:
                 raise RuntimeError("Blocker contact reward requires a committed episode reset.")
@@ -1082,33 +1159,38 @@ class InitialVisionSensor:
         return nullcontext()  # No renderer, visibility edits or physics stepping.
 
     def _initial_spaces(self, request, depth, intrinsics, eye, rotation, root, inverse_root, geometry):
-        """Use the same initial rays and observed Blocker as the object graph.
+        """Single-view adapter for legacy visibility/certification paths."""
+        nodes = self._initial_spaces_batch([request], depth[None], intrinsics, eye[None], rotation[None],
+                                           root[None], inverse_root[None], geometry[None])
+        return None if nodes is None else nodes[0]
 
-        Called only while constructing initial snapshots. Shared scenes do this
-        once for env_0. Neither partial resets nor scheduled tensor observations
-        run the CPU partitioner. Eye and root have already had env origin removed.
+    def _initial_spaces_batch(self, requests, depths, intrinsics, eyes, rotations, roots, inverse_roots, geometry):
+        """Run the CPU partitioner with one round trip per bounded ray chunk.
+
+        Only first returns, calibrated cameras and visible Blocker fits enter
+        the partitioner. Eye and root have already had env origin removed.
         """
         capacity = getattr(self.env.cfg, "max_spaces", 0)
         if not capacity:
             return None
-        from ..initial_free_space import ShelfGrid, detect_free_space, select_space_nodes
+        from ..initial_free_space import space_nodes_from_views
 
         # The role slots in _fit_observation are fixed. An unseen Blocker is
         # zero padded, so it cannot supply an area or a distance tie-breaker.
-        blocker = geometry[1]
-        center = root + quat_apply(quat_conjugate(inverse_root), blocker[:3])
-        observed = torch.cat((center[:2], blocker[7:9])).cpu().numpy()
-        if not np.isfinite(observed).all() or (observed[2:] <= 0).any():
-            return geometry.new_zeros(capacity, 9)
-        bounds = request['workspace_bounds']
-        grid = ShelfGrid(x_range=bounds[:2], y_range=bounds[2:], top=request['shelf_top'])
-        camera = torch.cat((eye, rotation)).cpu().numpy()
-        space = detect_free_space(depth.cpu().numpy(), intrinsics.cpu().numpy(), camera, grid=grid)
-        nodes = select_space_nodes(space, observed[:2], float(observed[2]) * float(observed[3]), capacity=capacity)
+        blocker = geometry[:, 1]
+        center = roots + quat_apply(quat_conjugate(inverse_roots), blocker[:, :3])
+        calibration = intrinsics.reshape(1, 9).expand(len(requests), -1)
+        packed = torch.cat((center[:, :2], blocker[:, 7:9], eyes, rotations, calibration, depths.flatten(1)), dim=1)
+        # Blocker XY and extents (4), camera pose (7), calibration (9), then image.
+        host = packed.cpu().numpy()
+        bounds = [(request["workspace_bounds"], request["shelf_top"]) for request in requests]
+        workers = getattr(getattr(self.env, "_episode_reset", None), "workers", None)
+        compute = workers.spaces if workers is not None and len(requests) > 1 else space_nodes_from_views
+        nodes = compute(host, bounds, capacity, tuple(depths.shape[1:]))
         local = torch.as_tensor(nodes, device=geometry.device, dtype=geometry.dtype)
         # Translate only non-padding centers. Both half-axis vectors just rotate.
-        local[:, :3] = torch.where(local[:, 4:5] > 0, local[:, :3] - root, 0.)
-        return quat_apply(inverse_root, local.reshape(-1, 3)).reshape_as(local)
+        local[..., :3] = torch.where(local[..., 4:5] > 0, local[..., :3] - roots[:, None], 0.)
+        return quat_apply(inverse_roots[:, None], local.reshape(len(requests), -1, 3)).reshape_as(local)
 
     @torch.no_grad()
     def capture(self, env_id, active_ids, target_id, blocker_id, workspace_bounds,
@@ -1162,25 +1244,27 @@ class InitialVisionSensor:
                 & ((cameras[:, 3:].norm(dim=-1) - 1.).abs() <= 1.e-4).all()):
             raise ValueError('Known camera poses must be finite world xyz+wxyz unit poses [requests, 7].')
         eyes, rotations = cameras[:, :3] - origins, cameras[:, 3:]
-        depths, labels = [], []
+        snapshots = []
         for begin in range(0, len(ids), self.capacity):
             selection = slice(begin, begin + self.capacity)
-            depth, owner = self._trace(objects[selection], active[selection], eyes[selection], rotations[selection],
-                                       roles[selection], observation_only=True)
-            depths.append(depth)
-            labels.append(owner)
-        depth, labels = torch.cat(depths), torch.cat(labels)
-        points = quat_apply(rotations[:, None], depth[..., None] * crop_directions) + eyes[:, None]
-        points = quat_apply(inverse[:, None], points - roots[:, None])
-        geometry, valid, observed = self._fit_observation(
-            points, labels, active, roles, min_depth_pixels=self.cfg.observation_min_depth_pixels)
+            depth, labels = self._trace(objects[selection], active[selection], eyes[selection], rotations[selection],
+                                        roles[selection], observation_only=True)
+            points = quat_apply(rotations[selection, None], depth[..., None] * crop_directions) + eyes[selection, None]
+            points = quat_apply(inverse[selection, None], points - roots[selection, None])
+            geometry, valid, observed = self._fit_observation(
+                points, labels, active[selection], roles[selection],
+                min_depth_pixels=self.cfg.observation_min_depth_pixels)
+            spaces = self._initial_spaces_batch(requests[selection], depth.reshape(-1, height, width), intrinsics,
+                eyes[selection], rotations[selection], roots[selection], inverse[selection], geometry)
+            calibration = intrinsics.expand(len(depth), -1, -1).clone()
+            masks = (labels[..., None] == roles[selection, None]) if retain_images else None
+            snapshots.extend(VisionSnapshot(geometry[row], valid[row], observed[row], None,
+                depth[row].reshape(height, width, 1) if retain_images else None,
+                masks[row].reshape(height, width, 2) if retain_images else None,
+                cameras[begin + row], calibration[row], None, None, 1,
+                spaces_b=None if spaces is None else spaces[row]) for row in range(len(depth)))
         self.last_diagnostics = [dict(env_id=index, observation_only=True, visibility_fractions_measured=False) for index in ids]
-        return [VisionSnapshot(geometry[row], valid[row], observed[row], None,
-            depth[row].reshape(height, width, 1) if retain_images else None,
-            (labels[row, :, None] == roles[row]).reshape(height, width, 2) if retain_images else None,
-            cameras[row], intrinsics.clone(), None, None, 1,
-            spaces_b=self._initial_spaces(requests[row], depth[row].reshape(height, width), intrinsics,
-                eyes[row], rotations[row], roots[row], inverse[row], geometry[row])) for row in range(len(ids))]
+        return snapshots
 
     @torch.no_grad()
     def observe_tensors(self, env_ids, active_ids, roles, camera_poses, *, object_poses=None, root_poses=None):
@@ -1294,9 +1378,10 @@ class InitialVisionSensor:
     def _capture_inputs(self, requests, object_poses, root_poses):
         env = self.env
         ids = [int(request['env_id']) for request in requests]
-        objects = (env.scene['object_collection'].data.object_link_pose_w[ids]
-                   if object_poses is None else object_poses).clone()
-        origins = env.scene.env_origins[ids]
+        rows = torch.as_tensor(ids, device=env.scene.env_origins.device, dtype=torch.long)
+        objects = (env.scene['object_collection'].data.object_link_pose_w[rows]
+                   if object_poses is None else object_poses.clone())
+        origins = env.scene.env_origins[rows]
         objects[..., :3] -= origins[:, None]
         width = max(len(request['active_ids']) for request in requests)
         active_ids = np.full((len(ids), width), -1, dtype=np.int32)
@@ -1312,8 +1397,8 @@ class InitialVisionSensor:
         roles = torch.tensor([[r['target_id'], r['blocker_id']] for r in requests],
                              device=objects.device, dtype=torch.int32)
         robot = env.scene['robot'].data
-        roots = (robot.root_pos_w[ids] if root_poses is None else root_poses[:, :3]) - origins
-        inverse_roots = quat_conjugate(robot.root_quat_w[ids] if root_poses is None else root_poses[:, 3:7])
+        roots = (robot.root_pos_w[rows] if root_poses is None else root_poses[:, :3]) - origins
+        inverse_roots = quat_conjugate(robot.root_quat_w[rows] if root_poses is None else root_poses[:, 3:7])
         return ids, objects, active_ids, roles, origins, roots, inverse_roots
 
     def _domain_viewpoints(self, requests, role_positions):
@@ -1817,8 +1902,11 @@ class InitialVisionSensor:
         quaternions = orientations[:, [1, 2, 3, 0]].contiguous()
         frames = torch.empty((*active_ids.shape, 7), device=device)
         projected = torch.empty((*active_ids.shape, 4), device=device)
-        matches = active_ids[..., None] == roles[:, None]
-        role_slots = torch.where(matches.any(1), matches.int().argmax(1), -1).int().contiguous()
+        # The cropped observation rays never read the isolated silhouette slots.
+        role_slots = roles
+        if not observation_only:
+            matches = active_ids[..., None] == roles[:, None]
+            role_slots = torch.where(matches.any(1), matches.int().argmax(1), -1).int().contiguous()
         execution = (dict(stream=wp.stream_from_torch(torch.cuda.current_stream(device)))
                      if device.type == 'cuda' else dict(device='cpu'))
         wp.launch(kernel=_initial_ray_frames, dim=active_ids.shape, inputs=[

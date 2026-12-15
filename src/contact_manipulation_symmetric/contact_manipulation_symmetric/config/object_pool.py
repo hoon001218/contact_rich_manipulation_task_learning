@@ -15,6 +15,17 @@ if MAX_ACTIVE_OBJECTS < MIN_ACTIVE_ASSET_TYPES:
 
 # Full density requests 15 objects by default. Smaller probes can lower the cap.
 MIN_ACTIVE_OBJECTS = min(15, MAX_ACTIVE_OBJECTS)
-# The Target's type cannot repeat. Distribute the other 14 objects over at
-# least three types, reserving five copies of each possible type by default.
-OBJECT_COPIES_PER_ASSET = math.ceil((MAX_ACTIVE_OBJECTS - 1) / (MIN_ACTIVE_ASSET_TYPES - 1))
+# The unique Target leaves 14 bodies to sample from at least four other
+# types at full density. Preserve the historical sizing for custom caps.
+_default_copies = 4 if MAX_ACTIVE_OBJECTS == 15 else math.ceil(
+    (MAX_ACTIVE_OBJECTS - 1) / (MIN_ACTIVE_ASSET_TYPES - 1)
+)
+OBJECT_COPIES_PER_ASSET = int(os.environ.get("CONTACT_MANIPULATION_POOL_COPIES", _default_copies))
+if OBJECT_COPIES_PER_ASSET < 1:
+    raise ValueError("CONTACT_MANIPULATION_POOL_COPIES must be positive.")
+
+# Only YCB colliders are overridden. "usd" restores the authored values.
+_ycb_mm = os.environ.get("CONTACT_MANIPULATION_YCB_CONTACT_MM", "5")
+YCB_CONTACT_OFFSET_M = None if _ycb_mm.lower() == "usd" else float(_ycb_mm) / 1000
+if YCB_CONTACT_OFFSET_M is not None and not (0 < YCB_CONTACT_OFFSET_M < math.inf):
+    raise ValueError("CONTACT_MANIPULATION_YCB_CONTACT_MM must be finite and positive.")

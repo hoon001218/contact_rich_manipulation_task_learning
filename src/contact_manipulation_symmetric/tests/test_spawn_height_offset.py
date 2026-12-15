@@ -1,4 +1,4 @@
-"""CPU geometry/packing checks for the configured 0.1 mm spawn clearance."""
+"""CPU geometry/packing checks for main and rollback spawn clearances."""
 
 import ast
 import dataclasses
@@ -11,12 +11,33 @@ import torch
 
 import test_mdp as mdp_tests
 from test_mdp import episode_reset_fixture, task
+from contact_manipulation_symmetric.placement.layout_generator import LayoutGeometryCache
 
 
 OFFSET = 0.0001
 
 
 class SpawnHeightOffsetTests(unittest.TestCase):
+    def test_mustard_clearance_uses_the_cooked_hull_bottom_for_all_copies(self):
+        asset = 'ycb_006_mustard_bottle'
+        # Bottom of piece 21 relative to the raw USD mesh in the upright frame.
+        measured_bottom_delta_m = -0.0017080401992490835
+        catalog = list(mdp_tests.EpisodeLayoutTests.catalog(copies=4))
+        # Use shared input bounds to check that the cached Z stays asset-specific.
+        ref = catalog[0]
+        for i in range(4):
+            catalog[4+i] = dataclasses.replace(ref, name=f'{asset}_copy_{i+1:02d}', asset_name=asset)
+        for gap in (.001, OFFSET):
+            rules = task.SpawnRules(generation_mode='sequential', spawn_height_offset=gap)
+            builder = task.SequentialSceneGenerator(tuple(catalog), rules, geometry_cache=LayoutGeometryCache())
+            self.assertAlmostEqual(builder._shape(0, 0.)['z'] + ref.lower[2], rules.shelf_top + gap, places=11)
+            for i, yaw in enumerate((0., math.pi/2, -.4, math.pi), start=4):
+                z = builder._shape(i, yaw)['z']
+                self.assertAlmostEqual(z + ref.lower[2] + measured_bottom_delta_m,
+                                       rules.shelf_top + gap, places=11)
+                self.assertEqual(z, task.object_spawn_height(rules, catalog[i]))
+                self.assertEqual(z, task.object_spawn_height(rules, dict(name=asset, lower=ref.lower)))
+
     def test_common_height_uses_metres_and_accepts_attribute_or_mapping_inputs(self):
         geometry = task.ObjectGeometry('offset-box', (-.02, -.03, -.007), (.04, .05, .10))
         baseline = task.SpawnRules()

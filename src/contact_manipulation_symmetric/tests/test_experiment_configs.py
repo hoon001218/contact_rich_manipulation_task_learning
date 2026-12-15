@@ -168,8 +168,9 @@ class ExperimentConfigurationTests(unittest.TestCase):
 
     def test_full_density_bounds_and_pool_copies_share_one_capacity(self):
         key = "CONTACT_MANIPULATION_NUM_OBJECTS"
-        for override, bounds, copies in ((None, (15, 15), 5), ("25", (15, 25), 8), ("9", (9, 9), 3)):
+        for override, bounds, copies in ((None, (15, 15), 4), ("25", (15, 25), 8), ("9", (9, 9), 3)):
             with self.subTest(override=override), patch.dict(os.environ):
+                os.environ.pop("CONTACT_MANIPULATION_POOL_COPIES", None)
                 if override is None:
                     os.environ.pop(key, None)
                 else:
@@ -179,6 +180,22 @@ class ExperimentConfigurationTests(unittest.TestCase):
                 rules = cfg().spawn_rules
                 self.assertEqual((rules.min_objects, rules.max_objects), bounds)
                 self.assertEqual(pool["OBJECT_COPIES_PER_ASSET"], copies)
+
+    def test_pool_and_contact_overrides_are_independent(self):
+        path = str(PACKAGE / "config/object_pool.py")
+        copies, offset = "CONTACT_MANIPULATION_POOL_COPIES", "CONTACT_MANIPULATION_YCB_CONTACT_MM"
+        for options, n, distance in (({}, 4, .005), ({copies: "5"}, 5, .005),
+                                     ({offset: "20"}, 4, .020), ({copies: "5", offset: "usd"}, 5, None)):
+            with self.subTest(options=options), patch.dict(os.environ, options, clear=True):
+                pool = runpy.run_path(path)
+                self.assertEqual(pool["OBJECT_COPIES_PER_ASSET"], n)
+                self.assertEqual(pool["YCB_CONTACT_OFFSET_M"], distance)
+                self.assertEqual(pool["MIN_ACTIVE_ASSET_TYPES"], 4)
+                self.assertEqual(pool["MAX_ACTIVE_OBJECTS"], 15)
+        for options in ({copies: "0"}, {offset: "0"}, {offset: "nan"}, {offset: "inf"}):
+            with self.subTest(options=options), patch.dict(os.environ, options, clear=True):
+                with self.assertRaises(ValueError):
+                    runpy.run_path(path)
 
     def test_variants_change_only_their_declared_baseline_fields(self):
         baseline = freeze(self.baseline_env())

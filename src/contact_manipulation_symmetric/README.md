@@ -84,14 +84,27 @@ Manager의 dt1회 적용·snapshot·부분 reset은 유지한다. 이전 signed/
 
 ## 물체 배치와 커리큘럼
 
+기본 학습과 `play.py`에서는 환경별로 새 에피소드가 시작될 때 그 자리에서 배치를 생성한다.
+진행 중인 환경의 물체, 초기 관측, 접촉 이력과 시간제한은 그대로 유지한다.
+CPU 작업자 수는 `env.layout_workers=4`가 기본 상한이고, 0이면 같은 계산을 직렬로 수행한다.
+기존 공통 장면과 재시도 방식을 사용하려면 `env.independent_scene_resets=false`를 붙인다.
+`play_multiview.py`는 기존 장면 단위 평가를 위해 공통 장면 모드를 사용한다.
+[측정 결과와 재실행 방법](../../docs/independent_resets_20261215/README.md)을 참고한다.
+
 `shelf_manipulation_env_cfg.py`의 `scene_layout_mode`로 학습과 재생에 쓸 배치를 고른다.
 기본값은 `"main"`이다. 기존 배치로 돌아갈 때는 `"rollback"`으로 바꾸거나
 학습, 재개, `play.py`, `play_multiview.py` 명령 끝에 `env.scene_layout_mode=rollback`을 붙인다.
 두 모드 모두 기본 배치 상한은 Target과 Blocker를 포함해 15개다.
-환경마다 학습 물체 10종을 5개씩 총 50개 준비하며, 정책의 물체 관측은 최대 10개로 유지한다.
+환경마다 학습 물체 10종을 4개씩 총 40개 준비하며 정책의 물체 관측은 최대 10개로 유지한다.
+Target과 같은 종류는 중복 배치하지 않으므로 14개 이상 놓을 때는 최소 5종이 필요하다.
+YCB 네 종류의 접촉 오프셋은 5 mm다. 나머지 물체의 접촉 오프셋과 모든 물체의 rest offset은 USD를 따른다.
+기존 50개 풀을 사용하려면 실행 명령 앞에 `CONTACT_MANIPULATION_POOL_COPIES=5`를,
+YCB 원본 오프셋을 사용하려면 `CONTACT_MANIPULATION_YCB_CONTACT_MM=usd`를 붙인다.
+학습, 재개, 재생 시 같은 변수를 사용한다. [설정별 측정 결과](../../docs/independent_resets_20261215/contacts/README.md)
+
 기존 15–25개 배치와 80개 물체 풀을 재현하려면 당시의 배치 모드를 선택하고
 실행 명령 앞에 `CONTACT_MANIPULATION_NUM_OBJECTS=25`를 붙인다. 대기 물체를 키네마틱으로
-전환했던 실험이라면 명령 끝에 `env.dynamic_parking=false`도 붙인다.
+전환했던 실험이라면 명령 끝에 `env.independent_scene_resets=false env.dynamic_parking=false`도 붙인다.
 
 ```bash
 ./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --num_envs 1024 --headless
@@ -103,8 +116,7 @@ Manager의 dt1회 적용·snapshot·부분 reset은 유지한다. 이전 signed/
 학습과 재생에서 `env.dynamic_parking=true`가 기본값이다. 모든 물체는 Dynamic 상태를 유지한다.
 선반에 놓지 않은 물체만 기존 공중 대기 위치에서 질량중심에 중력과 크기가 같고 방향이 반대인 힘을 받는다.
 선반에 놓인 물체의 상쇄력은 0이다. 부분 리셋에서는 해당 환경의 상쇄력만 복원한다.
-기존 Kinematic 방식은 명령 끝에 `env.dynamic_parking=false`를 추가해 선택한다.
-물체 배치 규칙과 대기 방식은 독립적으로 지정할 수 있다.
+기존 Kinematic 방식은 모든 환경의 활성 물체가 같은 공통 장면 모드에서만 지원한다.
 
 로봇 접촉 없이 각 배치의 첫 200 ms를 비교하려면 아래 명령을 실행한다.
 두 결과는 별도 디렉터리에 저장되며 `parking_error`는 대기 물체의 최대 위치 오차(m)다.
@@ -124,7 +136,7 @@ Manager의 dt1회 적용·snapshot·부분 reset은 유지한다. 이전 signed/
 
 경로는 Blocker에 가까운 경계와 반대쪽 경계에서 각각 측면 직행, 앞쪽 우회, 통과 불가로 구분한다.
 가까운 쪽으로 직행할 수 있으면 쉬움, 가까운 쪽 우회 또는 반대쪽 직행이 최선이면 중간,
-반대쪽 우회만 가능하면 어려움이다. 새 공통 장면마다 난이도를 독립 추첨한다.
+반대쪽 우회만 가능하면 어려움이다. 새 배치마다 난이도를 독립 추첨한다.
 Access 폭은 Target 정면 폭과 202 mm 중 큰 값에 좌우 10 mm씩 더한다.
 Relocation에는 생성기가 비워 둔 목적지와 그 앞쪽 통로를 사용한다.
 
@@ -133,10 +145,10 @@ Relocation에는 생성기가 비워 둔 목적지와 그 앞쪽 통로를 사�
 경로를 제한하는 물체도 여기에 포함한다. 경로에 필요한 수가 추첨값을 넘으면 필요한 물체를 모두 유지한다.
 5,000~15,000 구간에서는 장면별 초기 수에서 최종 수까지 선형 보간하고 소수점 이하는 버린다.
 난이도별 추첨 확률은 전 구간 동일하다.
-부분 리셋에서는 배치가 유지되고 공통 장면이 교체될 때 새 설정을 적용한다.
+부분 리셋 때 선택된 환경에만 현재 커리큘럼을 적용한다.
 재개 시 저장된 `iter + 1`부터 진행하며 재생은 해당 시점의 확률과 밀도를 유지한다.
 TensorBoard에서 `Curriculum/scene_layout`은 목표 분포와 진행률,
-`Reset/layout_difficulty`는 뽑힌 난이도(0·1·2), `Reset/scene_object_count`는 실제 배치 수다.
+`Reset/layout_difficulty`와 `Reset/scene_object_count`는 리셋한 환경들의 난이도(0·1·2)와 실제 물체 수의 평균이다.
 공간이 부족하면 실제 개수는 요청한 수보다 적을 수 있다.
 
 이전 `main`의 두 물체 시작과 난이도 일정을 재현하려면 다음 세 옵션을 함께 지정한다.
@@ -151,10 +163,10 @@ env.layout_initial_neighbor_range=null env.layout_two_object_warmup_iterations=5
 `env.scene_layout_mode=rollback env.scene_object_curriculum_start_iteration=null`을 함께 지정하면
 학습 첫 장면부터 기존 전체 배치를 적용한다.
 
-**2026-11-17 접촉 마찰 설정:** 물체–선반 접촉의 정적 마찰은 새 공통 scene마다
-**환경·물체별로 독립적으로** `[0.25, 0.4]` 범위에서 다시 샘플링하고,
-동적 마찰은 해당 물체 정적 값의0.8배로 둔다. 한 물체의 모든 hull은 같은 값을 사용한다.
-같은 scene의 부분 reset에서는 유지한다. Hand 전체–물체 접촉은 정적0.8·동적0.64다.
+**접촉 마찰**은 새 배치를 만드는 환경의 활성 물체마다 독립적으로 추첨한다.
+물체–선반 사이의 정적 마찰계수는 `[0.25, 0.4]` 범위에서 뽑고 동적 마찰계수는 그 값의 0.8배로 둔다.
+한 물체의 모든 hull은 같은 값을 사용한다. 공통 장면 모드에서는 같은 배치에서 재시도할 때 값을 유지한다.
+Hand 전체–물체 접촉은 정적 0.8, 동적 0.64다.
 고정 선반0.4/0.32 `min`·물체 `average`·Hand `max`로 실제 접촉 쌍의 값을 맞춘다.
 물체–물체는 양쪽 계수의 평균이다.128개 bucket과 공식 PhysX material API를 사용하며
 매 step 재질을 갱신하지 않는다. 공식 기본 event는 물체 collection을 지원하지 않아
@@ -164,10 +176,11 @@ prototype에 물리 재질을 복사하지 않는다.1,024환경에서3,072개�
 앞선 월드 전체3개 공유는 PhysX 병렬 복제에서 native abort를 재현해 대체했다.
 근거는 TRAINING_LOG164절, 물체별 샘플링은165절, 최종 공유 재질 수정은168절을 따른다.
 
-**초기 높이 여유**는 선반 윗면과 활성 물체의 upright bounding box 하단 사이의 간격이다.
+**초기 높이 여유**는 선반 윗면과 물체를 세운 자세의 하단 사이에 두는 간격이다.
 `main`은 1 mm(`env.layout_spawn_height_offset=0.001`), `rollback`은 0.1 mm(`spawn_rules.spawn_height_offset=0.0001`)를 사용한다.
-생성·vision/IK 입력·reset이 같은 높이를 사용한다. 실제 collision 최저점의 간격을
-직접 지정하는 설정은 아니며 선반 통과 현상의 해결 여부는 아직 검증하지 않았다.
+Mustard Bottle은 [기존 32개 볼록체의 하단](../../docs/independent_resets_20261215/mustard/README.md)이
+USD 메시보다 1.7080402 mm 낮아 그만큼 높여 놓는다. 나머지 물체는 기존 메시 하단을 사용한다.
+생성·vision/IK 입력·reset이 같은 높이를 사용한다.
 
 **2026-11-17 pad 방향 보상:** `blocker_normal_alignment`는 현재 Blocker 중심을 향하는
 **손끝 cap5개를 제외한12개 pad**의 `mean(exp(-a*(1-cosine)))`을 지급한다.
@@ -246,7 +259,7 @@ Asset과 Isaac Lab checkout은 저장소의 공통 경로를 사용하고, 초�
 | PhysX 접촉 순서 | `solve_articulation_contact_last=True` |
 | 기본 렌더링 | 정책 스텝마다 1회, 시뮬레이션 시간 기준 50 Hz (`render_interval=decimation`) |
 | Episode / Actor 비전 | 8초 / reset-only (`actor_vision_update_interval=0`) |
-| Clutter | 환경당 50개 준비, 최대 15개 배치, 관측 10슬롯 |
+| Clutter | 환경당 40개 준비, 최대 15개 배치, 관측 10슬롯 |
 | PPO | rollout36, epochs8, minibatches4, γ=.95, λ=.95 |
 | LR / KL / entropy | 1e-3 adaptive / .02 / .01 |
 | 학습 길이 / 저장 | 최대90,000 iteration / 50 iteration |

@@ -133,6 +133,8 @@ def main(env_cfg, agent_cfg):
                 time.sleep(max(0.0, dt - (time.perf_counter() - started)))
         print(f"[INFO] Played {steps} control steps.", flush=True)
     finally:
+        from contact_manipulation_symmetric.placement.workers import close_reset_workers
+        close_reset_workers(env)
         env.close()
 
 

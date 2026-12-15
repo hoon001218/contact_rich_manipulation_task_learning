@@ -1,15 +1,11 @@
-"""Native curricula for shared routes or the original object-count schedule."""
+"""Native curricula for layout sampling and the original object-count schedule."""
 
 from dataclasses import replace
 import math
 import random
 
+from ..placement.rules import SCENE_LAYOUTS_BY_DIFFICULTY, background_object_count, layout_difficulty
 
-SCENE_LAYOUTS_BY_DIFFICULTY = (
-    (("direct", "direct"), ("direct", "front"), ("direct", "blocked")),
-    (("front", "direct"), ("front", "front"), ("front", "blocked"), ("blocked", "direct")),
-    (("blocked", "front"),),
-)
 LEGACY_LAYOUT_WEIGHTS = (.85, .10, .05)
 EQUAL_LAYOUT_WEIGHTS = (1.0 / 3.0,) * 3
 
@@ -18,14 +14,6 @@ def _nonnegative_integer(value, name):
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ValueError(f"{name} must be a nonnegative integer.")
     return value
-
-
-def layout_difficulty(near_status, far_status):
-    """Count the fewest extra requirements across the layout's available routes."""
-    for difficulty, layouts in enumerate(SCENE_LAYOUTS_BY_DIFFICULTY):
-        if (near_status, far_status) in layouts:
-            return difficulty
-    raise ValueError(f"Invalid or unsolvable scene layout: {(near_status, far_status)!r}.")
 
 
 def scene_layout_probabilities(step, *, start_step, end_step,
@@ -73,12 +61,7 @@ def object_count_range(step, *, start_step, end_step, final_min, final_max):
 def scene_object_count_curriculum(
     env, env_ids, *, start_step, end_step, final_min, final_max, resume_steps=0,
 ):
-    """Set the count range used by the next shared scene, without resetting it.
-
-    Native curriculum evaluation precedes reset events. Partial resets still
-    reuse the current shared scene; its active bodies change only when the
-    existing scene-refresh event constructs a replacement layout.
-    """
+    """Publish count limits for new layouts without changing running episodes."""
     del env_ids
     resume_steps = _nonnegative_integer(resume_steps, "resume_steps")
     step = _nonnegative_integer(env.common_step_counter, "common_step_counter") + resume_steps
@@ -111,18 +94,8 @@ def curriculum_spawn_rules(env):
     return replace(rules, min_objects=low, max_objects=high)
 
 
-def background_object_count(fixed_count, full_target, progress, initial_neighbors=0):
-    """Include route obstacles in the initial draw and keep all required obstacles."""
-    if progress is None:
-        return max(fixed_count, full_target)
-    if not 0.0 <= progress <= 1.0:
-        raise ValueError("Background progress must be in [0, 1].")
-    start = max(fixed_count, min(2 + initial_neighbors, full_target))
-    return start + math.floor(progress * max(0, full_target - start))
-
-
 def _update_layout_phase(cfg, step, *, start_step, end_step, warmup_steps):
-    """Publish parameters for the next shared layout. No scene or RNG is touched."""
+    """Publish the reset-time distribution without consuming any random draws."""
     weights = scene_layout_probabilities(
         step, start_step=start_step, end_step=end_step,
         start_weights=cfg.layout_curriculum_start_weights, end_weights=cfg.layout_curriculum_end_weights,
@@ -198,7 +171,12 @@ def prepare_playback_layout(env_cfg, agent_cfg, checkpoint):
 
 
 def scene_sampling_parameters(env, scene_generation):
-    """Draw exactly once during common scene generation, independent of partial resets."""
+    """Sample one layout using the curriculum in effect at this reset.
+
+    Independent resets supply a key derived from the environment and its reset
+    count. Shared-scene playback supplies the recording's scene index. Separate
+    keyed streams keep route and count draws stable across reset order and size.
+    """
     if env.spawn_rules.generation_mode != "sequential":
         return env.spawn_rules, {}
     rules = curriculum_spawn_rules(env)
@@ -206,6 +184,8 @@ def scene_sampling_parameters(env, scene_generation):
     weights = getattr(cfg, "layout_probabilities", None)
     if weights is None:
         return rules, {}
+    if scene_generation is None and getattr(cfg, "independent_scene_resets", False):
+        raise ValueError("Independent layout sampling requires a per-episode reset key.")
     generation = 0 if scene_generation is None else scene_generation
     rng = random.Random(f"scene-layout/{int(cfg.seed)}/{generation}")
     # Preserve main's draw order for a given seed, even during two-object warm-up.

@@ -12,13 +12,13 @@ from isaaclab.utils.math import sample_uniform
 
 
 class SceneFrictionRandomization(ManagerTermBase):
-    """Resample each environment/object pair once after a shared scene commit.
+    """Resample each active environment/object pair after its layout changes.
 
     Isaac Lab's material randomizer does not accept RigidObjectCollection.
     Use its native uniform sampler, finite-bucket approach and PhysX getter/
     setter, with the collection's public reshape method for body ordering.
     Every shape/hull belonging to one body receives the same coefficients.
-    Partial episode resets perform no CPU tensor copies or material writes.
+    A shared-layout replay keeps its materials across robot-only resets.
 
     Shelf MIN (.4/.32) + object AVERAGE gives each sampled object coefficient.
     Hand MAX (.8/.64) keeps the higher rubber coefficient for hand contacts.
@@ -55,18 +55,55 @@ class SceneFrictionRandomization(ManagerTermBase):
         self._all_view_ids = torch.arange(self.asset.root_physx_view.count, device="cpu")
         self.last_scene_generation = None
         self.last_bucket_ids = None
+        self._material_view = None
+        self._material_buffer = None
+
+    def _randomize_active(self, env, env_ids):
+        """Update only active actors in new layouts. The PhysX setter is CPU-only."""
+        objects = env.task_scene_data.object_ids
+        if env_ids is None or isinstance(env_ids, slice):
+            env_ids = torch.arange(env.num_envs, device=objects.device)[
+                slice(None) if env_ids is None else env_ids]
+        if not len(env_ids):
+            return
+        # One transfer, including the selected row IDs. Inactive slots have
+        # negative IDs and get their materials the next time they are used.
+        selected = torch.cat((env_ids[:, None], objects[env_ids]), dim=1).cpu()
+        rows, slots = torch.where(selected[:, 1:] >= 0)
+        env_index = selected[rows, 0]
+        object_index = selected[rows, slots + 1]
+        view_ids = object_index * self.asset.num_instances + env_index
+        view = self.asset.root_physx_view
+        if self._material_view is not view:
+            with torch.inference_mode(False):
+                # Native writes take a full object-major array plus indices.
+                # Reuse its getter buffer across resets of the same view.
+                buffer = view.get_material_properties()
+                if buffer.shape != (view.count, view.max_shapes, 3):
+                    raise RuntimeError("Unexpected native collection material buffer shape.")
+                self._material_buffer = buffer
+                self.last_bucket_ids = torch.full(
+                    (self.asset.num_instances, self.asset.num_objects), -1, dtype=torch.long, device="cpu")
+                self._material_view = view
+        bucket_ids = torch.randint(len(self.material_buckets), view_ids.shape, device="cpu")
+        self._material_buffer[view_ids] = self.material_buckets[bucket_ids, None, :]
+        view.set_material_properties(self._material_buffer, view_ids)
+        self.last_bucket_ids[env_index, object_index] = bucket_ids
 
     def __call__(self, env, env_ids, static_friction_range, dynamic_friction_range,
                  restitution_range, num_buckets, asset_cfg, make_consistent=False,
                  dynamic_friction_ratio=0.8):
+        if dynamic_friction_ratio != self.dynamic_friction_ratio:
+            raise ValueError("Changing the friction ratio requires recreating the material event.")
+        if getattr(getattr(env, "cfg", None), "independent_scene_resets", False):
+            self._randomize_active(env, env_ids)
+            return
         runtime = getattr(env, "_episode_reset", None)
         generation = getattr(runtime, "scene_generation", None)
         if generation is None:
             raise RuntimeError("Scene friction must run after reset_scene commits the shared scene.")
         if generation == self.last_scene_generation:
             return
-        if dynamic_friction_ratio != self.dynamic_friction_ratio:
-            raise ValueError("Changing the friction ratio requires recreating the material event.")
         if env_ids is not None and not (isinstance(env_ids, slice) and env_ids == slice(None)):
             ids = torch.as_tensor(env_ids, dtype=torch.long, device="cpu")
             if (ids.ndim != 1 or len(ids) != env.num_envs

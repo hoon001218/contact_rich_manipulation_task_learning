@@ -288,9 +288,8 @@ def _current_blocker_contact_count(env, threshold):
     """Count valid pads touching the current Blocker, including new contacts.
 
     Pair-filtered native forces exclude shelf/other-object contacts. Reuse the
-    sensor's one-column cache independently of the old contact-hold reward and
-    its history, weight or evaluation order. The shared scene supplies a host
-    Blocker ID, so binding needs no device scalar read during control steps.
+    sensor's per-environment force cache independently of the contact-hold
+    reward and its history, weight or evaluation order.
     """
     if not math.isfinite(threshold) or threshold < 0:
         raise ValueError("Contact threshold must be finite and nonnegative.")
@@ -304,16 +303,20 @@ def _current_blocker_contact_count(env, threshold):
             raise RuntimeError("Blocker progress rewards require all 17 canonical tactile pads.")
         binding = (sensor, torch.tensor(ids, device=env.device, dtype=torch.long))
         env._blocker_progress_contact_binding = binding
-    blocker_id = env._episode_reset.shared_sample.blocker_id
-    contact_hold = getattr(env, "_blocker_contact_hold", None)
-    if contact_hold is not None and sensor._blocker_id is None:
+    independent = getattr(getattr(env, "cfg", None), "independent_scene_resets", False)
+    blocker_id = (env.task_scene_data.blocker_id if independent
+                  else env._episode_reset.shared_sample.blocker_id)
+    if sensor._blocker_id is None:
         # A timeline restart loses native views. Let the old hold term clear
         # its continuity before these earlier reward terms reconnect the view.
-        contact_hold.configure_blocker(blocker_id)
-    sensor.enable_blocker_filtering(
-        env.scene["object_collection"], env.scene.env_prim_paths,
-        blocker_id,
-    )
+        contact_hold = getattr(env, "_blocker_contact_hold", None)
+        if contact_hold is not None:
+            contact_hold.configure_blocker(blocker_id)
+    if independent:
+        if sensor._blocker_id is not blocker_id:
+            sensor.enable_scene_blocker_filtering(env, blocker_id)
+    else:
+        sensor.enable_blocker_filtering(env.scene["object_collection"], env.scene.env_prim_paths, blocker_id)
     force = sensor.blocker_force_w.index_select(1, binding[1])
     current = (env.task_sensor_reader().tactile_valid & torch.isfinite(force).all(-1)
                & (torch.linalg.vector_norm(force, dim=-1) > threshold))

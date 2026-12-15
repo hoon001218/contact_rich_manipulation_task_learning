@@ -4365,7 +4365,9 @@ class PeriodicActorVisionTests(unittest.TestCase):
             expected = torch.arange((step - 1) % 10, 1024, 10)
             torch.testing.assert_close(ids, expected)
             self.assertIn(len(ids), (102, 103))
-            torch.testing.assert_close(active, state.bindings.object_ids[ids])
+            # Object zero is a real body. Only physics gathers may alias padding to it.
+            torch.testing.assert_close(active, env.task_scene_data.object_ids[ids])
+            self.assertTrue((active[:, 3:] == -1).all())
             torch.testing.assert_close(roles, torch.stack((env.task_scene_data.target_id[ids],
                                                           env.task_scene_data.blocker_id[ids]), -1))
             torch.testing.assert_close(cameras, env._episode_reset.camera_pose[ids])
@@ -4541,7 +4543,8 @@ class CudaGraphSwitchTests(unittest.TestCase):
         source = Path(task.__file__).parent.parent / 'shelf_manipulation_env_cfg.py'
         definition = next(node for node in ast.parse(source.read_text()).body
                           if isinstance(node, ast.ClassDef) and node.name == 'ShelfManipulationEnvCfg')
-        names = ('transition_cuda_graph', 'support_cuda_graph', 'robot_start_cuda_graph')
+        names = ('transition_cuda_graph', 'support_cuda_graph', 'robot_start_cuda_graph',
+                 'independent_scene_resets', 'dynamic_parking')
         defaults = {node.target.id: ast.literal_eval(node.value) for node in definition.body
                     if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
                     and node.target.id in names}
@@ -4553,7 +4556,7 @@ class CudaGraphSwitchTests(unittest.TestCase):
         exec(compile(ast.fix_missing_locations(ast.Module(body=[method], type_ignores=[])),
                      str(source), 'exec'), namespace)
         def config(**updates):
-            return SimpleNamespace(**(dict(defaults, actor_vision_update_interval=0, decimation=2,
+            return SimpleNamespace(**(dict(defaults, actor_vision_update_interval=0, decimation=4, max_spaces=6,
                 relocation_include_front_corridors=False, access_region_to_back_wall=False,
                 spawn_rules=SimpleNamespace(generation_mode='sequential'),
                 sim=SimpleNamespace(physx=SimpleNamespace()), viewer=SimpleNamespace()) | updates))
@@ -5526,9 +5529,12 @@ class NativeAdapterTests(unittest.TestCase):
             exec(compile(ast.fix_missing_locations(module), str(path), 'exec'), namespace)
         cfg = {name: value for name, value in vars(namespace['TerminationsCfg']).items()
                if isinstance(value, TermCfg)}
-        expected_names = {'time_out', 'object_drop',
-                          'shelf_displacement', 'invalid_state', 'singularity', 'target_displacement', 'hand_velocity'}
+        expected_names = {'time_out', 'object_drop', 'shelf_displacement', 'target_displacement', 'hand_velocity'}
         self.assertEqual(set(cfg), expected_names)
+        # Optional diagnostics are disabled in the training config. Exercise
+        # their per-row history here without changing the active MDP.
+        for reason in ('invalid_state', 'singularity'):
+            cfg[reason] = TermCfg(func=terminations.failure, params={"reason": reason})
         velocity_cfg = cfg['hand_velocity']
         self.assertIs(velocity_cfg.func, namespace['joint_vel_out_of_manual_limit'])
         self.assertEqual(velocity_cfg.params['max_velocity'], 1.0)
@@ -7904,7 +7910,7 @@ class SequentialSceneGenerationTests(unittest.TestCase):
         from collections import Counter
 
         rules = dataclasses.replace(self.rules, x_range=(-1., -.5))
-        with patch.object(task, '_sequential_fitting_yaw_intervals', return_value=()):
+        with patch("contact_manipulation_symmetric.placement.sampling._sequential_fitting_yaw_intervals", return_value=()):
             stalled = task.sample_scene(self.geometries, rules, random.Random(8))
         recovered = task.sample_scene(self.geometries, rules, random.Random(8))
         self.assertLess(len(stalled.active_ids), rules.min_objects)
@@ -9160,7 +9166,7 @@ class PartialResetBatchTests(unittest.TestCase):
 
 
 class BlockerContactManagerTests(unittest.TestCase):
-    """Run the native term against one shared Blocker column without Kit."""
+    """Exercise shared and per-environment Blocker history without Kit."""
 
     @classmethod
     def setUpClass(cls):
@@ -9197,10 +9203,18 @@ class BlockerContactManagerTests(unittest.TestCase):
                 self.enables += 1
                 return True
 
+            def enable_scene_blocker_filtering(self, env, blocker_ids):
+                changed = self._blocker_id is None
+                self._blocker_id = blocker_ids
+                self.enables += int(changed)
+                return changed
+
             @property
             def blocker_force_w(self):
                 self.reads += 1
                 assert self._blocker_id is not None
+                if isinstance(self._blocker_id, torch.Tensor):
+                    return self.matrix[torch.arange(3), :, self._blocker_id]
                 return self.matrix[:, :, self._blocker_id]
 
             def contact(self, row, canonical_pad, object_id, force=.02):
@@ -9426,6 +9440,29 @@ class BlockerContactManagerTests(unittest.TestCase):
             term(env)
         self.assertEqual((sensor.enables, sensor.reads), (0, 0))
 
+    def test_independent_progress_and_hold_keep_history_for_nonreset_rows_only(self):
+        env, sensor, _, term = self.fixture(configure=False)
+        env.cfg = SimpleNamespace(independent_scene_resets=True)
+        roles = env.task_scene_data.blocker_id
+        roles[:] = torch.tensor([3, 2, 1])
+        term.configure_blocker(roles, env_ids=torch.arange(3))
+        env._blocker_progress_contact_binding = (sensor, term.pad_ids)
+        for index in range(3):
+            sensor.contact(index, 0, 3 - index)
+        sensor.contact(1, 1, 3)  # Other object in env 1 until its reset.
+        with patch.object(task, 'get_task_state', return_value=SimpleNamespace(
+                target_protected=torch.ones(3, dtype=torch.bool))):
+            env.common_step_counter = 1
+            torch.testing.assert_close(rewards._current_blocker_contact_count(env, .01), torch.ones(3))
+            torch.testing.assert_close(term(env), torch.full((3,), .5))
+            roles[1] = 3
+            term.configure_blocker(roles, env_ids=torch.tensor([1]))
+            torch.testing.assert_close(term.previous_contact[:, 0], torch.tensor([True, False, True]))
+            env.common_step_counter = 2
+            torch.testing.assert_close(term(env), torch.tensor([1., .5, 1.]))
+            self.assertTrue(term.previous_contact[1, 1])
+            self.assertEqual(sensor.enables, 1)
+
     def test_zero_weight_does_not_bind_and_buffers_survive_inference_mode_changes(self):
         with torch.inference_mode():
             _, sensor, _, term = self.fixture(weight=0.)
@@ -9451,6 +9488,9 @@ class BlockerContactFilterTests(unittest.TestCase):
             def _initialize_impl(self):
                 self._contact_physx_view = self.net_view
 
+            def _invalidate_initialize_callback(self, event):
+                self._contact_physx_view = None
+
             def _update_buffers_impl(self, ids):
                 rows = slice(None) if len(ids) == self._num_envs else ids
                 force = self.contact_physx_view.get_net_contact_forces(self._sim_physics_dt)
@@ -9466,7 +9506,7 @@ class BlockerContactFilterTests(unittest.TestCase):
         exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), 'exec'), namespace)
         cls.sensor_type = namespace['TaskContactSensor']
 
-    def fixture(self):
+    def fixture(self, columns=1):
         import weakref
         roots = [f'/World/envs/env_{i}' for i in range(3)]
         paths = [f'{root}/pad_{pad}' for root in roots for pad in range(17)]
@@ -9474,10 +9514,12 @@ class BlockerContactFilterTests(unittest.TestCase):
                                   create_calls=[], views=[], net_reads=0, matrix_reads=0)
 
         class View:
-            def __init__(self, filters=None):
-                self.sensor_paths, self.sensor_count = list(paths), len(paths)
-                self.filter_count = 0 if filters is None else 1
-                self.blocker = None if filters is None else int(filters[0][0].rsplit('_', 1)[1])
+            def __init__(self, filters=None, sensor_paths=paths):
+                self.sensor_paths, self.sensor_count = list(sensor_paths), len(sensor_paths)
+                start = paths.index(sensor_paths[0]) // 17
+                self.rows = slice(start, start + len(sensor_paths) // 17)
+                self.filter_count = 0 if filters is None else len(filters[0])
+                self.slots = [] if filters is None else [int(path.rsplit('_', 1)[1]) for path in filters[0]]
 
             def get_net_contact_forces(self, dt):
                 backend.net_reads += 1
@@ -9485,14 +9527,15 @@ class BlockerContactFilterTests(unittest.TestCase):
 
             def get_contact_force_matrix(self, dt):
                 backend.matrix_reads += 1
-                return backend.forces[:, :, self.blocker].reshape(-1, 1, 3)
+                return backend.forces[self.rows, :, self.slots].reshape(-1, len(self.slots), 3)
 
         def create(sensor_paths, *, filter_patterns, max_contact_data_count):
-            self.assertEqual(sensor_paths, paths)
-            self.assertEqual(len(filter_patterns), 3 * 17)
-            self.assertTrue(all(len(filters) == 1 for filters in filter_patterns))
+            start = paths.index(sensor_paths[0])
+            self.assertEqual(sensor_paths, paths[start:start + len(sensor_paths)])
+            self.assertEqual(len(filter_patterns), len(sensor_paths))
+            self.assertTrue(all(len(filters) == columns for filters in filter_patterns))
             self.assertEqual(max_contact_data_count, 0)
-            view = View(filter_patterns)
+            view = View(filter_patterns, sensor_paths)
             backend.create_calls.append(dict(sensor_paths=list(sensor_paths), filters=filter_patterns))
             backend.views.append(weakref.ref(view))
             return view
@@ -9511,6 +9554,68 @@ class BlockerContactFilterTests(unittest.TestCase):
         objects = SimpleNamespace(num_instances=3, num_objects=4,
             root_physx_view=SimpleNamespace(prim_paths=[f'{root}/object_{obj}' for obj in range(4) for root in roots]))
         return sensor, backend, objects, roots
+
+    def test_split_blocker_views_preserve_net_forces_partial_resets_and_release_native_handles(self):
+        sensor, backend, objects, roots = self.fixture(columns=2)
+        sensor._FILTER_ENVS_PER_VIEW = 2  # Two environments then a short tail.
+        base = sensor.contact_physx_view
+        roles = torch.tensor([0, 2, 2])
+        backend.forces[..., 0] = torch.arange(3 * 17 * 4).reshape(3, 17, 4)
+        backend.shelf.fill_(1.)
+        self.assertTrue(sensor.enable_blocker_filtering(objects, roots, roles, candidates=(0, 2)))
+        self.assertIs(sensor.contact_physx_view, base)
+        self.assertEqual([len(call['filters']) for call in backend.create_calls], [34, 17])
+        for call in backend.create_calls:
+            for path, filters in zip(call['sensor_paths'], call['filters']):
+                root = path.rsplit('/', 1)[0]
+                self.assertEqual(filters, [f'{root}/object_0', f'{root}/object_2'])
+        sensor.update(.01)
+        expected = backend.forces[torch.arange(3), :, roles]
+        torch.testing.assert_close(sensor.blocker_force_w, expected)
+        torch.testing.assert_close(sensor._data.net_forces_w, backend.forces.sum(2) + backend.shelf)
+        sensor.reset(torch.tensor([2]))
+        expected[2] = 0.
+        torch.testing.assert_close(sensor.blocker_force_w, expected)
+        self.assertEqual((backend.net_reads, backend.matrix_reads), (1, 2))
+        roles[2] = 0
+        sensor.update(.01)
+        torch.testing.assert_close(sensor.blocker_force_w, backend.forces[torch.arange(3), :, roles])
+        self.assertEqual((backend.net_reads, backend.matrix_reads), (2, 4))
+        for release in (sensor.disable_blocker_filtering,
+                        lambda: sensor._invalidate_initialize_callback(None)):
+            release()
+            self.assertEqual(sensor._blocker_filter_views, ())
+            self.assertTrue(all(ref() is None for ref in backend.views))
+            sensor._initialize_impl()
+            self.assertTrue(sensor.enable_blocker_filtering(objects, roots, roles, candidates=(0, 2)))
+
+    def test_independent_blockers_use_one_native_view_and_preserve_other_rows(self):
+        sensor, backend, objects, roots = self.fixture(columns=2)
+        class Scene(dict):
+            env_prim_paths = roots
+
+        roles = torch.tensor([2, 0, 2])
+        env = SimpleNamespace(
+            scene=Scene(tactile_contact=sensor, object_collection=objects),
+            _episode_reset=SimpleNamespace(specs=[SimpleNamespace(asset_name=kind) for kind in 'AABB']),
+            spawn_rules=SimpleNamespace(generation_mode='sequential'),
+        )
+        backend.forces[:, :, :, 0] = torch.arange(1, 5)
+        with torch.inference_mode():
+            self.assertTrue(sensor.enable_scene_blocker_filtering(env, roles))
+        for row, filters in enumerate(backend.create_calls[0]['filters']):
+            self.assertEqual(filters, [f'{roots[row // 17]}/object_{slot}' for slot in (0, 2)])
+        sensor.update(.01)
+        torch.testing.assert_close(sensor.blocker_force_w, backend.forces[torch.arange(3), :, roles])
+        torch.testing.assert_close(sensor._data.net_forces_w, backend.forces.sum(2))
+        sensor.reset(torch.tensor([1]))
+        roles[1] = 2
+        self.assertFalse(sensor.enable_scene_blocker_filtering(env, roles))
+        torch.testing.assert_close(sensor.blocker_force_w[:, 0, 0], torch.tensor([3., 0., 3.]))
+        sensor.update(.01)
+        torch.testing.assert_close(sensor.blocker_force_w, backend.forces[:, :, 2])
+        self.assertEqual(len(backend.create_calls), 1)
+        self.assertEqual(backend.matrix_reads, 2)
 
     def test_single_column_paths_rebind_only_on_id_change_and_old_views_are_not_retained(self):
         sensor, backend, objects, roots = self.fixture()
@@ -9627,7 +9732,7 @@ class ContactBatchUpdateTests(unittest.TestCase):
         path = Path(__file__).resolve().parents[1] / 'contact_manipulation_symmetric/mdp/sensors.py'
         node = next(n for n in ast.parse(path.read_text()).body
                     if isinstance(n, ast.ClassDef) and n.name == 'TaskContactSensor')
-        namespace = dict(ContactSensor=Native)
+        namespace = dict(ContactSensor=Native, torch=torch)
         exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), 'exec'), namespace)
         for history_length in (0, 4):
             sensor = namespace['TaskContactSensor']()
@@ -11594,7 +11699,7 @@ class NativeGeometrySharingTests(unittest.TestCase):
                  '_range_bounds', '_shelf_rules')
         nodes = [node for node in ast.parse(path.read_text()).body
                  if isinstance(node, ast.FunctionDef) and node.name in names]
-        namespace = dict(Usd=Usd, Sdf=Sdf, UsdGeom=UsdGeom, UsdPhysics=UsdPhysics,
+        namespace = dict(Usd=Usd, Sdf=Sdf, UsdGeom=UsdGeom, UsdPhysics=UsdPhysics, UsdShade=UsdShade,
                          Gf=Gf, np=np, math=math, product=product, Bounds=tuple, Point3=tuple,
                          SpawnRules=task.SpawnRules, replace=dataclasses.replace)
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), 'exec'), namespace)
@@ -11613,13 +11718,15 @@ class NativeGeometrySharingTests(unittest.TestCase):
         cls.Gf = Gf
         cls.Usd, cls.Sdf, cls.UsdGeom, cls.UsdPhysics, cls.UsdShade = Usd, Sdf, UsdGeom, UsdPhysics, UsdShade
 
-    def pool_fixture(self, directory):
+    def pool_fixture(self, directory, *, object_assets=None):
         from unittest.mock import Mock
         stage = self.Usd.Stage.CreateInMemory()
         self.UsdGeom.Xform.Define(stage, '/World/envs/env_0')
         names = ('object_a', 'object_b', 'object_c')
-        for name in names:
+        for index, name in enumerate(names):
             body = self.UsdGeom.Xform.Define(stage, '/World/envs/env_0/' + name).GetPrim()
+            if object_assets:
+                self.UsdGeom.Xformable(body).AddTranslateOp().Set((index, 2 * index, 0.))
             self.UsdPhysics.RigidBodyAPI.Apply(body).CreateKinematicEnabledAttr(False)
             mesh = self.UsdGeom.Mesh.Define(stage, body.GetPath().AppendChild('visual'))
             mesh.CreatePointsAttr([(-1., 0., 0.), (1., 0., 0.), (0., 1., 0.)])
@@ -11629,7 +11736,7 @@ class NativeGeometrySharingTests(unittest.TestCase):
                 collider = self.UsdGeom.Cube.Define(stage, body.GetPath().AppendChild(collider_name)).GetPrim()
                 self.UsdPhysics.CollisionAPI.Apply(collider).CreateCollisionEnabledAttr(enabled)
         library_path = str(Path(directory) / 'pool.usdc')
-        self.assertEqual(self.share(stage, '/World/envs/env_0', library_path), 3)
+        self.assertEqual(self.share(stage, '/World/envs/env_0', library_path, object_assets=object_assets), 3)
         for index in (1, 2):
             self.UsdGeom.Xform.Define(stage, f'/World/envs/env_{index}').GetPrim().GetInherits().AddInherit(
                 '/World/envs/env_0')
@@ -11663,6 +11770,26 @@ class NativeGeometrySharingTests(unittest.TestCase):
         native_module = types.ModuleType('omni.physx')
         native_module.get_physx_simulation_interface = lambda: interface
         return pool, stage, names, library_path, interface, native_module, node
+
+    def test_independent_pool_shares_repeated_prototypes_and_only_parks_selected_rows(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            assets = dict(object_a='can', object_b='can', object_c='cup')
+            pool, stage, names, library, interface, _, _ = self.pool_fixture(directory, object_assets=assets)
+            self.assertEqual(len(self.Sdf.Layer.Find(library).rootPrims), 2)
+            bodies = [stage.GetPrimAtPath('/World/envs/env_0/' + name) for name in names]
+            self.assertEqual(bodies[0].GetPrototype(), bodies[1].GetPrototype())
+            self.assertNotEqual(bodies[1].GetPrototype(), bodies[2].GetPrototype())
+            for index, body in enumerate(bodies):
+                translation = self.UsdGeom.Xformable(body).GetLocalTransformation().ExtractTranslation()
+                self.assertEqual(tuple(translation), (index, 2 * index, 0.))
+            active = torch.eye(3, dtype=torch.bool)
+            pool.set_active_objects(active, dynamic_parking=True)
+            torch.testing.assert_close(pool.parked_mask, ~active)
+            ids = torch.tensor([2, 0])
+            pool.set_active_objects(active[[0, 1]], env_ids=ids, dynamic_parking=True)
+            torch.testing.assert_close(pool.parked_mask, ~active[[1, 1, 0]])
+            interface.flush_changes.assert_not_called()
 
     def test_pool_shared_kinematic_switch_preserves_all_authored_collision_geometry(self):
         import tempfile
@@ -12460,6 +12587,7 @@ class ObservationObbVisualizationTests(unittest.TestCase):
         env = Env()
         env.__dict__.update(base.__dict__)
         env.sim, env.event_manager, env._is_closed = Simulation(), EventManager(), False
+        env.sim.cfg = base.sim.cfg
         env.cfg.role_obb_debug_vis = env.cfg.observation_obb_debug_vis = False
         env._contact_mdp = SimpleNamespace(geometry_b=env.task_scene_data.geometry_b.clone(),
             geometry_valid=env.task_scene_data.geometry_valid.clone(), bindings=object())
@@ -12482,6 +12610,21 @@ class ObservationObbVisualizationTests(unittest.TestCase):
                 # Native env.close() drops its event manager while the env is
                 # still alive; exercise the same finalizer order in the fixture.
                 del env.event_manager
+
+    def test_partial_reset_replaces_viewport_lines_before_the_next_render(self):
+        with self.fixture() as (env, draw, _, _):
+            del env._contact_mdp
+            env._observation_obb_visualizer.set_debug_vis(True)
+            task.reset_task(env)
+            before = torch.tensor(draw.draw_lines.call_args.args[0])
+            draw.reset_mock()
+            env.task_scene_data.geometry_b[1, :3, 0] += .2
+            task.reset_task(env, torch.tensor([1]))
+            # No render callback has run. Only the second environment moved.
+            draw.draw_lines.assert_called_once()
+            after = torch.tensor(draw.draw_lines.call_args.args[0])
+            torch.testing.assert_close(after[:36], before[:36])
+            torch.testing.assert_close(after[36:], before[36:] + torch.tensor([.2, 0., 0.]))
 
     def test_observed_bounds_use_only_valid_initial_geometry_and_robot_world_transform(self):
         with self.fixture() as (env, draw, _, _):

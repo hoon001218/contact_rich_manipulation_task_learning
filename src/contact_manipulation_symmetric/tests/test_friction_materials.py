@@ -151,6 +151,28 @@ class NativeSceneFrictionTests(unittest.TestCase):
         torch.testing.assert_close(view.materials, before, rtol=0, atol=0)
         torch.testing.assert_close(torch.random.get_rng_state(), torch_state, rtol=0, atol=0)
 
+    def test_independent_layout_resamples_only_selected_active_object_rows(self):
+        env, cfg, view = self.fixture()
+        env.cfg = SimpleNamespace(independent_scene_resets=True)
+        env.task_scene_data = SimpleNamespace(object_ids=torch.tensor(
+            [[0, 1, -1], [1, 0, 2], [2, -1, -1], [2, 0, -1]]))
+        del env._episode_reset.scene_generation
+        term = self.Term(cfg, env)
+        with torch.inference_mode():
+            term(env, None, **cfg.params)
+        self.assertEqual(view.writes[0][1].tolist(), [0, 4, 5, 1, 9, 10, 11, 3])
+        before = view.materials.clone()
+        old_ids = term.last_bucket_ids.clone()
+        env.task_scene_data.object_ids[1] = torch.tensor([0, -1, -1])
+        with patch.object(torch, "randint", return_value=torch.tensor([5, 3, 7])):
+            term(env, torch.tensor([3, 1]), **cfg.params)
+        self.assertEqual(view.get_calls, 1)
+        self.assertEqual(view.writes[-1][1].tolist(), [11, 3, 1])
+        before[[11, 3, 1]] = term.material_buckets[[5, 3, 7], None, :]
+        old_ids[3, 2], old_ids[3, 0], old_ids[1, 0] = 5, 3, 7
+        torch.testing.assert_close(view.materials, before)
+        torch.testing.assert_close(term.last_bucket_ids, old_ids)
+
     def test_new_scene_resamples_assignments_once_without_recreating_buckets(self):
         env, cfg, view = self.fixture()
         term = self.Term(cfg, env)

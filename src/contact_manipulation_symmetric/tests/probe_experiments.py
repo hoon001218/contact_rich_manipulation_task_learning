@@ -41,6 +41,7 @@ def run(report):
     from contact_manipulation_symmetric.mdp.events import get_task_state
 
     cfg = load_cfg_from_registry(args.task, "env_cfg_entry_point")
+    cfg.independent_scene_resets = False  # This diagnostic compares repeated trials of one layout.
     cfg.seed = args.seed
     cfg.scene.num_envs = args.num_envs
     cfg.sim.device = args.device

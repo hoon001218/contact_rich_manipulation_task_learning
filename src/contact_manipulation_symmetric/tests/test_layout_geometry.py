@@ -3,11 +3,13 @@
 from dataclasses import replace
 from itertools import product
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import torch
 
 import test_mdp as fixtures
+from contact_manipulation_symmetric.mdp.layout_generator import LayoutGeometryCache
 from contact_manipulation_symmetric.mdp.layout_geometry import lateral_cut_blocked
 
 
@@ -15,10 +17,65 @@ task = fixtures.task
 
 
 class LayoutGeometryTests(unittest.TestCase):
+    def test_incremental_rectangle_pruning_matches_full_pair_check(self):
+        rng = np.random.default_rng(42)
+        for _ in range(40):
+            free = [(0., 1., 0., 1.)]
+            for _ in range(20):
+                x, y, w, h = rng.uniform(-.1, 1.), rng.uniform(-.1, 1.), rng.uniform(.03, .4), rng.uniform(.03, .4)
+                obstacle = (x, x+w, y, y+h)
+                expected = task._sequential_maxrects_cut_all(free, obstacle)
+                free = task._sequential_maxrects_cut_all(free, obstacle, pruned=True)
+                self.assertEqual(free, expected)
+
     @classmethod
     def setUpClass(cls):
         cls.geometries = fixtures.EpisodeLayoutTests.catalog(copies=8)
         cls.rules = task.SpawnRules(generation_mode="sequential", min_objects=15, max_objects=25)
+
+    def test_repeated_layout_draws_reuse_only_static_geometry(self):
+        cache = LayoutGeometryCache()
+        cases = (
+            dict(seed=3, layout=(-1, "blocked", "front"), background_progress=0., initial_neighbors=5),
+            dict(seed=4, layout=(1, "direct", "direct")),
+            dict(seed=5, layout=(1, "front", "blocked")),
+        )
+        reference = [task.sample_sequential_scene(self.geometries, self.rules, **case) for case in cases]
+        with patch("contact_manipulation_symmetric.placement.sampling._check_inputs", wraps=task._check_inputs) as check:
+            draws = [task.sample_sequential_scene(self.geometries, self.rules, geometry_cache=cache, **case)
+                     for case in cases]
+            self.assertEqual(check.call_count, 1)
+        for result, expected in zip(draws, reference):
+            self.assertEqual(result, expected)
+            self.assertEqual(result.parameter_certificate, expected.parameter_certificate)
+        self.assertTrue(all(yaw in (0., np.pi/2, np.pi, -np.pi/2) for _, yaw in cache.axis_shapes))
+
+    def test_cached_footprints_respect_catalog_and_rule_changes(self):
+        cache = LayoutGeometryCache()
+        rules = replace(self.rules)
+        catalog = list(self.geometries)
+        tiny = ((0., 0.), (.01, 0.), (0., .01))
+        catalog[0] = replace(catalog[0], collision_footprint_vertices=tiny, visual_footprint_vertices=tiny)
+        catalog[1] = replace(catalog[0], name=catalog[1].name)
+        catalog = tuple(catalog)
+        first = task.SequentialSceneGenerator(catalog, rules, geometry_cache=cache)
+        original = first._shape(0, 0.)
+        self.assertNotEqual(first._goal_shape(0, 0.)["bounds"], original["bounds"])
+        rules.max_objects -= 1
+        second = task.SequentialSceneGenerator(catalog, rules, geometry_cache=cache)
+        self.assertIs(second._shape(1, 0.), original)
+        self.assertIsNot(second._shape(1, .2), first._shape(1, .2))
+        rules.spawn_height_offset += .001
+        third = task.SequentialSceneGenerator(catalog, rules, geometry_cache=cache)
+        self.assertAlmostEqual(third._shape(1, 0.)["z"], original["z"] + .001)
+        # ObjectGeometry excludes hulls from equality comparisons.
+        other = (replace(catalog[0], collision_footprint_vertices=()), *catalog[1:])
+        self.assertEqual(other, catalog)
+        changed = task.SequentialSceneGenerator(other, rules, geometry_cache=cache)
+        self.assertNotEqual(changed._shape(0, 0.)["bounds"], original["bounds"])
+        rules.max_objects = 1
+        with self.assertRaisesRegex(ValueError, "Active object limits"):
+            task.SequentialSceneGenerator(other, rules, geometry_cache=cache)
 
     def test_rollback_seed_preserves_roles_pocket_and_background_draws(self):
         # Snapshot of the original sequential sampler at a906821, before adding layout selection.
