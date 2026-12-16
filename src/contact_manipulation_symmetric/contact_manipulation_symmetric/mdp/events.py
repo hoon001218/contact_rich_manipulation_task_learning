@@ -1326,62 +1326,30 @@ def _bind_scene(env, state, scene):
     )
 
 
-def _validate_reset_data(env, scene, ids):
-    """Validate producer contracts only at reset, never in the rollout hot path."""
-    n, o = env.num_envs, env.cfg.mdp.max_objects
-    physical = _active_object_capacity(env)
+def _prepare_reset_catalog(env, scene, ids):
+    """Validate fixed assets and sensor layout, then tabulate object-local OBBs."""
+    n = env.num_envs
     device = env._contact_mdp.history.device
-    for name, shape, dtype in (
-        ("object_ids", (n, physical), torch.long), ("target_id", (n,), torch.long),
-        ("blocker_id", (n,), torch.long), ("observed_ids", (n, o), torch.long),
-        ("geometry_valid", (n, o), torch.bool), ("geometry_b", (n, o, 10), None),
-        ("access_region", (n, 4), None), ("workspace_bounds", (n, 4), None),
-        ("shelf_top", (n,), None), ("ceiling", (n,), None),
-        ("shelf_local_corners", (n, 8, 3), None),
-    ):
+    for name, shape in (("workspace_bounds", (n, 4)), ("shelf_top", (n,)),
+                        ("ceiling", (n,)), ("shelf_local_corners", (n, 8, 3))):
         value = getattr(scene, name)
-        if value.shape != shape or value.device != device or (dtype is not None and value.dtype != dtype):
-            raise ValueError(f"SceneBatch.{name} requires shape {shape}, dtype {dtype}, device {device}.")
-    expected_spaces = env._contact_mdp.spaces_b
-    if expected_spaces is not None:
-        spaces = scene.spaces_b
-        if (spaces is None or spaces.shape != expected_spaces.shape or spaces.device != device
-                or spaces.dtype != expected_spaces.dtype or not bool(torch.isfinite(spaces[ids]).all())):
-            raise ValueError("SceneBatch.spaces_b must contain finite initial space observations for every row.")
+        if value.shape != shape or value.device != device:
+            raise ValueError(f"SceneBatch.{name} requires shape {shape} on {device}.")
     for name, width in (("lower", 3), ("upper", 3), ("upright", 4)):
         value = getattr(scene, name)
         if value.ndim != 2 or value.shape[-1] != width or value.device != device:
             raise ValueError(f"SceneBatch.{name} must be a catalog tensor on {device}.")
         if not bool(torch.isfinite(value).all()):
             raise ValueError(f"SceneBatch.{name} contains nonfinite values.")
-    regions = scene.relocation_regions
-    region_counts, region_valid = scene.relocation_vertex_counts, scene.relocation_valid
-    if regions is None:
-        if region_counts is not None or region_valid is not None:
-            raise ValueError("Relocation region vertices, counts and validity must be supplied together.")
-    else:
-        if (regions.ndim != 4 or regions.shape[0] != n or regions.shape[-1] != 2
-                or regions.shape[-2] < 3 or regions.device != device or not regions.is_floating_point()
-                or region_counts is None or region_valid is None
-                or region_counts.shape != regions.shape[:2] or region_counts.dtype != torch.long
-                or region_valid.shape != regions.shape[:2] or region_valid.dtype != torch.bool
-                or region_counts.device != device or region_valid.device != device):
-            raise ValueError("Relocation geometry requires device polygons [N,K,V,2], counts and validity [N,K].")
-        counts, valid = region_counts[ids], region_valid[ids]
-        used = torch.arange(regions.shape[-2], device=device) < counts[..., None]
-        if bool((valid & ((counts < 3) | (counts > regions.shape[-2]))).any()
-                | (valid[..., None] & used & ~torch.isfinite(regions[ids]).all(-1)).any()):
-            raise ValueError("Valid relocation regions require finite polygon vertices and valid counts.")
     if (scene.lower.shape != scene.upper.shape or scene.upright.shape[0] != scene.lower.shape[0]
             or scene.lower.shape[0] != env.scene["object_collection"].data.object_link_pose_w.shape[1]):
         raise ValueError("Catalog bounds/upright must match the native object collection size.")
     if bool((scene.upper <= scene.lower).any() | ((scene.upright.norm(dim=-1) - 1).abs() > 1.e-3).any()):
         raise ValueError("Catalog bounds must have positive extents and upright unit quaternions.")
-    for name in ("access_region", "workspace_bounds"):
-        bounds = getattr(scene, name)[ids]
-        if not bool(torch.isfinite(bounds).all() & (bounds[:, 0] < bounds[:, 1]).all()
-                    & (bounds[:, 2] < bounds[:, 3]).all()):
-            raise ValueError(f"SceneBatch.{name} must be finite and ordered.")
+    bounds = scene.workspace_bounds[ids]
+    if not bool(torch.isfinite(bounds).all() & (bounds[:, 0] < bounds[:, 1]).all()
+                & (bounds[:, 2] < bounds[:, 3]).all()):
+        raise ValueError("SceneBatch.workspace_bounds must be finite and ordered.")
     if not bool((torch.isfinite(scene.shelf_top[ids]) & torch.isfinite(scene.ceiling[ids])
                  & (scene.shelf_top[ids] < scene.ceiling[ids])).all()):
         raise ValueError("Shelf/ceiling heights must be finite and ordered.")
@@ -1402,13 +1370,6 @@ def _validate_reset_data(env, scene, ids):
         prefix = torch.arange(vertices.shape[1], device=device)[None] < mask.sum(-1)[:, None]
         if not torch.equal(prefix, mask):
             raise ValueError("Collision support catalog must pack valid vertices before padding.")
-    observed, active_ids = scene.observed_ids[ids], scene.object_ids[ids]
-    valid = scene.geometry_valid[ids]
-    belongs = ((observed[..., None] == active_ids[:, None, :]) & (active_ids[:, None, :] >= 0)).any(-1)
-    sorted_observed = torch.where(valid, observed, -1).sort(dim=-1).values
-    if bool((valid & ~belongs).any() | ((sorted_observed[:, 1:] == sorted_observed[:, :-1])
-                                      & (sorted_observed[:, 1:] >= 0)).any()):
-        raise ValueError("Valid initial observations must associate to distinct active objects.")
     sensors = env.task_sensor_reader()
     if not isinstance(sensors, SensorBatch):
         raise ValueError("task_sensor_reader must return SensorBatch.")
@@ -1417,6 +1378,98 @@ def _validate_reset_data(env, scene, ids):
         value = getattr(sensors, name)
         if value.shape != shape or value.device != device or (dtype is not None and value.dtype != dtype):
             raise ValueError(f"SensorBatch.{name} requires shape {shape}, dtype {dtype}, device {device}.")
+    lower, upper = scene.lower, scene.upper
+    center = .5 * (lower + upper)
+    signs = lower.new_tensor(((-1, -1, -1), (-1, -1, 1), (-1, 1, -1), (-1, 1, 1),
+                             (1, -1, -1), (1, -1, 1), (1, 1, -1), (1, 1, 1)))
+    corners = center[..., None, :] + .5 * (upper - lower)[..., None, :] * signs
+    return center, corners
+
+
+def _reset_catalog(env, scene, ids, runtime):
+    # External batches may populate only the selected rows. Do not assume
+    # that they have the fully initialized, fixed shelf of the native producer.
+    if runtime is None:
+        return _prepare_reset_catalog(env, scene, ids)
+    sources = (scene, env.task_sensor_reader, scene.lower, scene.upper, scene.upright,
+               scene.workspace_bounds, scene.shelf_top, scene.ceiling, scene.shelf_local_corners,
+               scene.support_vertices, scene.support_vertex_mask, scene.support_error)
+    cached = getattr(runtime, "mdp_catalog", None)
+    if cached is None or any(x is not y for x, y in zip(sources, cached[0])):
+        # _initialize_episode_reset fills these tensors for every row once.
+        # apply_episode_batch writes only the separate per-episode fields.
+        cached = (sources, _prepare_reset_catalog(env, scene, slice(None)))
+        runtime.mdp_catalog = cached
+    return cached[1]
+
+
+def _validate_reset_data(env, scene, ids):
+    """Check each fresh draw before indexing the catalog, with one flag transfer."""
+    n, o = env.num_envs, env.cfg.mdp.max_objects
+    physical = _active_object_capacity(env)
+    device = env._contact_mdp.history.device
+    for name, shape, dtype in (
+        ("object_ids", (n, physical), torch.long), ("target_id", (n,), torch.long),
+        ("blocker_id", (n,), torch.long), ("observed_ids", (n, o), torch.long),
+        ("geometry_valid", (n, o), torch.bool), ("geometry_b", (n, o, 10), None),
+        ("access_region", (n, 4), None),
+    ):
+        value = getattr(scene, name)
+        if value.shape != shape or value.device != device or (dtype is not None and value.dtype != dtype):
+            raise ValueError(f"SceneBatch.{name} requires shape {shape}, dtype {dtype}, device {device}.")
+    checks = []
+    expected_spaces = env._contact_mdp.spaces_b
+    if expected_spaces is not None:
+        spaces = scene.spaces_b
+        if (spaces is None or spaces.shape != expected_spaces.shape or spaces.device != device
+                or spaces.dtype != expected_spaces.dtype):
+            raise ValueError("SceneBatch.spaces_b must match the initial space observation buffer.")
+        checks.append((torch.isfinite(spaces[ids]).all(),
+                       "SceneBatch.spaces_b must contain finite initial space observations for every row."))
+    regions = scene.relocation_regions
+    region_counts, region_valid = scene.relocation_vertex_counts, scene.relocation_valid
+    if regions is None:
+        if region_counts is not None or region_valid is not None:
+            raise ValueError("Relocation region vertices, counts and validity must be supplied together.")
+    else:
+        if (regions.ndim != 4 or regions.shape[0] != n or regions.shape[-1] != 2
+                or regions.shape[-2] < 3 or regions.device != device or not regions.is_floating_point()
+                or region_counts is None or region_valid is None
+                or region_counts.shape != regions.shape[:2] or region_counts.dtype != torch.long
+                or region_valid.shape != regions.shape[:2] or region_valid.dtype != torch.bool
+                or region_counts.device != device or region_valid.device != device):
+            raise ValueError("Relocation geometry requires device polygons [N,K,V,2], counts and validity [N,K].")
+        counts, valid = region_counts[ids], region_valid[ids]
+        used = torch.arange(regions.shape[-2], device=device) < counts[..., None]
+        invalid = ((valid & ((counts < 3) | (counts > regions.shape[-2]))).any()
+                   | (valid[..., None] & used & ~torch.isfinite(regions[ids]).all(-1)).any())
+        checks.append((~invalid, "Valid relocation regions require finite polygon vertices and valid counts."))
+    bounds = scene.access_region[ids]
+    checks.append((torch.isfinite(bounds).all() & (bounds[:, 0] < bounds[:, 1]).all()
+                   & (bounds[:, 2] < bounds[:, 3]).all(), "SceneBatch.access_region must be finite and ordered."))
+    observed, active_ids = scene.observed_ids[ids], scene.object_ids[ids]
+    valid = scene.geometry_valid[ids]
+    active = active_ids >= 0
+    matches = (observed[..., None] == active_ids[:, None, :]) & active[:, None, :]
+    sorted_observed = torch.where(valid, observed, -1).sort(dim=-1).values
+    repeated = (sorted_observed[:, 1:] == sorted_observed[:, :-1]) & (sorted_observed[:, 1:] >= 0)
+    checks.append((~((valid & ~matches.any(-1)).any() | repeated.any()),
+                   "Valid initial observations must associate to distinct active objects."))
+    target = active & (active_ids == scene.target_id[ids, None])
+    blocker = active & (active_ids == scene.blocker_id[ids, None])
+    sorted_ids = active_ids.sort(dim=-1).values
+    checks.extend((
+        (((target.sum(-1) == 1) & (blocker.sum(-1) == 1) & ~(target & blocker).any(-1)).all(),
+         "Each episode requires one distinct active target and blocker."),
+        (~((sorted_ids[:, 1:] == sorted_ids[:, :-1]) & (sorted_ids[:, 1:] >= 0)).any(),
+         "Active collection IDs must be unique; repeated object TYPES use different bodies."),
+        ((active_ids < scene.lower.shape[0]).all(), "Object IDs exceed catalog bounds."),
+    ))
+    flags, messages = zip(*checks)
+    for ok, message in zip(torch.stack(flags).tolist(), messages):
+        if not ok:
+            raise ValueError(message)
+    return active_ids, active, target, blocker, observed, valid, matches
 
 
 @torch.no_grad()
@@ -1548,38 +1601,22 @@ def _read_reset_snapshot(env, state, ids):
                            tcp_pose_b=tcp_pose, sample=sample)
 
 
-def _prepare_reset_geometry(scene, ids):
-    """Validate and prepare immutable scene fields, separately from robot state."""
-    object_ids = scene.object_ids[ids]
-    active = object_ids >= 0
-    target = active & (object_ids == scene.target_id[ids, None])
-    blocker = active & (object_ids == scene.blocker_id[ids, None])
-    if bool(((target.sum(-1) != 1) | (blocker.sum(-1) != 1) | (target & blocker).any(-1)).any()):
-        raise ValueError("Each episode requires one distinct active target and blocker.")
-    sorted_ids = object_ids.sort(dim=-1).values
-    if bool(((sorted_ids[:, 1:] == sorted_ids[:, :-1]) & (sorted_ids[:, 1:] >= 0)).any()):
-        raise ValueError("Active collection IDs must be unique; repeated object TYPES use different bodies.")
-    if bool((object_ids >= scene.lower.shape[0]).any()):
-        raise ValueError("Object IDs exceed catalog bounds.")
+def _prepare_reset_geometry(scene, ids, catalog, selection):
+    """Associate this episode's observations with the validated physical slots."""
+    object_ids, active, target, blocker, observed_ids, valid, matches = selection
     selected = object_ids.clamp_min(0)
-    lower, upper = scene.lower[selected], scene.upper[selected]
-    center = .5 * (lower + upper)
-    signs = lower.new_tensor(((-1, -1, -1), (-1, -1, 1), (-1, 1, -1), (-1, 1, 1),
-                             (1, -1, -1), (1, -1, 1), (1, 1, -1), (1, 1, 1)))
-    corners = center[..., None, :] + .5 * (upper - lower)[..., None, :] * signs
-    observed_ids, valid = scene.observed_ids[ids], scene.geometry_valid[ids]
+    center, corners = catalog
     observed_target = (observed_ids == scene.target_id[ids, None]) & valid
     observed_blocker = (observed_ids == scene.blocker_id[ids, None]) & valid
     roles = torch.stack((observed_target.long().argmax(-1), observed_blocker.long().argmax(-1)), -1)
     roles = torch.where(torch.stack((observed_target.any(-1), observed_blocker.any(-1)), -1), roles, -1)
     geometry, valid, observed_indices = prepare_initial_geometry(
         scene.geometry_b[ids], valid, roles[:, 0], roles[:, 1], return_indices=True)
-    observed = observed_ids.gather(1, observed_indices.clamp_min(0))
-    matches = ((observed[:, :, None] == object_ids[:, None]) & active[:, None] & valid[:, :, None])
-    if bool((valid & ~matches.any(-1)).any()):
-        raise ValueError("Recognized objects must refer to active physical objects.")
-    critic_sources = torch.where(valid, matches.long().argmax(-1), -1)
-    return SimpleNamespace(object_ids=selected, local_center=center, local_corners=corners,
+    # The validated matches are in sensor order. Apply the same role-first
+    # permutation as the OBBs, without matching the IDs a second time.
+    sources = matches.long().argmax(-1).gather(1, observed_indices.clamp_min(0))
+    critic_sources = torch.where(valid, sources, -1)
+    return SimpleNamespace(object_ids=selected, local_center=center[selected], local_corners=corners[selected],
                            upright=scene.upright[selected], active=active, target=target, blocker=blocker,
                            spaces_b=scene.spaces_b[ids] if scene.spaces_b is not None else None,
                            geometry=geometry, valid=valid, critic_source_indices=critic_sources)
@@ -1606,9 +1643,9 @@ def reset_task(env, env_ids=None):
     runtime = getattr(env, "_episode_reset", None)
     # Only the native producer can authorize reuse, after a successful commit.
     # Consume this marker: direct/external SceneBatch resets keep full validation.
-    shared = (runtime is not None and hasattr(runtime, "shared_template")
-              and getattr(runtime, "mdp_reset_scene", None) is scene
+    native = (runtime is not None and getattr(runtime, "mdp_reset_scene", None) is scene
               and getattr(runtime, "mdp_reset_ids", None) is env_ids)
+    shared = native and hasattr(runtime, "shared_template")
     if runtime is not None:
         runtime.mdp_reset_scene = None
     key = ((id(scene), id(runtime.shared_template), id(scene.lower), id(scene.upper), id(scene.upright))
@@ -1617,8 +1654,9 @@ def reset_task(env, env_ids=None):
     if cached is None or cached[0] != key:
         # Native shared metadata is an immutable singleton broadcast by reset_scene.
         rows = ids[:1] if shared else ids
-        _validate_reset_data(env, scene, rows)
-        prepared = _prepare_reset_geometry(scene, rows)
+        catalog = _reset_catalog(env, scene, rows, runtime if native else None)
+        selection = _validate_reset_data(env, scene, rows)
+        prepared = _prepare_reset_geometry(scene, rows, catalog, selection)
         if shared:
             runtime.mdp_geometry = (key, prepared)
     else:
@@ -1640,11 +1678,12 @@ def reset_task(env, env_ids=None):
     for name in ("object_ids", "local_center", "local_corners", "upright"):
         getattr(b, name)[ids] = getattr(prepared, name)
     initial = _read_reset_snapshot(env, state, ids)
-    if not bool(torch.isfinite(initial.shelf_pose).all()
-                & (initial.shelf_pose[:, 3:].norm(dim=-1) > 1.e-8).all()):
+    shelf_ok = torch.isfinite(initial.shelf_pose).all() & (initial.shelf_pose[:, 3:].norm(dim=-1) > 1.e-8).all()
+    robot_ok = torch.isfinite(initial.sample[:, :31]).all() & (initial.tcp_pose_b[:, 3:7].norm(dim=-1) > 1.e-8).all()
+    shelf_valid, robot_valid = torch.stack((shelf_ok, robot_ok)).tolist()
+    if not shelf_valid:
         raise ValueError("Reset shelf pose must be finite with a valid quaternion.")
-    if not bool(torch.isfinite(initial.sample[:, :31]).all()
-                & (initial.tcp_pose_b[:, 3:7].norm(dim=-1) > 1.e-8).all()):
+    if not robot_valid:
         raise ValueError("Reset robot joint/EEF measurements must be finite with a valid quaternion.")
     expand = lambda value: value.expand(ids.numel(), *value.shape[1:])
     manager = getattr(env, "termination_manager", None)
@@ -5684,9 +5723,27 @@ def _robot_kinematics_precision():
         torch.backends.cuda.matmul.allow_tf32 = previous
 
 
+def _anchor_grid(constants, orientation_range):
+    """Cache normalized TCP strata per model/device/dtype and enabled rotation axes."""
+    axes = tuple(bool(v) for v in orientation_range)
+    grids = constants.setdefault("anchor_grids", {})
+    if axes not in grids:
+        ref = constants["start_origin"]
+        strata = ref.new_tensor((.05, .5, .95))
+        positions = torch.cartesian_prod(strata, strata, strata)
+        rotations = torch.cartesian_prod(*(ref.new_tensor((.05, .95) if enabled else (.5,)) for enabled in axes))
+        if any(axes):
+            rotations = torch.cat((ref.new_full((1, 3), .5), rotations))
+        parameters = ref.new_full((len(positions), len(rotations), 12), .5)
+        parameters[..., :3] = positions[:, None]
+        parameters[..., 3:6] = rotations[None]
+        grids[axes] = parameters.flatten(0, 1)
+    return grids[axes]
+
+
 @torch.no_grad()
 @_robot_kinematics_precision()
-def _sample_robot_starts(env, samples, seeds, *, proposals=None, scene_cache=None, return_tensors=False,
+def _sample_robot_starts(env, samples, seeds, *, proposals=None, scene_cache=None, scene_rows=None, return_tensors=False,
                          recovery=False, max_attempts=None, diagnostics=None, anchor_positions=None):
     """Find a scene anchor, or sample continuous starts around its valid pose.
 
@@ -5713,15 +5770,17 @@ def _sample_robot_starts(env, samples, seeds, *, proposals=None, scene_cache=Non
         raise ValueError("Robot start candidate budget must be a positive integer.")
     if not isinstance(rules.ik_batch_size, int) or isinstance(rules.ik_batch_size, bool) or rules.ik_batch_size <= 0:
         raise ValueError("Robot start ik_batch_size must be a positive integer.")
-    # The shared producer owns immutable singleton proposals. Cache only scene
-    # inputs, never candidates or acceptance results for the new robot pose.
+    # A shared template owns one immutable scene. Independent resets own a
+    # temporary batch only until commit. Never cache candidate acceptance.
     singularity_settings = _robot_start_singularity_settings(env)
     key = (id(model), tuple(vars(rules).items()), tuple(vars(env.spawn_rules).items()), singularity_settings)
     cached = getattr(scene_cache, "robot", None)
     if cached is None or cached[0] != key:
         _validate_robot_start_rules(env.spawn_rules, rules)
-        source_samples = [scene_cache.sample] if scene_cache is not None else samples
-        source = scene_cache.proposals if scene_cache is not None else proposals
+        source_samples, source = samples, proposals
+        if scene_cache is not None:
+            source_samples = scene_cache.samples if hasattr(scene_cache, "samples") else [scene_cache.sample]
+            source = scene_cache.proposals
         if source is None:
             source = _episode_proposals(source_samples,len(env.spawn_geometries),device,dtype)
         boxes = _scene_boxes_tensor(env,source_samples,source)
@@ -5734,8 +5793,10 @@ def _sample_robot_starts(env, samples, seeds, *, proposals=None, scene_cache=Non
         cached = (key, (*boxes, regions))
         if scene_cache is not None:
             scene_cache.robot = cached
+    # Retry indices are positions in this reset batch, not global environment IDs.
     centers, rotations, half, obstacle_valid, regions = (
-        value.expand(count, *value.shape[1:]) for value in cached[1])
+        value[scene_rows] if scene_rows is not None else value.expand(count, *value.shape[1:])
+        for value in cached[1])
     constants = model._tensor_constants(device, dtype)
     if singularity_settings is not None:
         com = singularity_settings[4]
@@ -5805,19 +5866,11 @@ def _sample_robot_starts(env, samples, seeds, *, proposals=None, scene_cache=Non
         # choosing one template. Zero-width orientation axes do not duplicate
         # candidates. Absolute candidate IDs preserve pose/branch order across
         # CPU/GPU chunk sizes just as in the continuous reset path.
-        strata = regions.new_tensor((.05, .5, .95))
-        position_fractions = torch.cartesian_prod(strata, strata, strata)
-        rotation_axes = [regions.new_tensor((.05, .95) if value else (.5,))
-                         for value in rules.orientation_range]
-        rotation_fractions = torch.cartesian_prod(*rotation_axes)
-        if any(rules.orientation_range):
-            rotation_fractions = torch.cat((regions.new_full((1, 3), .5), rotation_fractions))
-        pose_count = len(position_fractions)*len(rotation_fractions)
-        parameters = regions.new_full((pose_count, 12), .5)
-        parameters[:, :3] = position_fractions[:, None].expand(-1, len(rotation_fractions), -1).reshape(-1, 3)
-        parameters[:, 3:6] = rotation_fractions[None].expand(len(position_fractions), -1, -1).reshape(-1, 3)
+        parameters = _anchor_grid(constants, rules.orientation_range)
+        pose_count = len(parameters)
         attempts_limit = min(max_attempts, pose_count*4) if max_attempts is not None else pose_count*4
-        noise = parameters[None].expand(count, -1, -1).contiguous()
+        # The graph copies the relevant rows into its own input buffers.
+        noise = parameters[None].expand(count, -1, -1)
     # Local generators keep each anchored episode independent of reset subset/order.
     elif torch.device(device).type == "cuda":
         noise = torch.empty((count, attempts_limit, 12), device=device, dtype=dtype)
@@ -6148,7 +6201,7 @@ def _check_physical_robot_starts(env, samples, starts, poses, origins, *, detail
         details['rows'] = [None] * len(starts)
     for begin in range(0, len(starts), 128):
         selected = starts[begin:begin + 128]
-        # This startup-only check is an independent reference for the FP32 IK
+        # This post-reset check is an independent reference for the FP32 IK
         # result. TF32 rounding must not decide a 0.2 mm collision invariant.
         q = (selected.to(dtype=torch.float64) if isinstance(selected, torch.Tensor)
              else torch.stack([torch.as_tensor(start[0],device=poses.device,dtype=torch.float64) for start in selected]))
@@ -8304,8 +8357,7 @@ def _shared_reset_batch(env, runtime, ids, template, sample):
     return batch
 
 
-def _randomize_episode_starts(env, runtime, ids, batch, seeds, *, template=None, cache=None,
-                              samples=None, proposals=None):
+def _randomize_episode_starts(env, runtime, ids, batch, seeds, *, template=None, cache):
     """Search continuously around the validated anchor for each row."""
     count = ids.numel()
     rules = env.cfg.robot_start
@@ -8318,13 +8370,13 @@ def _randomize_episode_starts(env, runtime, ids, batch, seeds, *, template=None,
         before = len(pending)
         searches += 1
         tensor_starts = torch.device(env.device).type == "cuda"
-        if cache is not None:
+        if template is not None:
             current, kwargs = [cache.sample] * len(pending), dict(scene_cache=cache)
         else:
-            current = [samples[row] for row in pending]
-            selection = slice(None) if before == count else torch.tensor(pending, device=env.device)
-            kwargs = dict(proposals=tuple(value[selection] for value in proposals),
-                          anchor_positions=batch.joint_positions[selection])
+            selection = None if before == count else torch.tensor(pending, device=env.device)
+            current = cache.samples if selection is None else [cache.samples[row] for row in pending]
+            kwargs = dict(scene_cache=cache, scene_rows=selection,
+                          anchor_positions=batch.joint_positions if selection is None else batch.joint_positions[selection])
         starts = _sample_robot_starts(
             env, current, [seeds[row] + 7_919 * (attempt + 1) for row in pending],
             return_tensors=tensor_starts, recovery=recovering, **kwargs)
@@ -8443,8 +8495,10 @@ def _reset_independent_scenes(env, runtime, ids):
         samples, env.spawn_rules, env.cfg.relocation_include_front_corridors,
         device=env.device, dtype=batch.object_state.dtype)
     anchor_seeds = [seed + 7919 for seed in seeds]
+    # Scope the obstacle OBBs and TCP bounds to this exact set of fresh layouts.
+    cache = SimpleNamespace(samples=samples, proposals=proposals, robot=None)
     anchors, regions = _sample_robot_starts(
-        env, samples, anchor_seeds, proposals=proposals, return_tensors=True)
+        env, samples, anchor_seeds, scene_cache=cache, return_tensors=True)
     missing = (anchors[:, -1] == 0).nonzero().flatten().tolist()
     if missing:
         rows = torch.tensor(missing, device=env.device)
@@ -8458,9 +8512,9 @@ def _reset_independent_scenes(env, runtime, ids):
             anchors[missing[index], :-5] = start[0]
             anchors[missing[index], -5:-2] = start[2]
     batch.joint_positions = anchors[:, :-5].contiguous()
-    batch.robot_regions = regions
+    batch.robot_regions = regions.clone()  # Recovery can narrow the accepted rows' bounds.
     batch.robot_tcp = anchors[:, -5:-2].contiguous()
-    _randomize_episode_starts(env, runtime, ids, batch, seeds, samples=samples, proposals=proposals)
+    _randomize_episode_starts(env, runtime, ids, batch, seeds, cache=cache)
     apply_episode_batch(env, ids, batch)
     # Validate the actual committed pose, including any anchor fallback.
     # This avoids temporarily staging and restoring every robot for FK.

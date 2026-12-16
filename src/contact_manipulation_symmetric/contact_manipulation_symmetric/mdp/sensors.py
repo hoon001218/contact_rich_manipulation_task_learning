@@ -28,7 +28,7 @@ class InitialVisionCfg:
     observation_ray_width: int = 64
     observation_ray_height: int = 48
     observation_min_depth_pixels: int = 3
-    ray_batch_size: int = 32  # Fixed-domain ray views per memory chunk.
+    ray_batch_size: int = 64  # Fixed-domain ray views per memory chunk.
     ray_candidates_per_env: int = 4
     view_domain_shape: tuple[int, int, int] = (2, 9, 2)
     min_target_visible_fraction: float = 0.40
@@ -44,8 +44,11 @@ class InitialVisionCfg:
     roll_degrees: tuple[float, float] = (-3.0, 3.0)
     max_camera_attempts: int = 32  # Legacy random-view API only.
     max_layout_attempts: int = 32  # Legacy rejection-layout API only.
+    space_backend: str = "auto"  # Use CUDA for supported shelf grids. "cpu" restores the worker path.
 
     def __post_init__(self):
+        if self.space_backend not in ("auto", "cpu", "cuda"):
+            raise ValueError("space_backend must be auto, cpu or cuda.")
         for name in ('ray_width', 'ray_height', 'observation_ray_width', 'observation_ray_height',
                      'observation_min_depth_pixels', 'ray_batch_size', 'ray_candidates_per_env'):
             value = getattr(self, name)
@@ -1165,7 +1168,7 @@ class InitialVisionSensor:
         return None if nodes is None else nodes[0]
 
     def _initial_spaces_batch(self, requests, depths, intrinsics, eyes, rotations, roots, inverse_roots, geometry):
-        """Run the CPU partitioner with one round trip per bounded ray chunk.
+        """Build disjoint space nodes on the ray device or with the CPU reference.
 
         Only first returns, calibrated cameras and visible Blocker fits enter
         the partitioner. Eye and root have already had env origin removed.
@@ -1173,7 +1176,7 @@ class InitialVisionSensor:
         capacity = getattr(self.env.cfg, "max_spaces", 0)
         if not capacity:
             return None
-        from ..initial_free_space import space_nodes_from_views
+        from ..initial_free_space import ShelfGrid, space_nodes_from_views
 
         # The role slots in _fit_observation are fixed. An unseen Blocker is
         # zero padded, so it cannot supply an area or a distance tie-breaker.
@@ -1182,12 +1185,27 @@ class InitialVisionSensor:
         calibration = intrinsics.reshape(1, 9).expand(len(requests), -1)
         packed = torch.cat((center[:, :2], blocker[:, 7:9], eyes, rotations, calibration, depths.flatten(1)), dim=1)
         # Blocker XY and extents (4), camera pose (7), calibration (9), then image.
-        host = packed.cpu().numpy()
         bounds = [(request["workspace_bounds"], request["shelf_top"]) for request in requests]
-        workers = getattr(getattr(self.env, "_episode_reset", None), "workers", None)
-        compute = workers.spaces if workers is not None and len(requests) > 1 else space_nodes_from_views
-        nodes = compute(host, bounds, capacity, tuple(depths.shape[1:]))
-        local = torch.as_tensor(nodes, device=geometry.device, dtype=geometry.dtype)
+        image_shape = tuple(depths.shape[1:])
+        backend = self.cfg.space_backend
+        grid = None
+        if (backend != "cpu" and packed.is_cuda and packed.dtype == torch.float32
+                and all(b == bounds[0] for b in bounds)):
+            from ..initial_free_space_cuda import space_nodes_cuda, supported
+
+            (x0, x1, y0, y1), top = bounds[0]
+            candidate = ShelfGrid((x0, x1), (y0, y1), top)
+            if supported(candidate, capacity):
+                grid = candidate
+        if grid is not None:
+            local = space_nodes_cuda(packed, grid, capacity, image_shape)
+        elif backend == "cuda":
+            raise ValueError("CUDA spaces require float32 CUDA rays and one supported shelf grid per batch.")
+        else:
+            workers = getattr(getattr(self.env, "_episode_reset", None), "workers", None)
+            compute = workers.spaces if workers is not None and len(requests) > 1 else space_nodes_from_views
+            nodes = compute(packed.cpu().numpy(), bounds, capacity, image_shape)
+            local = torch.as_tensor(nodes, device=geometry.device, dtype=geometry.dtype)
         # Translate only non-padding centers. Both half-axis vectors just rotate.
         local[..., :3] = torch.where(local[..., 4:5] > 0, local[..., :3] - roots[:, None], 0.)
         return quat_apply(inverse_roots[:, None], local.reshape(len(requests), -1, 3)).reshape_as(local)

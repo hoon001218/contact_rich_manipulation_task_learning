@@ -78,6 +78,30 @@ class SensorFrameWrenchAction(OperationalSpaceControllerAction):
         super().__init__(cfg, env)
         self._raw_wrench_limits = self.raw_actions.new_tensor(raw_limits)
         self._sensor_com_offset = self._asset.data.body_com_pos_b[:, self._ee_body_idx].clone()
+        # This adapter accepts only fixed wrench_abs targets. In open loop the
+        # native controller uses the Jacobian and optional gravity compensation.
+        # Keep its full state updates for feedback, inertia or null-space modes.
+        controller = cfg.controller_cfg
+        self._skip_unused_osc_inputs = (
+            controller.contact_wrench_stiffness_task is None
+            and not controller.inertial_dynamics_decoupling
+            and not controller.partial_inertial_dynamics_decoupling
+            and controller.nullspace_control == "none"
+        )
+
+    def _compute_dynamic_quantities(self):
+        if not self._skip_unused_osc_inputs:
+            return super()._compute_dynamic_quantities()
+        if self.cfg.controller_cfg.gravity_compensation:
+            self._gravity[:] = self._asset.root_physx_view.get_gravity_compensation_forces()[:, self._joint_ids]
+
+    def _compute_ee_velocity(self):
+        if not self._skip_unused_osc_inputs:
+            super()._compute_ee_velocity()
+
+    def _compute_joint_states(self):
+        if not self._skip_unused_osc_inputs:
+            super()._compute_joint_states()
 
     def _preprocess_actions(self, actions):
         # Keep the policy sample and ActionManager history intact for PPO.

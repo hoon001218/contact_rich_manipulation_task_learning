@@ -13,6 +13,85 @@ task = fixtures.task
 
 
 class IndependentResetTests(unittest.TestCase):
+    @staticmethod
+    def commit(env, ids=None):
+        # reset_scene hands its one-use authorization to reset_task.
+        env._episode_reset.mdp_reset_scene = env.task_scene_data
+        env._episode_reset.mdp_reset_ids = ids
+        task.reset_task(env, ids)
+
+    def test_only_fixed_catalog_reused_across_independent_resets(self):
+        cached, _, _ = fixtures.native_fixture()
+        direct, _, _ = fixtures.native_fixture()
+        cached._episode_reset = SimpleNamespace()
+        ids = torch.tensor([2, 0])
+        with patch.object(task, "_prepare_reset_catalog", wraps=task._prepare_reset_catalog) as prepare:
+            self.commit(cached)
+            task.reset_task(direct)
+            for env in (cached, direct):
+                scene = env.task_scene_data
+                scene.object_ids[ids, 0] = 1
+                scene.observed_ids[ids, 1] = 1
+                scene.target_id[ids] = 1
+                scene.access_region[ids, 1] += .03
+                scene.geometry_b[ids, 1, 0] += .04
+            self.commit(cached, ids)
+            self.assertEqual(prepare.call_count, 2)
+            self.assertEqual(cached.sensor_read_count, 1)
+            task.reset_task(direct, ids)
+            self.assertEqual(prepare.call_count, 3)
+        for name, value in vars(direct._contact_mdp).items():
+            if isinstance(value, torch.Tensor):
+                torch.testing.assert_close(getattr(cached._contact_mdp, name), value, rtol=0, atol=0)
+        for name in ("object_ids", "local_center", "local_corners", "upright"):
+            torch.testing.assert_close(getattr(cached._contact_mdp.bindings, name),
+                                       getattr(direct._contact_mdp.bindings, name), rtol=0, atol=0)
+        self.assertEqual(cached._contact_mdp.bindings.object_ids[:, 0].tolist(), [1, 2, 1])
+
+    def test_reused_catalog_does_not_skip_episode_checks(self):
+        env, _, _ = fixtures.native_fixture()
+        env._episode_reset = SimpleNamespace()
+        env.cfg.max_spaces = 6
+        scene = env.task_scene_data
+        scene.spaces_b = torch.zeros(3, 6, 9)
+        scene.relocation_regions = torch.zeros(3, 1, 4, 2)
+        scene.relocation_vertex_counts = torch.full((3, 1), 4)
+        scene.relocation_valid = torch.ones(3, 1, dtype=torch.bool)
+        self.commit(env)
+        for name, index, value, message in (
+            ("access_region", (1, 0), 1., "access_region"),
+            ("relocation_vertex_counts", (1, 0), 5, "relocation regions"),
+            ("relocation_regions", (1, 0, 2, 0), torch.nan, "relocation regions"),
+            ("spaces_b", (1, 0, 1), torch.nan, "spaces_b"),
+            ("geometry_b", (1, 0, 0), torch.nan, "Valid geometry"),
+            ("observed_ids", (1, 1), 3, "distinct active objects"),
+            ("object_ids", (1, 3), 4, "catalog bounds"),
+            ("object_ids", (1, 3), 3, "must be unique"),
+            ("blocker_id", 1, 2, "distinct active target"),
+        ):
+            field = getattr(scene, name)
+            original = field[index].clone()
+            field[index] = value
+            with self.subTest(field=name), self.assertRaisesRegex(ValueError, message):
+                self.commit(env, torch.tensor([1]))
+            field[index] = original
+
+    def test_replaced_catalog_and_direct_resets_are_revalidated(self):
+        env, _, _ = fixtures.native_fixture()
+        env._episode_reset = SimpleNamespace()
+        self.commit(env)
+        scene = env.task_scene_data
+        scene.upper = scene.upper.clone()
+        scene.upper[2, 0] += .02
+        self.commit(env, torch.tensor([1]))
+        self.assertAlmostEqual(float(env._contact_mdp.bindings.local_center[1, 0, 0]), .01)
+        scene.workspace_bounds[1, 0] = torch.nan
+        with self.assertRaisesRegex(ValueError, "workspace_bounds"):
+            task.reset_task(env, torch.tensor([1]))
+        scene.workspace_bounds = scene.workspace_bounds.clone()
+        with self.assertRaisesRegex(ValueError, "workspace_bounds"):
+            self.commit(env, torch.tensor([0]))
+
     @unittest.skipUnless(os.name == "posix", "POSIX reset workers")
     def test_workers_match_serial_and_close(self):
         from contact_manipulation_symmetric.placement.workers import ResetWorkers

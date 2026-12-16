@@ -11026,12 +11026,14 @@ class GeometricVisionTests(unittest.TestCase):
         self.assertEqual(sensor.cfg.min_depth_pixels, 16)
 
     def test_periodic_tensor_observation_matches_current_mesh_rays_and_chunks_without_host_reads(self):
-        sensor, poses, active, eyes, rotations, roles = self.fixture(batch=35)
-        sensor.cfg = self.module.InitialVisionCfg()
+        cfg = self.module.InitialVisionCfg()
+        count = cfg.ray_batch_size + 3
+        sensor, poses, active, eyes, rotations, roles = self.fixture(batch=count)
+        sensor.cfg = cfg
         sensor.capacity = sensor.cfg.ray_batch_size
         poses[1::2, 1, 0] = .35
-        origins = torch.zeros(35, 3)
-        origins[:, 1] = torch.arange(35) * 3.
+        origins = torch.zeros(count, 3)
+        origins[:, 1] = torch.arange(count) * 3.
         world = poses.clone()
         world[..., :3] += origins[:, None]
         roots = torch.cat((origins, rotations), -1)
@@ -11045,7 +11047,7 @@ class GeometricVisionTests(unittest.TestCase):
         scene_data.env_origins = origins
         sensor.env = SimpleNamespace(scene=scene_data, device='cpu',
                                      cfg=SimpleNamespace(mdp=SimpleNamespace(max_objects=10)))
-        ids = torch.arange(35)
+        ids = torch.arange(count)
         original = tuple(value.clone() for value in (world, active, roles, roots, cameras))
         def reject(*_args, **_kwargs):
             raise AssertionError('Periodic tensor observation synchronized with the host')
@@ -11053,21 +11055,21 @@ class GeometricVisionTests(unittest.TestCase):
              patch.object(torch.Tensor, 'item', reject), patch.object(torch.Tensor, '__bool__', reject), \
              patch.object(torch.Tensor, 'tolist', reject), patch.object(torch.Tensor, 'cpu', reject):
             geometry, valid, observed = sensor.observe_tensors(ids, active, roles, cameras)
-        self.assertEqual([call.args[0].shape[0] for call in trace.call_args_list], [32, 3])
+        self.assertEqual([call.args[0].shape[0] for call in trace.call_args_list], [cfg.ray_batch_size, 3])
         self.assertTrue(all(call.kwargs == {'observation_only': True} for call in trace.call_args_list))
-        self.assertEqual(geometry.shape, (35, 10, 10))
+        self.assertEqual(geometry.shape, (count, 10, 10))
         self.assertEqual(observed.dtype, torch.long)
         self.assertFalse(valid[0, 0])
         self.assertEqual(observed[0, 0].item(), -1)
         self.assertFalse(geometry[0, 0].any())
         self.assertTrue(valid[1, :2].all())
-        requests = [dict(env_id=index, active_ids=(0, 1), target_id=0, blocker_id=1) for index in range(35)]
+        requests = [dict(env_id=index, active_ids=(0, 1), target_id=0, blocker_id=1) for index in range(count)]
         snapshots = sensor.observe_at_viewpoint(requests, cameras)
         torch.testing.assert_close(geometry, torch.stack([item.geometry_b for item in snapshots]))
         torch.testing.assert_close(valid, torch.stack([item.geometry_valid for item in snapshots]))
         torch.testing.assert_close(observed, torch.stack([item.observed_ids for item in snapshots]))
         # The optional pose path uses selected tensor rows, including unsorted IDs.
-        selected = torch.tensor([34, 1, 0])
+        selected = torch.tensor([count - 1, 1, 0])
         selected_result = sensor.observe_tensors(selected, active[selected], roles[selected], cameras[selected],
                                                 object_poses=world[selected], root_poses=roots[selected])
         for actual, expected in zip(selected_result, (geometry, valid, observed)):

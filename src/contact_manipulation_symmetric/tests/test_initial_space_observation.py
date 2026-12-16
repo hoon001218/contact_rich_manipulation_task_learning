@@ -50,6 +50,17 @@ class SpaceObservationTests(unittest.TestCase):
         return self.sensor.observe_at_viewpoint(
             self.requests, self.cameras, object_poses=self.poses, root_poses=self.roots)
 
+    def test_space_backend_selection_and_explicit_errors(self):
+        with self.assertRaisesRegex(ValueError, "space_backend"):
+            self.module.InitialVisionCfg(space_backend="other")
+        result = self.capture()
+        self.sensor.cfg.space_backend = "cpu"
+        for a, b in zip(result, self.capture()):
+            torch.testing.assert_close(a.spaces_b, b.spaces_b, rtol=0, atol=0)
+        self.sensor.cfg.space_backend = "cuda"
+        with self.assertRaisesRegex(ValueError, "CUDA spaces"):
+            self.capture()
+
     def test_same_rays_without_debug_images_and_translated_rotated_robot(self):
         a, b = self.capture()
         self.sensor._trace.assert_called_once()

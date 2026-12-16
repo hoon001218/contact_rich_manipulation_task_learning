@@ -238,7 +238,7 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     # multiview evaluator explicitly requests the historical retry window.
     independent_scene_resets: bool = True
     # Maximum CPU processes for current reset requests. 0 runs synchronously in the simulator process.
-    layout_workers: int = 4
+    layout_workers: int = 8
     # Keep every pool body dynamic. False restores the shared USD kinematic switch.
     dynamic_parking: bool = True
     layout_two_object_warmup_iterations: int = 0
@@ -294,7 +294,7 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     # Training-only TensorBoard diagnostics; uses the native runner's writer.
     tensorboard_sensor_monitor: bool = True
 
-    decimation: int = 4
+    decimation: int = 2
     episode_length_s: float = 8.0
 
     def __post_init__(self):
@@ -311,7 +311,7 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
                 or self.actor_vision_update_interval < 0):
             raise ValueError("actor_vision_update_interval must be a nonnegative integer.")
         # Physics and OSC run at 200 Hz. Policy and render updates stay at 50 Hz.
-        self.sim.dt = 0.005
+        self.sim.dt = 0.01
         self.sim.render_interval = self.decimation
         self.sim.physx.solve_articulation_contact_last = True
         # Spread gravity and external forces across the TGS position iterations.

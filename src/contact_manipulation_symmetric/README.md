@@ -22,6 +22,7 @@
 - 초기 정면 깊이 영상과 카메라·선반 보정값으로 확인한 빈 칸을 겹치지 않는 직사각형으로 분할한다. 짧은 변이 가장 긴 사각형을 먼저 떼고, 동률이면 넓은 쪽을 고른다.
 - 관측된 Blocker의 바닥 면적 이상인 조각 중 넓은 순으로 6개까지 사용한다. 면적이 같으면 Blocker 중심과 사각형 사이의 거리가 짧은 쪽을 우선한다. 생성기의 예약 영역과 보상용 영역은 입력하지 않는다.
 - 공간마다 중심과 가로·깊이 방향의 반쪽 변 벡터를 현재 F/T 센서 좌표계의 3D 값 3개로 표현한다. 초기 장면이 유지되는 동안 위치와 방향의 좌표 표현만 바뀐다. 비어 있는 슬롯은 메시지와 attention에서 제외한다.
+- `env.initial_vision.space_backend=auto`가 기본이다. CUDA 학습에서는 초기 깊이 영상의 빈 공간 검출부터 직사각형 분할과 노드 선정까지 GPU로 처리한다. 이전 CPU 계산은 `env.initial_vision.space_backend=cpu`로 선택한다. [정확도 및 처리 시간 비교](../../docs/independent_resets_20261215/gpu_space/README.md)
 - [통합 GNN](contact_manipulation_symmetric/config/ur5e/agents/space_graph.py)은 두 층 모두에서 물체 간, 물체와 공간 간, 공간 간 메시지를 교환한다. Target과 Blocker에서 만든 두 query가 전체 유효 노드를 읽는다. 128D 장면 출력에 로봇 이력 132D를 합친 MLP 입력은 260D다.
 
 ### 빈 공간 전용 Attention 실험
@@ -86,7 +87,10 @@ Manager의 dt1회 적용·snapshot·부분 reset은 유지한다. 이전 signed/
 
 기본 학습과 `play.py`에서는 환경별로 새 에피소드가 시작될 때 그 자리에서 배치를 생성한다.
 진행 중인 환경의 물체, 초기 관측, 접촉 이력과 시간제한은 그대로 유지한다.
-CPU 작업자 수는 `env.layout_workers=4`가 기본 상한이고, 0이면 같은 계산을 직렬로 수행한다.
+CPU 작업자는 기본 최대 8개이며, 사용 가능한 논리 CPU 수의 절반을 넘지 않는다.
+32환경 미만이거나 `env.layout_workers=0`이면 배치를 직렬로 생성한다.
+비전은 한 묶음에 최대 64개 환경을 처리한다. [이전 설정](../../docs/independent_resets_20261215/gpu_space/scaling/README.md)으로 실행하려면
+`env.layout_workers=4 env.initial_vision.ray_batch_size=32`를 붙인다.
 기존 공통 장면과 재시도 방식을 사용하려면 `env.independent_scene_resets=false`를 붙인다.
 `play_multiview.py`는 기존 장면 단위 평가를 위해 공통 장면 모드를 사용한다.
 [측정 결과와 재실행 방법](../../docs/independent_resets_20261215/README.md)을 참고한다.
