@@ -1,8 +1,7 @@
 """Task reward terms following the Sweeping-Policy ManagerBased examples.
 
 Dense terms return an environment-sized raw score or positive cost. The native
-RewardManager applies the configured weight and control dt. Only the one-time
-terminal bonus is converted to a rate to preserve its fixed episode payment.
+RewardManager applies the configured weight and control dt.
 Shared physical snapshots avoid duplicate geometry, sensor reads and histories.
 """
 
@@ -24,10 +23,9 @@ __all__ = [
     "blocker_relocation_distance_progress",
     "blocker_relocation_distance_improvement", "blocker_relocation_distance_regression",
     "hand_action_limits",
-    "motion_action_rate", "motion_joint_velocity", "motion_force_growth", "motion_torque_growth",
+    "motion_action_rate", "motion_joint_velocity",
     "object_stability",
-    "singularity_margin", "singularity_penalty", "motion_singularity",
-    "time_penalty", "terminal",
+    "singularity_margin", "time_penalty",
 ]
 
 
@@ -387,22 +385,18 @@ def _current_blocker_pad_distances(env):
 
 
 def blocker_distance(env, decay=math.log(2.0) / 0.10):
-    """Original current-distance quality; pay only while Target remains protected."""
-    from .events import get_task_state
-
+    """Average the current Blocker proximity score over all tactile pads."""
     if not math.isfinite(decay) or decay <= 0:
         raise ValueError("Distance decay must be finite and positive.")
-    state = get_task_state(env)
-    quality = torch.exp(-decay * _current_blocker_pad_distances(env)).mean(-1)
-    return torch.where(state.target_protected, quality, 0.0)
+    return torch.exp(-decay * _current_blocker_pad_distances(env)).mean(-1)
 
 
 @torch.no_grad()
 def blocker_min_distance(env, decay=math.log(2.0) / 0.10):
     """Score each pad's closest sampled distance during this episode.
 
-    Different pads may reach their minima at different steps. History updates
-    even while Target protection gates payment. Invalid current pads earn zero
+    Allocate history only when this optional reward is used. Different pads
+    may reach their minima at different steps. Invalid current pads earn zero
     without erasing valid history. TaskState.reset clears only reset rows.
     """
     from .events import get_task_state
@@ -411,10 +405,12 @@ def blocker_min_distance(env, decay=math.log(2.0) / 0.10):
         raise ValueError("Distance decay must be finite and positive.")
     state = get_task_state(env)
     distance = _current_blocker_pad_distances(env)
+    if state.blocker_min_distance is None:
+        with torch.inference_mode(False):
+            state.blocker_min_distance = torch.full_like(distance, math.inf)
     torch.minimum(state.blocker_min_distance, distance, out=state.blocker_min_distance)
-    quality = torch.where(torch.isfinite(distance),
-                          torch.exp(-decay * state.blocker_min_distance), 0.0).mean(-1)
-    return torch.where(state.target_protected, quality, 0.0)
+    return torch.where(torch.isfinite(distance),
+                       torch.exp(-decay * state.blocker_min_distance), 0.0).mean(-1)
 
 
 def relocation_distance(points, regions, vertex_counts, valid):
@@ -567,8 +563,7 @@ def object_motion_cost(center, corners, velocity, active, blocker, target):
     The linear velocity is measured at the OBB center, in the same fixed axes
     as the corners and angular velocity. Averaging the eight corners preserves
     the physical speed under pure translation; objects themselves are summed.
-    No saturation is applied to valid costs. Nonfinite object measurements are
-    unavailable costs; the existing physical-state termination handles them.
+    Valid costs are unbounded. Nonfinite object measurements contribute zero.
     """
     selected = active & ~blocker & ~target
     twist = torch.where(selected[..., None], velocity, 0.0)
@@ -639,20 +634,6 @@ def target_collision(env, *, translation_threshold=0.005,
         linear_velocity_threshold=linear_velocity_threshold,
         angular_velocity_threshold=angular_velocity_threshold,
     )
-
-
-def motion_force_growth(env):
-    """Squared positive force-norm increase per control step, in N squared."""
-    from .events import get_task_state
-
-    return get_task_state(env).force_growth.square()
-
-
-def motion_torque_growth(env):
-    """Squared positive torque-norm increase per control step, in (N*m) squared."""
-    from .events import get_task_state
-
-    return get_task_state(env).torque_growth.square()
 
 
 def hand_action_limits(env, *, soft_limit_fraction):
@@ -730,24 +711,6 @@ def singularity_margin(jacobian, *, characteristic_length=0.25):
     return torch.where(valid, norm.reciprocal(), 0.0)
 
 
-def singularity_penalty(margin, *, threshold=0.07, decay=math.log(2.0) / 0.03**2):
-    """Zero above the warning margin; bounded exp-minus-one cost below it."""
-    safe = torch.where(torch.isfinite(margin), margin.clamp_min(0.0), 0.0)
-    cost = (threshold - safe).clamp_min(0.0).square()
-    return torch.exp(-decay * cost) - 1.0
-
-
-def motion_singularity(env):
-    """Read the same post-physics arm margin used by the singularity termination."""
-    from .events import get_task_state
-
-    state = get_task_state(env)
-    return singularity_penalty(
-        state.singularity_margin, threshold=state.cfg.motion_singularity_threshold,
-        decay=state.cfg.motion_singularity_decay,
-    )
-
-
 def time_penalty(env):
     """Native alive cost, waived only while the current valid success persists."""
     from isaaclab.envs.mdp.rewards import is_alive
@@ -755,10 +718,3 @@ def time_penalty(env):
 
     state = get_task_state(env)
     return is_alive(env) * (~state.success)
-
-
-def terminal(env):
-    """One-time success/failure payment converted to a native reward rate."""
-    from .events import get_task_state
-
-    return get_task_state(env).terminal_reward / env.step_dt

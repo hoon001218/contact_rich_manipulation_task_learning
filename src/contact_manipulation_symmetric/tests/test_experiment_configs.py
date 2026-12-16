@@ -156,12 +156,12 @@ class ExperimentConfigurationTests(unittest.TestCase):
         self.assertEqual(cfg.layout_curriculum_start_weights, (1 / 3,) * 3)
         self.assertEqual(cfg.layout_curriculum_end_weights, (1 / 3,) * 3)
 
-    def test_200hz_contact_solver_preserves_50hz_control_and_rendering(self):
+    def test_100hz_contact_solver_preserves_50hz_control_and_rendering(self):
         cfg = self.baseline_env()
         self.assertIs(cfg.sim.physx.solve_articulation_contact_last, True)
         self.assertIs(cfg.sim.physx.enable_external_forces_every_iteration, True)
-        self.assertAlmostEqual(cfg.sim.dt, 0.005)
-        self.assertEqual(cfg.decimation, 4)
+        self.assertAlmostEqual(cfg.sim.dt, 0.01)
+        self.assertEqual(cfg.decimation, 2)
         self.assertEqual(cfg.sim.render_interval, cfg.decimation)
         self.assertAlmostEqual(cfg.sim.dt * cfg.decimation, 0.02)
         self.assertAlmostEqual(cfg.episode_length_s / (cfg.sim.dt * cfg.decimation), 400)
@@ -197,13 +197,15 @@ class ExperimentConfigurationTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     runpy.run_path(path)
 
+    def test_training_defaults_keep_only_active_termination_causes_and_no_terminal_payment(self):
+        cfg = self.baseline_env()
+        self.assertIs(cfg.record_task_diagnostics, False)
+        self.assertNotIn("terminal", freeze(cfg.rewards))
+        self.assertEqual({key for key, term in freeze(cfg.terminations).items() if term is not None},
+                         {"time_out", "object_drop", "shelf_displacement", "target_displacement", "hand_velocity"})
+
     def test_variants_change_only_their_declared_baseline_fields(self):
         baseline = freeze(self.baseline_env())
-        # The baseline terminal payment is user-selectable; the three
-        # experiments below must still explicitly disable it in either case.
-        terminal = baseline["rewards"].get("terminal")
-        if terminal is not None:
-            self.assertIs(terminal["func"], self.mdp.terminal)
         self.assertTrue(baseline["access_region_to_back_wall"])
         self.assertTrue(baseline["relocation_include_front_corridors"])
         relocation = baseline["rewards"]["blocker_relocation"]
@@ -216,7 +218,6 @@ class ExperimentConfigurationTests(unittest.TestCase):
         for variant, (cfg_class, _) in self.variants.items():
             with self.subTest(variant=variant):
                 expected = freeze(self.baseline_env())
-                expected["rewards"]["terminal"] = None
                 # Existing Learning 2/3 comparisons retain their historical
                 # relocation definition even after the default becomes Learning 1.
                 if variant != "relocation_distance":

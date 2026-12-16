@@ -46,8 +46,7 @@ def run(report):
     cfg.scene.num_envs = args.num_envs
     cfg.sim.device = args.device
     cfg.sim.render_interval = 2**31 - 1
-    assert cfg.rewards.terminal is None
-    assert cfg.terminations.success is not None
+    assert not cfg.record_task_diagnostics
     report.update(task=args.task, seed=args.seed, num_envs=args.num_envs,
                   physics_dt=cfg.sim.dt, policy_dt=cfg.sim.dt * cfg.decimation,
                   wrench_scale=list(cfg.actions.arm_action.wrench_scale),
@@ -58,13 +57,16 @@ def run(report):
     env = wrapped.unwrapped
     try:
         assert "terminal" not in env.reward_manager.active_terms
-        assert "success" in env.termination_manager.active_terms
+        assert set(env.termination_manager.active_terms) == {
+            "time_out", "object_drop", "shelf_displacement", "target_displacement", "hand_velocity",
+        }
         for generation in range(args.scenes):
             if generation:
                 # Exercise the production full-reset path at a shared-scene boundary.
                 env._episode_reset.next_scene_step = env.common_step_counter
             observations, _ = env.reset()
             state = get_task_state(env)
+            assert state.tilt_count is None and state.support_loss_count is None
             runtime = env._episode_reset
             sample = runtime.shared_sample
             assert runtime.scene_generation == generation

@@ -48,8 +48,8 @@ from .observations import (
 from .rewards import clearance_quality, object_motion_cost, singularity_margin
 from .curriculums import background_object_count, scene_sampling_parameters
 from .terminations import (
-    FAILURE_REASON_NAMES, configured_terminations, object_drop_condition, object_support_validity,
-    task_conditions, terminal_transition,
+    FAILURE_REASON_NAMES, configured_termination_names, object_drop_condition, object_support_validity,
+    task_conditions,
 )
 
 _DEFAULT_MAX_OBJECTS = 10  # Policy slots; physical scene count is configured separately.
@@ -83,20 +83,12 @@ def configure_hand_action_limits(env, env_ids: Sequence[int] | None = None) -> N
 @dataclass
 class MdpCfg:
     max_objects: int = _DEFAULT_MAX_OBJECTS
-    # Geometric warning/hard margins; initial tuning, not certified safety limits.
-    # L matches the existing IK angular weighting; s is inverse-Frobenius margin.
+    # Optional diagnostics and reset IK use the same scaled Jacobian threshold.
     singularity_characteristic_length: float = 0.25
-    motion_singularity_threshold: float = 0.07
-    motion_singularity_decay: float = math.log(2.0) / 0.03**2
     singularity_termination_threshold: float = 0.005
-    # One-time terminal payments; failure_penalty is a positive cost magnitude.
-    success_reward: float = 10.0
-    failure_penalty: float = 0.0
     success_overlap_area: float = 1.0e-5
     target_translation_tolerance: float = 0.02
     target_rotation_tolerance: float = 0.15
-    stable_linear_velocity: float = 0.05
-    stable_angular_velocity: float = 0.30
     success_duration: float = 0.0
     # Geometric proxies, not measured contact forces. Validate with resting
     # collider geometry; progress permits motion and small recovering pivots.
@@ -104,8 +96,6 @@ class MdpCfg:
     success_support_gap: float = 0.005
     support_penetration_tolerance: float = 0.005
     success_xy_tolerance: float = 0.005
-    support_warning_distance: float = 0.010
-    support_stability_decay: float = math.log(2.0) / 0.010**2
     # A 45-degree tilt excess beyond the allowance has half quality.
     stability_tilt_decay: float = math.log(2.0) / (math.pi / 4.0)
     stability_tilt_slack: float = math.radians(5.0)
@@ -127,17 +117,14 @@ class MdpCfg:
             raise ValueError("Observation capacity must include distinct Target and Blocker slots.")
         if self.success_duration < 0 or self.support_loss_duration <= 0:
             raise ValueError("Success duration must be nonnegative; support-loss duration must be positive.")
-        if not (self.success_support_gap <= self.progress_support_gap < self.support_loss_distance
-                and 0 <= self.support_warning_distance < self.support_loss_distance
-                and self.support_stability_decay > 0):
-            raise ValueError("Support warning/completion ranges must precede the loss threshold.")
+        if not self.success_support_gap <= self.progress_support_gap < self.support_loss_distance:
+            raise ValueError("Completion and diagnostic support gaps must precede the loss threshold.")
         if not 0 < self.max_tilt <= math.pi or self.tilt_duration <= 0:
             raise ValueError("Fall angle must be in (0, pi] and tilt_duration must be positive.")
         if not 0 < self.object_drop_rotation <= math.pi:
             raise ValueError("Object-drop rotation threshold must be in (0, pi].")
-        if not (self.singularity_characteristic_length > 0
-                and 0 < self.singularity_termination_threshold < self.motion_singularity_threshold):
-            raise ValueError("Singularity requires a positive length and hard margin below the warning margin.")
+        if self.singularity_characteristic_length <= 0 or self.singularity_termination_threshold <= 0:
+            raise ValueError("Singularity requires a positive length and threshold.")
         for name, value in vars(self).items():
             if not math.isfinite(value) or value < 0:
                 raise ValueError(f"{name} must be finite and nonnegative.")
@@ -562,10 +549,11 @@ def collision_support_minimum(vertices_catalog, vertex_counts, object_ids, norma
 
 
 class TaskState:
-    """Cached actor vision and independently tracked reset-time critic objects."""
+    """Per-episode measurements, reward history and optional diagnostic counters."""
 
     def __init__(self, num_envs, device, cfg, dt, *, dtype=torch.float32, step=0, termination_cfg=None,
-                 active_capacity=None, actor_vision_update_interval=0, support_cuda_graph=True, max_spaces=0):
+                 active_capacity=None, actor_vision_update_interval=0, support_cuda_graph=True, max_spaces=0,
+                 record_task_diagnostics=False):
         cfg.__post_init__()
         if not math.isfinite(dt) or dt <= 0:
             raise ValueError("step_dt must be finite and positive.")
@@ -632,16 +620,26 @@ class TaskState:
         self.initial_center = zeros(n, o, 3)
         self.initial_rotation = zeros(n, o, 4)
         self.initial_blocker_overlap = zeros(n)
-        self.blocker_min_distance = torch.full((n, 17), math.inf, device=device, dtype=dtype)
+        self.blocker_min_distance = None  # Allocated only by the optional best-distance reward.
         self.previous_wrench = zeros(n, 6)
         self.elapsed_time = zeros(n, kind=torch.float64)
-        self.stable_count = zeros(n, kind=torch.long)
-        self.tilt_count = zeros(n, o, kind=torch.long)
-        self.support_loss_count = zeros(n, o, kind=torch.long)
-        self.support_distance = zeros(n, o)
-        self.stability_distance = zeros(n, o)
+        self.success_steps = max(1, math.ceil(cfg.success_duration / dt - 1.e-9))
+        # The default confirmation is instantaneous. Only multi-step checks
+        # and full telemetry consumers need a consecutive-sample counter.
+        track_streak = self.success_steps > 1 or record_task_diagnostics or termination_cfg is None
+        self.stable_count = zeros(n, kind=torch.long) if track_streak else None
+        # Use host configuration once. Recording extra causes must never enable
+        # additional terminations or affect reset IK in a recorded experiment.
+        enabled, self.success_enabled = configured_termination_names(termination_cfg)
+        self.failure_mask = torch.tensor([name in enabled for name in FAILURE_REASON_NAMES],
+                                         device=device, dtype=torch.bool)
+        self.check_singularity = record_task_diagnostics or "singularity" in enabled
+        self.report_invalid = record_task_diagnostics or "invalid_state" in enabled
+        self.tilt_count = (zeros(n, o, kind=torch.long)
+                           if record_task_diagnostics or "object_tilt" in enabled else None)
+        self.support_loss_count = (zeros(n, o, kind=torch.long)
+                                   if record_task_diagnostics or "object_support_lost" in enabled else None)
         self.tilt_angle = zeros(n, o)
-        self.clearance_progress_valid = zeros(n, kind=torch.bool)
         self.target_protected = zeros(n, kind=torch.bool)
         self.completion_valid = zeros(n, kind=torch.bool)
         self.raw_goal = zeros(n, kind=torch.bool)
@@ -652,19 +650,11 @@ class TaskState:
         self.completed_totals = zeros(5, kind=torch.long)
         self.success = zeros(n, kind=torch.bool)
         self.failure = zeros(n, kind=torch.bool)
-        self.success_paid = zeros(n, kind=torch.bool)
-        self.failure_paid = zeros(n, kind=torch.bool)
         self.failure_reasons = zeros(n, len(FAILURE_REASON_NAMES), kind=torch.bool)
-        self.failure_mask, self.success_enabled = configured_terminations(termination_cfg, device=device)
-        self.invalid_reason_index = FAILURE_REASON_NAMES.index("invalid_state")
         # Named transition measurements; each native reward term owns its formula.
         self.clearance_quality = zeros(n)
         self.previous_clearance_quality = zeros(n)
-        self.force_growth = zeros(n)
-        self.torque_growth = zeros(n)
-        self.terminal_reward = zeros(n)
         self.blocker_overlap = zeros(n)
-        self.singularity_margin = zeros(n)
 
     def pack_observation(self, ids=slice(None)):
         """Use the same object/space layout for policy, critic, partial reset and terminal rows."""
@@ -728,7 +718,8 @@ class TaskState:
         self.support_height[ids] = panel[..., 2].mean(-1)
         self.initial_center[ids] = batch.center[rows]
         self.initial_rotation[ids] = batch.rotation[rows]
-        self.blocker_min_distance[ids] = math.inf
+        if self.blocker_min_distance is not None:
+            self.blocker_min_distance[ids] = math.inf
         self.object_motion_cost[ids] = object_motion_cost(
             batch.center[rows], batch.corners[rows], batch.velocity[rows], self.active[ids], self.blocker[ids],
             self.target[ids],
@@ -760,21 +751,19 @@ class TaskState:
         self.history[ids, 0, 37:54] = -1
         self.history[ids, 0, 54:] = 0
         for name in ("previous_wrench", "elapsed_time", "stable_count", "tilt_count",
-                     "support_loss_count", "support_distance", "stability_distance", "tilt_angle",
-                     "clearance_progress_valid", "completion_valid", "raw_goal",
+                     "support_loss_count", "tilt_angle", "completion_valid", "raw_goal",
                      "raw_goal_seen", "unsupported_goal_seen", "goal_failure_seen",
-                     "success", "failure", "success_paid", "failure_paid", "failure_reasons", "clearance_quality",
-                     "previous_clearance_quality",
-                     "force_growth", "torque_growth", "terminal_reward", "blocker_overlap"):
-            getattr(self, name)[ids] = 0
+                     "success", "failure", "failure_reasons", "clearance_quality",
+                     "previous_clearance_quality", "blocker_overlap"):
+            value = getattr(self, name)
+            if value is not None:
+                value[ids] = 0
         # One batched geometry query for reset rows only. The initial reference
         # stays fixed until those environments start another episode.
         initial_overlap = _blocker_access_overlap(batch.corners[rows], role, access_region[rows])
         self.initial_blocker_overlap[ids] = initial_overlap
         self.target_protected[ids] = True
         self.clearance_quality[ids] = clearance_quality(initial_overlap, initial_overlap)
-        # No completed physics sample yet; reset rows start with zero warning cost.
-        self.singularity_margin[ids] = self.cfg.motion_singularity_threshold
         self.ready = True
         # Build a new tensor: extras may still reference the previous episode's
         # final observation. Unreset rows retain exactly the same measurements.
@@ -824,26 +813,12 @@ class TaskState:
         role = self.blocker & self.active
         center = batch.center.gather(1, role.long().argmax(-1)[:, None, None].expand(-1, 1, 3)).squeeze(1)
         self.blocker_center.copy_(torch.where(role.sum(-1, keepdim=True) == 1, center, math.nan))
-        if singularity is None:
-            self.singularity_margin.fill_(self.cfg.motion_singularity_threshold)
-        else:
-            if singularity.shape != self.singularity_margin.shape:
-                raise ValueError("Singularity margin must contain one value per environment.")
-            self.singularity_margin.copy_(singularity)
         blocked = _blocker_access_overlap(batch.corners, role, self.access_region, self.initial_blocker_overlap)
         self.blocker_overlap.copy_(blocked)
         self.clearance_quality.copy_(torch.nan_to_num(
             clearance_quality(blocked, self.initial_blocker_overlap),
             nan=0.0, posinf=0.0, neginf=0.0,
         ))
-        # Force/torque norms are rotation-invariant. Keep the current sensor
-        # center: adding r x F at the initial origin would charge pure travel
-        # under a constant load as a torque increase.
-        growth = (torch.linalg.vector_norm(batch.sensor_wrench.reshape(-1, 2, 3), dim=-1)
-                  - torch.linalg.vector_norm(self.previous_wrench.reshape(-1, 2, 3), dim=-1)).clamp_min(0.0)
-        growth = torch.nan_to_num(growth, nan=0.0, posinf=0.0, neginf=0.0)
-        self.force_growth.copy_(growth[:, 0])
-        self.torque_growth.copy_(growth[:, 1])
         self.object_motion_cost.copy_(object_motion_cost(
             batch.center, batch.corners, batch.velocity, self.active, self.blocker, self.target,
         ))
@@ -858,7 +833,7 @@ class TaskState:
             shelf_top=self.shelf_top, ceiling=self.ceiling,
             shelf_pose=batch.shelf_pose, initial_shelf_pose=self.initial_shelf_pose,
             state_valid=batch.state_valid,
-            failure_mask=self.failure_mask,
+            failure_mask=self.failure_mask, report_invalid=self.report_invalid,
             singularity=singularity,
             support_validity=support,
             raw_goal_out=self.raw_goal,
@@ -866,34 +841,27 @@ class TaskState:
             object_drop=object_drop,
         )
         # The official velocity term is logged by the native manager. Include
-        # its result here too, so success/payment never wins an overspeed step.
+        # its result here too, so overspeed precludes success on the same step.
         if hand_velocity is not None:
             if hand_velocity.shape != failed.shape or hand_velocity.dtype != torch.bool:
                 raise ValueError("Hand velocity failure must contain one boolean per environment.")
             failed = failed | hand_velocity
             candidate = candidate & ~hand_velocity
-            stable = torch.where(hand_velocity, 0, stable)
-        successful, payment, success_paid, failure_paid = terminal_transition(
-            candidate, failed, stable, self.success_paid, self.failure_paid, self.cfg,
-            step_dt=self.dt,
-        )
-        self.clearance_progress_valid.copy_(support.progress_valid & self.target_protected
-                                           & ~failed & ~reasons[:, self.invalid_reason_index])
+            if stable is not None:
+                stable = torch.where(hand_velocity, 0, stable)
         self.completion_valid.copy_(support.completion_valid)
         self.raw_goal_seen.logical_or_(self.raw_goal)
         self.unsupported_goal_seen.logical_or_(self.raw_goal & ~support.progress_valid)
         self.goal_failure_seen.logical_or_(self.raw_goal & failed)
-        self.support_loss_count.copy_(support.support_loss_count)
-        self.support_distance.copy_(support.support_distance)
-        self.stability_distance.copy_(support.stability_distance)
+        if self.support_loss_count is not None:
+            self.support_loss_count.copy_(support.support_loss_count)
+        if self.tilt_count is not None:
+            self.tilt_count.copy_(tilted)
         self.tilt_angle.copy_(support.tilt_angle)
-        self.terminal_reward.copy_(payment)
-        self.stable_count.copy_(stable)
-        self.tilt_count.copy_(tilted)
-        self.success.copy_(successful)
+        if self.stable_count is not None:
+            self.stable_count.copy_(stable)
+        self.success.copy_(candidate if self.success_steps == 1 else stable >= self.success_steps)
         self.failure.copy_(failed)
-        self.success_paid.copy_(success_paid)
-        self.failure_paid.copy_(failure_paid)
         self.failure_reasons.copy_(reasons)
         self.history[:, 1].copy_(self.history[:, 0])
         self.history[:, 0].copy_(torch.nan_to_num(batch.sample, nan=0.0, posinf=0.0, neginf=0.0))
@@ -1252,6 +1220,7 @@ def _ensure_state(env):
         env._contact_mdp = TaskState(env.num_envs, env.device, env.cfg.mdp, float(env.step_dt),
                                      step=env.common_step_counter,
                                      termination_cfg=getattr(env.cfg, "terminations", None),
+                                     record_task_diagnostics=getattr(env.cfg, "record_task_diagnostics", False),
                                      active_capacity=_active_object_capacity(env),
                                      max_spaces=getattr(env.cfg, "max_spaces", 0),
                                      actor_vision_update_interval=getattr(env.cfg, "actor_vision_update_interval", 0),
@@ -1772,19 +1741,23 @@ def get_task_state(env):
     if env.common_step_counter != state.last_step:
         if not state.ready:
             raise RuntimeError("reset_task must initialize the scene before stepping.")
-        # The public native property reads the CURRENT post-physics wrist/arm
-        # Jacobian. OSC's private cached buffer belongs to the preceding step.
-        # Shared once here for reward and termination; no matrix is read on CPU.
-        arm = env.action_manager.get_term("arm_action")
-        margin = singularity_margin(arm.jacobian_w, characteristic_length=state.cfg.singularity_characteristic_length)
-        # Read the manager's resolved SceneEntityCfg, not env.cfg's unresolved
-        # copy. The official function reuses the native joint-velocity buffer.
+        margin = None
+        if state.check_singularity:
+            # Only diagnostics or an explicit failure term need a fresh post-step
+            # Jacobian. The controller's cached Jacobian is from the prior step.
+            arm = env.action_manager.get_term("arm_action")
+            margin = singularity_margin(arm.jacobian_w, characteristic_length=state.cfg.singularity_characteristic_length)
         velocity_failure = None
         manager = getattr(env, "termination_manager", None)
         if manager is not None and "hand_velocity" in manager.active_terms:
             term = manager.get_term_cfg("hand_velocity")
             if not term.time_out:
-                velocity_failure = term.func(env, **term.params)
+                # TerminationManager writes each column before calling the
+                # following term. Custom orderings must not read a stale column.
+                if manager.active_terms[0] == "hand_velocity" and hasattr(manager, "get_term"):
+                    velocity_failure = manager.get_term("hand_velocity")
+                else:
+                    velocity_failure = term.func(env, **term.params)
         batch = _read_transition(env, state)
         # The transition reader already acquired this timestamp's native pose
         # buffer. Reuse its cache: no extra PhysX fetch or CPU synchronization.
@@ -1802,11 +1775,11 @@ def get_task_state(env):
         monitor = getattr(env, "_tensorboard_sensor_monitor", None)
         if monitor is not None:
             monitor.record(batch)
-        # Native env resets after reward/done. Preserve the final observation
-        # here for the learner's timeout bootstrap, before any reset.
+        # Preserve the pre-reset observation and termination snapshot for
+        # external readers. Native RSL-RL handles timeouts separately.
         state.observation = state.pack_observation()
         env.extras["terminal_observation"] = state.observation
-        env.extras["terminated"] = ((state.success & state.success_enabled) | state.failure).clone()
+        env.extras["terminated"] = (state.success | state.failure) if state.success_enabled else state.failure.clone()
         env.extras["terminal_env_ids"] = state.empty_env_ids
     # Native _reset_idx clears extras['log'] after calling reset events. Merge
     # their small diagnostics here, during the subsequent observation read.
@@ -5666,8 +5639,8 @@ def _robot_start_singularity_settings(env):
     termination_cfg = getattr(env.cfg, 'terminations', None)
     if mdp_cfg is None or termination_cfg is None:
         return None
-    enabled, _ = configured_terminations(termination_cfg, device='cpu')
-    if not bool(enabled[FAILURE_REASON_NAMES.index('singularity')]):
+    enabled, _ = configured_termination_names(termination_cfg)
+    if 'singularity' not in enabled:
         return None
     body_name = env.cfg.actions.arm_action.body_name
     try:

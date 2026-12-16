@@ -520,11 +520,10 @@ class ContactRewardTests(unittest.TestCase):
             task_scene_data=SimpleNamespace(blocker_id=blocker, lower=lower, upper=upper, upright=upright),
             scene={'object_collection': SimpleNamespace(data=SimpleNamespace(object_link_pose_w=poses))},
         )
-        with patch.object(task, 'get_task_state', return_value=SimpleNamespace(target_protected=torch.ones(2, dtype=torch.bool))) as state, \
+        with patch.object(task, 'get_task_state', side_effect=AssertionError('Distance must not inspect Target state')), \
              patch.object(rewards, 'tactile_pad_points', return_value=points):
             score = rewards.blocker_distance(env)
             torch.testing.assert_close(score, torch.tensor([.5, .25], dtype=dtype))
-            state.assert_called_once_with(env)
             # The native pose moves during the episode, even though initial
             # vision stays frozen. Distance must track this actual new pose.
             poses[torch.arange(2), blocker, :3] += torch.tensor(
@@ -532,11 +531,6 @@ class ContactRewardTests(unittest.TestCase):
             score = rewards.blocker_distance(env)
             torch.testing.assert_close(score, torch.exp(
                 -math.log(2.) / .1 * torch.tensor([.05, .15], dtype=dtype)))
-            state.return_value.target_protected[0] = False
-            masked = rewards.blocker_distance(env)
-            torch.testing.assert_close(masked, torch.stack((score.new_zeros(()), score[1])))
-            state.return_value.target_protected[0] = True
-            torch.testing.assert_close(rewards.blocker_distance(env), score)
 
     def test_distance_uses_all_pad_points_and_rotated_blocker_surface(self):
         # An asymmetric box checks that its orientation, not an axis-aligned
@@ -674,13 +668,15 @@ class EpisodeMinimumDistanceTests(unittest.TestCase):
 
     def test_partial_reset_clears_only_selected_environments_using_real_task_state(self):
         state, batch, reset = fixture(4)
-        self.assertEqual(state.blocker_min_distance.shape, (4, 17))
-        self.assertEqual(state.blocker_min_distance.dtype, batch.center.dtype)
-        self.assertTrue(torch.isinf(state.blocker_min_distance).all())
+        self.assertIsNone(state.blocker_min_distance)
         distance = torch.arange(1, 5, dtype=batch.center.dtype)[:, None].expand(-1, 17).clone() / 10
         with patch.object(task, 'get_task_state', return_value=state), \
              patch.object(rewards, '_current_blocker_pad_distances', return_value=distance):
-            rewards.blocker_min_distance(SimpleNamespace())
+            with torch.inference_mode():
+                rewards.blocker_min_distance(SimpleNamespace())
+            self.assertEqual(state.blocker_min_distance.shape, (4, 17))
+            self.assertEqual(state.blocker_min_distance.dtype, batch.center.dtype)
+            torch.testing.assert_close(state.blocker_min_distance, distance)
             before = state.blocker_min_distance.clone()
             ids, untouched = torch.tensor([3, 1]), torch.tensor([0, 2])
             state.reset(ids, batch, **reset, step=0)
@@ -699,16 +695,16 @@ class EpisodeMinimumDistanceTests(unittest.TestCase):
             self.assertTrue(torch.isinf(state.blocker_min_distance[ids]).all())
             torch.testing.assert_close(state.blocker_min_distance[untouched], before[untouched])
 
-    def test_target_gate_and_invalid_samples_do_not_destroy_valid_history(self):
+    def test_min_distance_is_independent_of_target_and_keeps_history_across_invalid_samples(self):
         distance = torch.full((3, 17), .1, dtype=torch.float64)
         state = SimpleNamespace(blocker_min_distance=torch.full_like(distance, math.inf),
                                 target_protected=torch.tensor([False, True, True]))
-        distance[0] = 0.  # Best distance is observed while Target protection is lost.
+        distance[0] = 0.  # The best sample still earns credit when the Target moves.
         distance[2] = math.inf  # No valid sample has ever been observed for this row.
         with patch.object(task, 'get_task_state', return_value=state), \
              patch.object(rewards, '_current_blocker_pad_distances', return_value=distance):
             first = rewards.blocker_min_distance(SimpleNamespace())
-            torch.testing.assert_close(first, distance.new_tensor([0., .5, 0.]))
+            torch.testing.assert_close(first, distance.new_tensor([1., .5, 0.]))
             torch.testing.assert_close(state.blocker_min_distance[0], distance.new_zeros(17))
             state.target_protected[0] = True
             distance[0] = .5
@@ -836,7 +832,7 @@ class RelocationRewardTests(unittest.TestCase):
             relocation_vertex_counts=torch.full((4, 1), 4),
             relocation_valid=torch.ones((4, 1), dtype=torch.bool),
             target_protected=torch.zeros(4, dtype=torch.bool),
-            clearance_progress_valid=torch.zeros(4, dtype=torch.bool), failure=torch.ones(4, dtype=torch.bool))
+            failure=torch.ones(4, dtype=torch.bool))
         with patch.object(task, 'get_task_state', return_value=state) as getter:
             for dt in (.01, .02, .1):
                 env = SimpleNamespace(step_dt=dt)
@@ -1251,14 +1247,13 @@ class RewardTests(unittest.TestCase):
     def test_clearance_pays_only_positive_initial_relative_score_without_state_gates(self):
         quality = torch.tensor([-.2, 0., .2, .5, 1.], dtype=torch.float64)
         state = SimpleNamespace(clearance_quality=quality,
-                                clearance_progress_valid=torch.zeros(5, dtype=torch.bool),
                                 target_protected=torch.zeros(5, dtype=torch.bool),
                                 failure=torch.ones(5, dtype=torch.bool))
         expected = torch.tensor([0., 0., .2, .5, 1.], dtype=quality.dtype)
         for dt in (.01, .02, .1):
             with patch.object(task, 'get_task_state', return_value=state):
                 torch.testing.assert_close(rewards.clearance(SimpleNamespace(step_dt=dt)), expected)
-                for field in ('clearance_progress_valid', 'target_protected', 'failure'):
+                for field in ('target_protected', 'failure'):
                     getattr(state, field).logical_not_()
                     torch.testing.assert_close(rewards.clearance(SimpleNamespace(step_dt=dt)), expected)
         # Raw negative progress remains available for diagnostics.
@@ -1284,22 +1279,19 @@ class RewardTests(unittest.TestCase):
         initial = torch.ones(5, dtype=torch.float64)
         raw = rewards.clearance_quality(initial.new_tensor([1.2, 1., .8, .5, 0.]), initial)
         state = SimpleNamespace(clearance_quality=raw,
-                                clearance_progress_valid=torch.zeros(5, dtype=torch.bool),
                                 target_protected=torch.zeros(5, dtype=torch.bool),
-                                failure=torch.ones(5, dtype=torch.bool),
-                                terminal_reward=initial.new_tensor([0., 0., 0., 0., -10.]))
+                                failure=torch.ones(5, dtype=torch.bool))
         env = SimpleNamespace(step_dt=.01)
         manager = SimpleNamespace(
-            _env=env, _term_names=['clearance', 'terminal'],
-            _term_cfgs=[SimpleNamespace(func=rewards.clearance, weight=12., params={}),
-                        SimpleNamespace(func=rewards.terminal, weight=1., params={})],
-            _reward_buf=torch.zeros_like(initial), _step_reward=initial.new_zeros(5, 2),
-            _episode_sums={'clearance': torch.zeros_like(initial), 'terminal': torch.zeros_like(initial)})
+            _env=env, _term_names=['clearance'],
+            _term_cfgs=[SimpleNamespace(func=rewards.clearance, weight=12., params={})],
+            _reward_buf=torch.zeros_like(initial), _step_reward=initial.new_zeros(5, 1),
+            _episode_sums={'clearance': torch.zeros_like(initial)})
         with patch.object(task, 'get_task_state', return_value=state):
             total = native_reward_compute()(manager, env.step_dt)
         torch.testing.assert_close(raw, initial.new_tensor([-.2, 0., .2, .5, 1.]))
         torch.testing.assert_close(manager._episode_sums['clearance'], initial.new_tensor([0., 0., .024, .06, .12]))
-        torch.testing.assert_close(total, initial.new_tensor([0., 0., .024, .06, -9.88]))
+        torch.testing.assert_close(total, initial.new_tensor([0., 0., .024, .06, .12]))
 
     def test_invalid_area_numbers_cannot_produce_a_nonfinite_clearance_reward(self):
         initial = torch.tensor([0., -1., 1.e-12, math.nan, math.inf, .01, .01, .01, .01], dtype=torch.float64)
@@ -1311,8 +1303,7 @@ class RewardTests(unittest.TestCase):
     def test_invalid_linear_clearance_references_keep_native_rollout_rewards_finite(self):
         initial = torch.tensor([0., math.nan, math.inf, .02, .02])
         overlap = initial.new_tensor([.01, .01, .01, .01, .04])
-        state = SimpleNamespace(clearance_quality=rewards.clearance_quality(overlap, initial),
-                                clearance_progress_valid=torch.ones(5, dtype=torch.bool))
+        state = SimpleNamespace(clearance_quality=rewards.clearance_quality(overlap, initial))
         env = SimpleNamespace(step_dt=.01)
         manager = SimpleNamespace(
             _env=env, _term_names=['clearance'],
@@ -1324,17 +1315,6 @@ class RewardTests(unittest.TestCase):
         torch.testing.assert_close(reward, initial.new_tensor([0., 0., 0., .06, 0.]))
         self.assertTrue(torch.isfinite(reward).all())
         self.assertTrue(torch.isfinite(manager._episode_sums['clearance']).all())
-
-    def test_force_and_torque_are_separate_squared_step_increases_without_rate_or_saturation(self):
-        force = torch.tensor([0., .01, 1., 10., 100.], dtype=torch.float64)
-        torque = torch.tensor([.1, 0., .5, 2., 8.], dtype=torch.float64)
-        state = SimpleNamespace(force_growth=force, torque_growth=torque)
-        for dt in (.01, .02, .1):
-            with patch.object(task, 'get_task_state', return_value=state):
-                env = SimpleNamespace(step_dt=dt)
-                torch.testing.assert_close(rewards.motion_force_growth(env), force.square())
-                torch.testing.assert_close(rewards.motion_torque_growth(env), torque.square())
-        self.assertGreater(float(force[-1].square()), 1.)
 
     def test_native_action_rate_and_joint_velocity_preserve_per_environment_raw_l2_costs(self):
         action = torch.zeros(3, 18, dtype=torch.float64)
@@ -1404,43 +1384,20 @@ class RewardTests(unittest.TestCase):
         torch.testing.assert_close(actual, -.01 * .01 * torch.tensor([24., 12., 12.]))
         self.assertTrue(torch.isfinite(manager._step_reward).all())
 
-    def test_dense_terms_use_native_manager_dt_but_terminal_success_and_failure_are_one_off_payments(self):
-        # Execute the installed manager's actual arithmetic, not a mirrored sum.
-        compute = native_reward_compute()
-        state = SimpleNamespace(clearance_quality=torch.tensor([.3, -.3, 0.]),
-                                clearance_progress_valid=torch.ones(3, dtype=torch.bool),
-                                force_growth=torch.tensor([2., 0., 0.]), torque_growth=torch.tensor([.5, 0., 0.]),
-                                terminal_reward=torch.tensor([250., -10., 0.]))
-        for dt in (.01, .02, .1):
-            env = SimpleNamespace(step_dt=dt)
-            configs = [SimpleNamespace(func=fn, weight=w, params={}) for fn, w in
-                       ((rewards.clearance, 12.), (rewards.motion_force_growth, -.03),
-                        (rewards.motion_torque_growth, -.03), (rewards.terminal, 1.))]
-            manager = SimpleNamespace(_env=env, _term_names=['clear', 'force', 'torque', 'terminal'], _term_cfgs=configs,
-                                      _reward_buf=torch.zeros(3), _step_reward=torch.zeros(3, 4),
-                                      _episode_sums={name: torch.zeros(3) for name in ['clear', 'force', 'torque', 'terminal']})
-            with patch.object(task, 'get_task_state', return_value=state):
-                actual = compute(manager, dt)
-            expected = 12 * state.clearance_quality.clamp_min(0.) * dt
-            expected -= .03 * (state.force_growth.square() + state.torque_growth.square()) * dt
-            expected += state.terminal_reward
-            torch.testing.assert_close(actual, expected)
-            torch.testing.assert_close(manager._episode_sums['terminal'], state.terminal_reward)
-
-    def test_growth_costs_preserve_dtype_and_do_not_synchronize_the_host(self):
-        def reject(*args, **kwargs):
-            raise AssertionError('Reward arithmetic must stay on the tensor device')
-        for dtype in (torch.float32, torch.float64):
-            force = torch.arange(1024, dtype=dtype) / 100
-            state = SimpleNamespace(force_growth=force, torque_growth=force / 10)
-            with patch.object(task, 'get_task_state', return_value=state), \
-                 patch.object(torch.Tensor, '__bool__', reject), patch.object(torch.Tensor, 'item', reject), \
-                 patch.object(torch.Tensor, 'cpu', reject):
-                f = rewards.motion_force_growth(SimpleNamespace(step_dt=.01))
-                t = rewards.motion_torque_growth(SimpleNamespace(step_dt=.01))
-            torch.testing.assert_close(f, force.square())
-            torch.testing.assert_close(t, (force / 10).square())
-            self.assertEqual(f.dtype, dtype)
+    def test_dense_terms_scale_with_dt_without_terminal_payments(self):
+        state = SimpleNamespace(clearance_quality=torch.tensor([.3, -.3, .5]),
+                                success=torch.tensor([True, False, False]))
+        env = SimpleNamespace(termination_manager=SimpleNamespace(terminated=torch.tensor([False, False, True])))
+        with native_motion_rewards(), patch.object(task, 'get_task_state', return_value=state):
+            for dt in (.01, .02, .1):
+                manager = SimpleNamespace(
+                    _env=env, _term_names=['clearance', 'time_penalty'],
+                    _term_cfgs=[SimpleNamespace(func=rewards.clearance, weight=12., params={}),
+                                SimpleNamespace(func=rewards.time_penalty, weight=-.3, params={})],
+                    _reward_buf=torch.zeros(3), _step_reward=torch.zeros(3, 2),
+                    _episode_sums={name: torch.zeros(3) for name in ('clearance', 'time_penalty')})
+                total = native_reward_compute()(manager, dt)
+                torch.testing.assert_close(total, torch.tensor([3.6, -.3, 6.]) * dt)
 
     def test_reward_config_delegates_native_l2_and_uses_negative_cost_weights(self):
         source = Path(__file__).resolve().parents[1] / 'contact_manipulation_symmetric/shelf_manipulation_env_cfg.py'
@@ -1457,10 +1414,7 @@ class RewardTests(unittest.TestCase):
         self.assertNotIn('clearance_regression', terms)
         self.assertNotIn('blocker_relocation_regression', terms)
         for name, fn in (('motion_action_rate', 'motion_action_rate'), ('motion_joint_velocity', 'motion_joint_velocity'),
-                         ('motion_force_growth', 'motion_force_growth'), ('motion_torque_growth', 'motion_torque_growth'),
                          ('object_collision', 'object_collision'), ('shelf_collision', 'shelf_collision')):
-            if name in {'motion_joint_velocity', 'motion_force_growth', 'motion_torque_growth'} and name not in terms:
-                continue
             self.assertEqual(terms[name][0], fn)
             self.assertLess(terms[name][1], 0.)
         # Research weights/decays are experiment parameters. Check the public
@@ -1468,23 +1422,21 @@ class RewardTests(unittest.TestCase):
         for name, fn in (('clearance', 'clearance_contact_improvement'), ('blocker_distance', 'blocker_distance'),
                          ('blocker_relocation', 'blocker_relocation_distance_improvement'),
                          ('blocker_contact_hold', 'BlockerContactHold'),
-                         ('motion_singularity', 'motion_singularity'), ('object_stability', 'object_stability')):
-            if name in {'motion_singularity', 'blocker_contact_hold'} and name not in terms:
-                continue
+                         ('object_stability', 'object_stability')):
             self.assertEqual(terms[name][0], fn)
             self.assertGreaterEqual(terms[name][1], 0.)
         self.assertEqual(terms['time_penalty'][0], 'time_penalty')
         self.assertLess(terms['time_penalty'][1], 0.)
         self.assertNotIn('time_reward', terms)
-        # The user may disable terminal payment for a reward ablation.
-        # When present, preserve its existing function and unit weight.
-        if 'terminal' in terms:
-            self.assertEqual(terms['terminal'], ('terminal', 1.))
+        for removed in ('terminal', 'motion_singularity', 'motion_force_growth', 'motion_torque_growth'):
+            self.assertNotIn(removed, terms)
+            self.assertFalse(hasattr(rewards, removed))
+        self.assertFalse(hasattr(rewards, 'singularity_penalty'))
+        self.assertFalse(hasattr(terminations, 'terminal_transition'))
         # Task reward weights are user-tuned experiment parameters; function
         # wiring and nonnegative signs above define the contract.
         self.assertEqual(terms['target_collision'], ('target_collision', -.5))
         self.assertEqual(terms['object_stability'], ('object_stability', .5))
-        self.assertNotIn('motion_singularity', terms)
         collision_params = {}
         for name in ('shelf_collision', 'target_collision'):
             term = next(node for node in definition.body
@@ -1526,14 +1478,13 @@ class RewardTests(unittest.TestCase):
             torch.testing.assert_close(manager._episode_sums['time_penalty'], actual)
         torch.testing.assert_close(terminated, torch.tensor([False, False, False, True, True]))
 
-    def test_time_cost_resumes_when_current_success_is_lost_without_consuming_success_bonus_again(self):
-        state = SimpleNamespace(success=torch.tensor([False, True]), success_paid=torch.tensor([False, True]))
+    def test_time_cost_resumes_when_current_success_is_lost(self):
+        state = SimpleNamespace(success=torch.tensor([False, True]))
         env = SimpleNamespace(termination_manager=SimpleNamespace(terminated=torch.zeros(2, dtype=torch.bool)))
         with native_motion_rewards(), patch.object(task, 'get_task_state', return_value=state):
             torch.testing.assert_close(rewards.time_penalty(env), torch.tensor([1., 0.]))
             state.success[:] = torch.tensor([True, False])
             torch.testing.assert_close(rewards.time_penalty(env), torch.tensor([0., 1.]))
-        torch.testing.assert_close(state.success_paid, torch.tensor([False, True]))
 
     def test_native_time_penalty_integrates_to_same_eight_second_cost_at_each_control_period(self):
         env = SimpleNamespace(termination_manager=SimpleNamespace(terminated=torch.zeros(1, dtype=torch.bool)))
@@ -1602,8 +1553,7 @@ class RewardTests(unittest.TestCase):
         angles[torch.arange(6), columns] = angles.new_tensor([0., 5., 8., 50., 50., math.nan]) * math.pi / 180.
         angles[~blocker] = math.inf  # Other-object tilt cannot add dense stability cost.
         active[-1, 1] = False  # Inactive role padding is ignored.
-        state = SimpleNamespace(cfg=cfg, active=active, blocker=blocker,
-                                stability_distance=torch.full_like(angles, math.inf), tilt_angle=angles)
+        state = SimpleNamespace(cfg=cfg, active=active, blocker=blocker, tilt_angle=angles)
         self.assertAlmostEqual(cfg.stability_tilt_slack, math.radians(5.))
         self.assertAlmostEqual(cfg.stability_tilt_decay, math.log(2.) / (math.pi / 4.))
         expected = angles.new_tensor([0., 0., 2**(-1/15)-1., -.5, -.5, 0.])
@@ -2015,7 +1965,7 @@ class SceneMotionRewardTests(unittest.TestCase):
             self.assertEqual(actual.shape, (1024,))
 
 
-class SingularityRewardTests(unittest.TestCase):
+class SingularityMarginTests(unittest.TestCase):
     @staticmethod
     def physical_jacobian(normalized, length=.25):
         result = normalized.clone()
@@ -2061,16 +2011,7 @@ class SingularityRewardTests(unittest.TestCase):
         millimeters[:, :3] *= 1000.
         torch.testing.assert_close(rewards.singularity_margin(millimeters, characteristic_length=250.), expected)
 
-    def test_penalty_has_a_deadband_half_cost_point_and_bounded_invalid_fallback(self):
-        margin = torch.tensor([.2, .07, .04, 0., -.1, math.nan, math.inf], dtype=torch.float64)
-        actual = rewards.singularity_penalty(margin)
-        maximum = math.exp(-math.log(2) * (.07 / .03)**2) - 1.
-        expected = margin.new_tensor([0., 0., -.5, maximum, maximum, maximum, maximum])
-        torch.testing.assert_close(actual, expected)
-        self.assertTrue(torch.isfinite(actual).all())
-        self.assertTrue(((actual <= 0.) & (actual >= -1.)).all())
-
-    def test_parallel_margin_and_penalty_preserve_dtype_and_avoid_host_reads(self):
+    def test_parallel_margin_preserves_dtype_and_avoids_host_reads(self):
         def reject(*args, **kwargs):
             raise AssertionError('Singularity helpers must not read device tensor values on the host')
 
@@ -2082,26 +2023,10 @@ class SingularityRewardTests(unittest.TestCase):
                  patch.object(torch.Tensor, 'cpu', reject), patch.object(torch.linalg, 'svdvals', reject), \
                  patch.object(torch.linalg, 'eigvalsh', reject):
                 margin = rewards.singularity_margin(jacobian)
-                penalty = rewards.singularity_penalty(margin)
             chunked = torch.cat([rewards.singularity_margin(chunk) for chunk in jacobian.split(73)])
             torch.testing.assert_close(margin, chunked)
             self.assertEqual(margin.dtype, dtype)
-            self.assertEqual(penalty.dtype, dtype)
-            self.assertTrue(torch.isfinite(penalty).all())
-
-    def test_native_adapter_preserves_raw_singularity_and_manager_integrates_dt(self):
-        cfg = task.MdpCfg()
-        margin = torch.tensor([.1, .06, .04, .005, 0.], dtype=torch.float64)
-        state = SimpleNamespace(cfg=cfg, singularity_margin=margin)
-        expected = rewards.singularity_penalty(
-            margin, threshold=cfg.motion_singularity_threshold, decay=cfg.motion_singularity_decay)
-        for step_dt in (.01, .02):
-            env = SimpleNamespace(step_dt=step_dt)
-            with patch.object(task, 'get_task_state', return_value=state):
-                actual = rewards.motion_singularity(env) * .30
-            torch.testing.assert_close(actual, expected * .30)
-            torch.testing.assert_close(actual[1:4], margin.new_tensor(
-                [-.022237586313812906, -.15, -.2884134893819129]))
+            self.assertTrue(torch.isfinite(margin).all())
 
 
 class TerminationTests(unittest.TestCase):
@@ -2120,88 +2045,32 @@ class TerminationTests(unittest.TestCase):
             angle = math.radians(80.)
             data['rotation'][5, 1] = data['rotation'].new_tensor([math.cos(angle/2), math.sin(angle/2), 0., 0.])
             candidate, stable, tilted, reasons, failed = terminations.task_conditions(cfg, **data)
-            successful, payment, success_paid, failure_paid = terminations.terminal_transition(
-                candidate, failed, stable, torch.zeros(6, dtype=torch.bool),
-                torch.zeros(6, dtype=torch.bool), cfg, step_dt=dt)
-            torch.testing.assert_close(successful, torch.tensor([True, True, True, False, False, False]))
+            torch.testing.assert_close(candidate, torch.tensor([True, True, True, False, False, False]))
             torch.testing.assert_close(stable, torch.tensor([1, 1, 1, 0, 0, 0]))
-            torch.testing.assert_close(payment, torch.tensor(
-                [cfg.success_reward] * 3 + [-cfg.failure_penalty, 0., 0.]))
             # Neither unsupported geometry nor an 80-degree tip can succeed
             # during the debounce period before it becomes a hard failure.
             self.assertFalse(failed[4:].any())
             self.assertFalse(reasons[4:].any())
-            _, repeated, _, _ = terminations.terminal_transition(
-                candidate, failed, stable, success_paid, failure_paid, cfg, step_dt=dt)
-            self.assertFalse(repeated.any())
 
-    def test_terminal_pays_success_once_and_enabled_failure_always_suppresses_success(self):
-        cfg = task.MdpCfg()
-        self.assertEqual(cfg.success_reward, 10.)
-        self.assertEqual(cfg.failure_penalty, 0.)
-        candidate = torch.tensor([True, True, False, False, True])
-        failed = torch.tensor([False, True, True, False, False])
-        stable = torch.tensor([success_steps(cfg), success_steps(cfg), 0, 0, success_steps(cfg) - 1])
-        success_paid = torch.zeros(5, dtype=torch.bool)
-        failure_paid = torch.zeros(5, dtype=torch.bool)
-        successful, terminal, success_paid, failure_paid = terminations.terminal_transition(
-            candidate, failed, stable, success_paid, failure_paid, cfg)
-        self.assertEqual(successful.tolist(), [True, False, False, False, False])
-        self.assertEqual(terminal.tolist(), [10., 0., 0., 0., 0.])
-        self.assertEqual(success_paid.tolist(), [True, False, False, False, False])
-        self.assertEqual(failure_paid.tolist(), [False, True, True, False, False])
-        state = SimpleNamespace(terminal_reward=torch.zeros(5))
-        state.terminal_reward = terminal
-        for step_dt in (.01, .02):
-            env = SimpleNamespace(step_dt=step_dt)
-            with patch.object(task, 'get_task_state', return_value=state):
-                torch.testing.assert_close(rewards.terminal(env) * step_dt, terminal)
-        _, repeated, _, _ = terminations.terminal_transition(
-            candidate, failed, stable, success_paid, failure_paid, cfg)
-        torch.testing.assert_close(repeated, torch.zeros_like(repeated))
-
-    def test_success_and_failure_payments_are_independent_and_do_not_read_host_scalars(self):
-        cfg = task.MdpCfg(success_reward=250., failure_penalty=7.)
-        candidate = torch.tensor([True, True, False, False])
-        failed = torch.tensor([True, False, True, False])
-        stable = torch.full((4,), success_steps(cfg))
-        success_paid = torch.zeros(4, dtype=torch.bool)
-        failure_paid = torch.zeros(4, dtype=torch.bool)
-        with patch.object(torch.Tensor, 'item', side_effect=AssertionError('Tensor scalar read')), \
-             patch.object(torch.Tensor, '__bool__', side_effect=AssertionError('Tensor condition read')), \
-             patch.object(torch.Tensor, 'cpu', side_effect=AssertionError('CPU transfer')):
-            successful, payment, success_paid, failure_paid = terminations.terminal_transition(
-                candidate, failed, stable, success_paid, failure_paid, cfg)
-        self.assertEqual(successful.tolist(), [False, True, False, False])
-        self.assertEqual(payment.tolist(), [-7., 250., -7., 0.])
-        self.assertEqual(success_paid.tolist(), [False, True, False, False])
-        self.assertEqual(failure_paid.tolist(), [True, False, True, False])
-
-    def test_later_failure_is_charged_after_a_success_bonus_and_each_payment_is_once(self):
-        cfg = task.MdpCfg(success_reward=250., failure_penalty=10.)
-        yes, no = torch.tensor([True]), torch.tensor([False])
-        stable = torch.tensor([success_steps(cfg)])
-        success_paid, failure_paid = no.clone(), no.clone()
-        for failed, expected in ((False, 250.), (False, 0.), (True, -10.), (True, 0.), (False, 0.)):
-            _, payment, success_paid, failure_paid = terminations.terminal_transition(
-                yes, torch.tensor([failed]), stable, success_paid, failure_paid, cfg)
-            self.assertEqual(float(payment[0]), expected)
-        self.assertTrue(success_paid.all())
-        self.assertTrue(failure_paid.all())
-
-    def test_normal_and_timeout_only_rows_do_not_pay_or_consume_terminal_payment(self):
-        cfg = task.MdpCfg()
-        # Timeouts are handled by native truncation terms, not aggregate failure.
-        for time_out in (False, True):
-            env = SimpleNamespace(termination_manager=SimpleNamespace(
-                time_outs=torch.tensor([time_out]), terminated=torch.tensor([False])))
-            successful, payment, success_paid, failure_paid = terminations.terminal_transition(
-                torch.tensor([False]), env.termination_manager.terminated, torch.tensor([0]),
-                torch.tensor([False]), torch.tensor([False]), cfg)
-            self.assertFalse(successful.any())
-            self.assertFalse(payment.any())
-            self.assertFalse(success_paid.any())
-            self.assertFalse(failure_paid.any())
+    def test_optional_success_duration_requires_consecutive_valid_samples_and_recovers(self):
+        state, batch, _ = fixture(2, success_duration=.21)
+        self.assertEqual(state.success_steps, 3)
+        batch.center[:, 1, 0] += .4
+        batch.corners[:, 1, :, 0] += .4
+        state.advance(batch, 1)
+        self.assertFalse(state.success.any())
+        state.advance(batch, 2, hand_velocity=torch.tensor([False, True]))
+        torch.testing.assert_close(state.stable_count, torch.tensor([2, 0]))
+        state.advance(batch, 3)
+        torch.testing.assert_close(state.success, torch.tensor([True, False]))
+        state.advance(batch, 4)
+        state.advance(batch, 5)
+        self.assertTrue(state.success.all())
+        batch.center[:, 1, 0] -= .4
+        batch.corners[:, 1, :, 0] -= .4
+        state.advance(batch, 6)
+        self.assertFalse(state.success.any())
+        self.assertFalse(state.stable_count.any())
 
     def test_target_pose_and_blocker_overlap_gate_success_but_finite_object_velocity_does_not(self):
         data = physical_inputs(5)
@@ -2334,11 +2203,7 @@ class TerminationTests(unittest.TestCase):
         self.assertTrue(candidate.all())
         self.assertFalse(reasons.any())
         self.assertFalse(failed.any())
-        successful, payment, _, _ = terminations.terminal_transition(
-            candidate, failed, stable, torch.zeros(2, dtype=torch.bool),
-            torch.zeros(2, dtype=torch.bool), cfg, step_dt=data['step_dt'])
-        self.assertTrue(successful.all())
-        torch.testing.assert_close(payment, torch.full((2,), cfg.success_reward))
+        self.assertTrue((stable >= success_steps(cfg, data['step_dt'])).all())
         self.assertNotIn('hard_load_or_overrange', terminations.FAILURE_REASON_NAMES)
 
     def test_enabled_native_failure_configuration_handles_alias_aggregate_and_timeouts(self):
@@ -2358,18 +2223,6 @@ class TerminationTests(unittest.TestCase):
         mask, enabled = terminations.configured_terminations({'all_failures': term(terminations.failure)}, device='cpu')
         self.assertTrue(mask.all())
         self.assertFalse(enabled)
-
-    def test_success_bonus_is_independent_of_configured_success_termination(self):
-        cfg = task.MdpCfg()
-        _, success_enabled = terminations.configured_terminations({}, device='cpu')
-        self.assertFalse(success_enabled)
-        successful, payment, success_paid, failure_paid = terminations.terminal_transition(
-            torch.tensor([True]), torch.tensor([False]), torch.tensor([success_steps(cfg)]),
-            torch.tensor([False]), torch.tensor([False]), cfg)
-        self.assertTrue(successful.all())
-        torch.testing.assert_close(payment, torch.tensor([cfg.success_reward]))
-        self.assertTrue(success_paid.all())
-        self.assertFalse(failure_paid.any())
 
     def test_alternating_fallen_objects_never_share_a_duration_counter(self):
         cfg, data = settings(), physical_inputs(1)
@@ -2567,7 +2420,7 @@ class TargetDisplacementTerminationTests(unittest.TestCase):
             parts.append(terminations.task_conditions(cfg, **selected)[3][:, -1])
         torch.testing.assert_close(torch.cat(parts), expected)
 
-    def test_failure_blocks_success_payment_and_partial_reset_rebases_only_selected_targets(self):
+    def test_failure_blocks_success_and_partial_reset_rebases_only_selected_targets(self):
         state, batch, reset = fixture(4)
         batch.center[:, 1, 0] += .4
         batch.corners[:, 1, :, 0] += .4
@@ -2578,17 +2431,14 @@ class TargetDisplacementTerminationTests(unittest.TestCase):
         torch.testing.assert_close(state.failure_reasons[:, -1], expected)
         torch.testing.assert_close(state.failure, expected)
         torch.testing.assert_close(state.success, ~expected)
-        torch.testing.assert_close(state.terminal_reward,
-                                   batch.center.new_tensor([state.cfg.success_reward, -state.cfg.failure_penalty,
-                                                            state.cfg.success_reward, -state.cfg.failure_penalty]))
         saved = state.failure_reasons[[0, 2, 3]].clone()
         state.reset(torch.tensor([1]), batch, **reset, step=1)
         self.assertFalse(state.failure_reasons[1].any())
-        self.assertFalse(state.failure_paid[1])
+        self.assertFalse(state.failure[1])
         torch.testing.assert_close(state.failure_reasons[[0, 2, 3]], saved)
         state.advance(batch, 2)
         torch.testing.assert_close(state.failure_reasons[:, -1], torch.tensor([False, False, False, True]))
-        self.assertFalse(state.terminal_reward[[0, 2, 3]].any())
+        torch.testing.assert_close(state.success, torch.tensor([True, True, True, False]))
 
 
 class ObjectSupportValidityTests(unittest.TestCase):
@@ -2644,10 +2494,9 @@ class ObjectSupportValidityTests(unittest.TestCase):
         self.assertAlmostEqual(float(result.support_distance[1, 2]), .04)
         self.assertAlmostEqual(float(result.support_distance[2, 2]), .04)
 
-    def test_stability_uses_outer_obb_corners_and_collision_bottom_without_changing_failure_distance(self):
+    def test_support_uses_center_and_collision_bottom_even_with_protruding_corners(self):
         values = self.inputs(4)
-        # Keep raw support diagnostics even though the dense stability reward
-        # now uses Blocker tilt only. Corners can exit while the center is inside.
+        # Corners can exit while the center is inside.
         for row, delta in ((0, (.95, 0., 0.)), (1, (.95, .96, .02))):
             offset = values['center_shelf'].new_tensor(delta)
             values['center_shelf'][row, 1] += offset
@@ -2660,10 +2509,7 @@ class ObjectSupportValidityTests(unittest.TestCase):
         for _ in range(8):
             result = self.advance(values)
             self.assertFalse(result.lost.any())
-        expected_warning = torch.tensor([.05, math.sqrt(.05**2 + .06**2 + .02**2), .025, .011],
-                                        dtype=bottom.dtype)
         expected_failure = torch.tensor([0., .02, .025, .011], dtype=bottom.dtype)
-        torch.testing.assert_close(result.stability_distance[:, 1], expected_warning)
         torch.testing.assert_close(result.support_distance[:, 1], expected_failure)
         self.assertFalse(result.support_loss_count.any())
 
@@ -2739,7 +2585,6 @@ class ObjectSupportValidityTests(unittest.TestCase):
         self.assertEqual(result.support_loss_count.shape, (1024, 10))
         self.assertTrue(result.completion_valid.all())
         self.assertFalse(result.support_distance[::2, 9].any())
-        self.assertFalse(result.stability_distance[::2, 9].any())
         self.assertFalse(result.tilt_angle[::2, 9].any())
         values['center_shelf'][1, 2] = math.nan
         invalid = self.advance(values)
@@ -3528,10 +3373,8 @@ class NativeVelocityTerminationTests(unittest.TestCase):
             state.advance(batch, 1, hand_velocity=violation)
         torch.testing.assert_close(state.failure, violation)
         torch.testing.assert_close(state.success, ~violation)
-        torch.testing.assert_close(state.terminal_reward, batch.center.new_tensor(
-            [-state.cfg.failure_penalty, state.cfg.success_reward, -state.cfg.failure_penalty]))
         torch.testing.assert_close(state.stable_count[violation], torch.zeros(2, dtype=torch.long))
-        self.assertFalse(state.clearance_progress_valid[violation].any())
+        torch.testing.assert_close(state.clearance_quality, batch.center.new_ones(3))
         self.assertEqual(tuple(state.failure_reasons.shape), (3, len(terminations.FAILURE_REASON_NAMES)))
         self.assertFalse(state.failure_reasons.any())
 
@@ -3911,8 +3754,8 @@ def _clip_oracle(vertices, bounds):
                - np.dot(polygon[:, 1], np.roll(polygon[:, 0], -1))) / 2
 
 
-def fixture(n=3, *, dtype=torch.float64):
-    cfg = task.MdpCfg()
+def fixture(n=3, *, dtype=torch.float64, success_duration=0.):
+    cfg = task.MdpCfg(success_duration=success_duration)
     o = cfg.max_objects
     center = torch.zeros(n, o, 3, dtype=dtype)
     center[..., 0] = torch.arange(o, dtype=dtype) * 0.12
@@ -4544,11 +4387,11 @@ class CudaGraphSwitchTests(unittest.TestCase):
         definition = next(node for node in ast.parse(source.read_text()).body
                           if isinstance(node, ast.ClassDef) and node.name == 'ShelfManipulationEnvCfg')
         names = ('transition_cuda_graph', 'support_cuda_graph', 'robot_start_cuda_graph',
-                 'independent_scene_resets', 'dynamic_parking')
+                 'independent_scene_resets', 'dynamic_parking', 'record_task_diagnostics')
         defaults = {node.target.id: ast.literal_eval(node.value) for node in definition.body
                     if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
                     and node.target.id in names}
-        self.assertEqual(defaults, dict.fromkeys(names, True))
+        self.assertEqual(defaults, dict.fromkeys(names, True) | {"record_task_diagnostics": False})
         # Execute the actual complete post-init without importing Kit classes.
         method = next(node for node in definition.body
                       if isinstance(node, ast.FunctionDef) and node.name == '__post_init__')
@@ -4725,13 +4568,10 @@ class StateTests(unittest.TestCase):
             state.advance(batch, 1, hand_velocity=violation)
             torch.testing.assert_close(state.success, torch.tensor([True, False, False]))
             torch.testing.assert_close(state.failure, torch.tensor([False, True, True]))
-            torch.testing.assert_close(state.terminal_reward, batch.center.new_tensor(
-                [state.cfg.success_reward, -state.cfg.failure_penalty, -state.cfg.failure_penalty]))
             torch.testing.assert_close(state.stable_count, torch.tensor([1, 0, 0]))
-            torch.testing.assert_close(state.clearance_progress_valid, torch.tensor([True, False, False]))
             torch.testing.assert_close(rewards.clearance(env), torch.ones(3, dtype=batch.center.dtype))
             state.advance(batch, 2, hand_velocity=violation)
-            self.assertFalse(state.terminal_reward.any())
+            torch.testing.assert_close(state.success, torch.tensor([True, False, False]))
 
     def test_invalid_blocker_area_is_zero_but_other_invalid_objects_do_not_gate_clearance(self):
         state, batch, _ = fixture(3)
@@ -4746,14 +4586,13 @@ class StateTests(unittest.TestCase):
         self.assertTrue(state.failure.all())
         self.assertFalse(state.success.any())
         env = SimpleNamespace(step_dt=.01)
-        manager = SimpleNamespace(_env=env, _term_names=['clearance', 'terminal'],
-            _term_cfgs=[SimpleNamespace(func=rewards.clearance, weight=12., params={}),
-                        SimpleNamespace(func=rewards.terminal, weight=1., params={})],
-            _reward_buf=torch.zeros(3, dtype=batch.center.dtype), _step_reward=torch.zeros(3, 2, dtype=batch.center.dtype),
-            _episode_sums={name: torch.zeros(3, dtype=batch.center.dtype) for name in ('clearance', 'terminal')})
+        manager = SimpleNamespace(_env=env, _term_names=['clearance'],
+            _term_cfgs=[SimpleNamespace(func=rewards.clearance, weight=12., params={})],
+            _reward_buf=torch.zeros(3, dtype=batch.center.dtype), _step_reward=torch.zeros(3, 1, dtype=batch.center.dtype),
+            _episode_sums={'clearance': torch.zeros(3, dtype=batch.center.dtype)})
         with patch.object(task, 'get_task_state', return_value=state):
             torch.testing.assert_close(native_reward_compute()(manager, env.step_dt),
-                                       batch.center.new_tensor([0., .12, .12]) - state.cfg.failure_penalty)
+                                       batch.center.new_tensor([0., .12, .12]))
 
     def test_support_geometry_follows_current_shelf_pose_instead_of_fixed_world_plane(self):
         state, batch, _ = fixture(2)
@@ -4764,7 +4603,6 @@ class StateTests(unittest.TestCase):
         batch.rotation.copy_(rotation[:, None].expand_as(batch.rotation))
         batch.shelf_pose[:, 3:] = rotation
         state.advance(batch, 1)
-        self.assertTrue(state.clearance_progress_valid.all())
         self.assertTrue(state.completion_valid.all())
         self.assertFalse(state.failure.any())
         torch.testing.assert_close(state.tilt_angle, torch.zeros_like(state.tilt_angle), atol=1.e-7, rtol=0)
@@ -4788,17 +4626,12 @@ class StateTests(unittest.TestCase):
         batch.rotation[1, 1] = q
         state.advance(batch, 1)
         self.assertFalse(state.failure.any())
-        torch.testing.assert_close(state.stability_distance[:, 1], batch.center.new_tensor([.03, 0.]))
         torch.testing.assert_close(state.tilt_angle[:, 1], batch.center.new_tensor([0., math.pi / 4]))
-        torch.testing.assert_close(state.support_distance[:, 1], torch.zeros(2, dtype=batch.center.dtype))
-        saved = (state.stability_distance[0].clone(), state.tilt_angle[0].clone())
+        saved = state.tilt_angle[0].clone()
         state.reset(torch.tensor([1]), batch, **reset, step=1)
-        torch.testing.assert_close(state.stability_distance[0], saved[0])
-        torch.testing.assert_close(state.tilt_angle[0], saved[1])
-        self.assertFalse(state.stability_distance[1].any())
+        torch.testing.assert_close(state.tilt_angle[0], saved)
         self.assertFalse(state.tilt_angle[1].any())
         state.advance(batch, 2)
-        torch.testing.assert_close(state.stability_distance[:, 1], batch.center.new_tensor([.03, 0.]))
         torch.testing.assert_close(state.tilt_angle[:, 1], batch.center.new_tensor([0., math.pi / 4]))
 
     def test_clearance_baseline_uses_each_initial_physical_overlap_and_stationary_reward_is_zero(self):
@@ -4912,10 +4745,8 @@ class StateTests(unittest.TestCase):
         torch.testing.assert_close(state.target_protected, expected)
         self.assertFalse(state.failure.any())
         self.assertFalse(state.success.any())
-        self.assertFalse(state.clearance_progress_valid[~expected].any())
         state.advance(initial, 2)
         self.assertTrue(state.target_protected.all())
-        self.assertTrue(state.clearance_progress_valid.all())
 
     def test_unsorted_partial_reset_rebases_only_selected_clearance_rows(self):
         state, batch, reset = fixture(4)
@@ -4954,14 +4785,13 @@ class StateTests(unittest.TestCase):
             torch.testing.assert_close(payment[ids], torch.zeros_like(expected), atol=1.e-12, rtol=0)
             torch.testing.assert_close(payment[untouched], untouched_payment)
 
-    def test_partial_reset_clears_only_selected_success_and_failure_payment_latches(self):
+    def test_partial_reset_clears_only_selected_success_and_failure(self):
         state, batch, reset = fixture(4)
-        state.success_paid[:] = torch.tensor([True, False, True, True])
-        state.failure_paid[:] = torch.tensor([False, True, True, False])
+        state.failure[:] = torch.tensor([False, True, False, False])
         state.success[:] = torch.tensor([True, False, True, True])
         ids, untouched = torch.tensor([3, 1]), torch.tensor([0, 2])
         saved = {name: getattr(state, name)[untouched].clone()
-                 for name in ('success_paid', 'failure_paid', 'success')}
+                 for name in ('failure', 'success')}
         state.reset(ids, batch, **reset, step=0)
         for name, expected in saved.items():
             self.assertFalse(getattr(state, name)[ids].any())
@@ -4997,7 +4827,7 @@ class StateTests(unittest.TestCase):
         state.reset(ids, batch, **reset, step=1)
         for key, value in snapshot.items():
             torch.testing.assert_close(getattr(state, key)[untouched], value)
-        torch.testing.assert_close(state.force_growth[ids], torch.zeros(2, dtype=state.force_growth.dtype))
+        torch.testing.assert_close(state.previous_wrench[ids], batch.sensor_wrench.new_zeros(2, 6))
         torch.testing.assert_close(state.elapsed_time[ids], torch.zeros(2, dtype=state.elapsed_time.dtype))
         torch.testing.assert_close(state.history[ids, 1], torch.zeros_like(state.history[ids, 1]))
         torch.testing.assert_close(state.history[ids, 0, 31:37], torch.zeros(2, 6, dtype=state.history.dtype))
@@ -5025,7 +4855,7 @@ class StateTests(unittest.TestCase):
         self.assertTrue(state.failure[untouched].all())
         self.assertFalse(state.failure[selected].any())
 
-    def test_partial_reset_clears_only_selected_support_timers_and_restores_progress_masks(self):
+    def test_partial_reset_clears_only_selected_support_timers_and_restores_completion(self):
         state, batch, reset = fixture(4)
         state.cfg.support_loss_duration = .3
         batch.center[:, 1, 0] += 11.
@@ -5035,7 +4865,7 @@ class StateTests(unittest.TestCase):
         state.advance(batch, 1)
         self.assertEqual(state.support_loss_count[:, 1].tolist(), [1] * 4)
         self.assertEqual(state.support_loss_count[:, 2].tolist(), [1] * 4)
-        self.assertFalse(state.clearance_progress_valid.any())
+        self.assertFalse(state.completion_valid.any())
         selected, untouched = torch.tensor([3, 1]), torch.tensor([0, 2])
         saved = state.support_loss_count[untouched].clone()
         batch.center[selected, 1, 0] -= 11.
@@ -5046,12 +4876,11 @@ class StateTests(unittest.TestCase):
         self.assertFalse(state.support_loss_count[selected].any())
         torch.testing.assert_close(state.support_loss_count[untouched], saved)
         # A reset has no completed physical sample yet. Only the next step
-        # may make the restarted rows eligible for positive progress again.
-        self.assertFalse(state.clearance_progress_valid[selected].any())
-        self.assertFalse(state.clearance_progress_valid[untouched].any())
+        # may make the restarted rows eligible for completion again.
+        self.assertFalse(state.completion_valid.any())
         state.advance(batch, 2)
-        self.assertTrue(state.clearance_progress_valid[selected].all())
-        self.assertFalse(state.clearance_progress_valid[untouched].any())
+        self.assertTrue(state.completion_valid[selected].all())
+        self.assertFalse(state.completion_valid[untouched].any())
 
     def test_object_cost_cache_tracks_current_twist_once_without_accumulating_pose_path(self):
         state, batch, _ = fixture(2)
@@ -5080,20 +4909,7 @@ class StateTests(unittest.TestCase):
         torch.testing.assert_close(state.object_motion_cost[untouched], previous[untouched])
         torch.testing.assert_close(state.object_motion_cost[ids], previous.new_full((2,), 2 * math.sqrt(.005)))
 
-    def test_force_growth_uses_step_magnitude_increase_independently_of_control_dt(self):
-        for dt in (.01, .02, .1):
-            state, batch, _ = fixture(2)
-            state.dt = dt
-            batch.sensor_wrench[:, 0] = 2.
-            batch.sensor_wrench[:, 3] = .1
-            state.advance(batch, 1)
-            torch.testing.assert_close(state.force_growth, batch.sensor_wrench.new_full((2,), 2.))
-            torch.testing.assert_close(state.torque_growth, batch.sensor_wrench.new_full((2,), .1))
-            state.advance(batch, 2)
-            torch.testing.assert_close(state.force_growth, batch.sensor_wrench.new_zeros(2))
-            torch.testing.assert_close(state.torque_growth, batch.sensor_wrench.new_zeros(2))
-
-    def test_force_growth_does_not_charge_constant_load_release_or_direction_change(self):
+    def test_advance_retains_measured_wrench_without_unused_reward_buffers(self):
         state, batch, _ = fixture(4)
         batch.sensor_wrench[:, 0] = 20.
         batch.sensor_wrench[:, 3] = 1.
@@ -5102,12 +4918,11 @@ class StateTests(unittest.TestCase):
         batch.sensor_wrench[2].zero_()
         batch.sensor_wrench[3] = batch.sensor_wrench.new_tensor([0., -20., 0., 0., -1., 0.])
         state.advance(batch, 2)
-        torch.testing.assert_close(state.force_growth, batch.sensor_wrench.new_tensor([10., 0., 0., 0.]))
-        torch.testing.assert_close(state.torque_growth, batch.sensor_wrench.new_tensor([.5, 0., 0., 0.]))
-        env = SimpleNamespace(step_dt=state.dt)
-        with patch.object(task, 'get_task_state', return_value=state):
-            torch.testing.assert_close(rewards.motion_force_growth(env), batch.sensor_wrench.new_tensor([100., 0., 0., 0.]))
-            torch.testing.assert_close(rewards.motion_torque_growth(env), batch.sensor_wrench.new_tensor([.25, 0., 0., 0.]))
+        torch.testing.assert_close(state.previous_wrench, batch.sensor_wrench)
+        for name in ('force_growth', 'torque_growth', 'success_paid', 'failure_paid', 'terminal_reward',
+                     'clearance_progress_valid', 'singularity_margin', 'support_distance', 'stability_distance'):
+            self.assertFalse(hasattr(state, name), name)
+        self.assertIsNone(state.blocker_min_distance)
 
     def test_only_designated_blocker_overlap_affects_clearance_and_success(self):
         state, batch, _ = fixture(2)
@@ -5143,23 +4958,18 @@ class StateTests(unittest.TestCase):
         state.advance(batch, 1)
         torch.testing.assert_close(state.object_motion_cost, batch.velocity.new_zeros(2))
 
-    def test_partial_reset_clears_only_selected_force_history_and_growth(self):
+    def test_partial_reset_clears_only_selected_wrench_history(self):
         state, batch, reset = fixture(4)
         batch.sensor_wrench[:, 0] = batch.sensor_wrench.new_tensor([1., 2., 3., 4.])
         batch.sensor_wrench[:, 3] = .5
         state.advance(batch, 1)
         ids, untouched = torch.tensor([3, 1]), torch.tensor([0, 2])
         previous = state.previous_wrench[untouched].clone()
-        force_growth = state.force_growth[untouched].clone()
         state.reset(ids, batch, **reset, step=1)
-        torch.testing.assert_close(state.force_growth[ids], batch.sensor_wrench.new_zeros(2))
-        torch.testing.assert_close(state.torque_growth[ids], batch.sensor_wrench.new_zeros(2))
         torch.testing.assert_close(state.previous_wrench[ids], batch.sensor_wrench.new_zeros(2, 6))
         torch.testing.assert_close(state.previous_wrench[untouched], previous)
-        torch.testing.assert_close(state.force_growth[untouched], force_growth)
         state.advance(batch, 2)
-        torch.testing.assert_close(state.force_growth[untouched], batch.sensor_wrench.new_zeros(2))
-        torch.testing.assert_close(state.force_growth[ids], batch.sensor_wrench[ids, 0])
+        torch.testing.assert_close(state.previous_wrench, batch.sensor_wrench)
 
     def test_shelf_rotation_measurement_does_not_require_large_origin_corner_subtraction(self):
         state, batch, reset = fixture(1, dtype=torch.float32)
@@ -5186,15 +4996,13 @@ class StateTests(unittest.TestCase):
             with self.subTest(field=name):
                 torch.testing.assert_close(getattr(state, name)[untouched], saved)
 
-    def test_sensor_center_growth_ignores_translation_and_rotation_without_hiding_local_moment_growth(self):
+    def test_measured_wrench_history_remains_in_the_local_sensor_frame(self):
         state, batch, _ = fixture(3)
         batch.sensor_wrench[:, 1] = 10.
         batch.sensor_wrench[1, 5] = 1.
         state.advance(batch, 1)
-        # Translating a sensor with constant local load must not create an r x F growth cost.
+        # Sensor translation must not introduce a moment at the initial origin.
         batch.sensor_position[0, 0] = .01
-        # Here a growing local moment is cancelled by r x F at the old initial origin.
-        # The sensor-centre criterion must still see that actual moment growth.
         batch.sensor_position[1, 0] = -.01
         batch.sensor_wrench[1, 5] = 1.1
         # Rotate the sensor while keeping the same world force: local components change, norm does not.
@@ -5202,11 +5010,6 @@ class StateTests(unittest.TestCase):
         batch.sensor_wrench[2, :3] = torch.tensor([10., 0., 0.])
         state.advance(batch, 2)
         torch.testing.assert_close(state.previous_wrench, batch.sensor_wrench)
-        expected = torch.zeros(3, 2, dtype=batch.sensor_wrench.dtype)
-        expected[1, 1] = .01  # Positive per-step 0.1 Nm increase, squared.
-        torch.testing.assert_close(torch.stack((state.force_growth.square(), state.torque_growth.square()), -1), expected, atol=1.e-12, rtol=0)
-        torch.testing.assert_close(state.force_growth, torch.zeros_like(state.force_growth))
-        self.assertGreater(float(state.torque_growth[1]), 0.)
 
     def test_global_step_gaps_fail_explicitly(self):
         state, batch, _ = fixture(1)
@@ -5220,8 +5023,7 @@ class StateTests(unittest.TestCase):
         batch.state_valid[0] = False
         state.advance(batch, 1)
         self.assertTrue(state.failure[0])
-        self.assertEqual(state.terminal_reward[0].item(), -state.cfg.failure_penalty)
-        self.assertTrue(torch.isfinite(state.clearance_quality).all() and torch.isfinite(state.terminal_reward).all())
+        self.assertTrue(torch.isfinite(state.clearance_quality).all())
         self.assertTrue(torch.isfinite(state.history).all())
 
     def test_1024_env_advance_without_tensor_scalar_reads(self):
@@ -5234,7 +5036,7 @@ class StateTests(unittest.TestCase):
             state.advance(batch, 1)
         self.assertEqual(state.clearance_quality.shape, (1024,))
         torch.testing.assert_close(state.object_motion_cost, batch.velocity.new_zeros(1024))
-        self.assertTrue(torch.isfinite(state.clearance_quality).all() and torch.isfinite(state.terminal_reward).all())
+        self.assertTrue(torch.isfinite(state.clearance_quality).all())
 
 
 class NativeAdapterTests(unittest.TestCase):
@@ -5273,7 +5075,7 @@ class NativeAdapterTests(unittest.TestCase):
         torch.testing.assert_close(state.blocker_center[ids], before[ids] + before.new_tensor([.2, 0., 0.]))
         torch.testing.assert_close(state.blocker_center[1], before[1])
 
-    def test_singularity_uses_one_fresh_public_jacobian_per_completed_step_and_partial_reset_is_local(self):
+    def test_enabled_singularity_uses_one_fresh_jacobian_per_step_and_partial_reset_is_local(self):
         env, _, _ = native_fixture(3)
         task.reset_task(env)
         self.assertEqual(env.action_manager.jacobian_reads, 0)
@@ -5283,27 +5085,21 @@ class NativeAdapterTests(unittest.TestCase):
         env.common_step_counter = 1
         risk = terminations.failure(env, reason='singularity')
         state = env._contact_mdp
-        expected_margin = rewards.singularity_margin(env.action_manager.current_jacobian)
-        torch.testing.assert_close(state.singularity_margin, expected_margin)
         torch.testing.assert_close(risk, torch.tensor([False, False, True]))
         torch.testing.assert_close(state.failure, risk)
         torch.testing.assert_close(env.extras['terminated'], risk)
-        expected_reward = rewards.singularity_penalty(expected_margin)
-        torch.testing.assert_close(rewards.motion_singularity(env), expected_reward)
         obs.current_robot_sample(env)
         self.assertEqual(env.action_manager.jacobian_reads, 1)
 
         # Same native counter after auto-reset: only restarted rows lose their
         # old episode's metric. No new SDK read or other-row state change occurs.
-        preserved = state.singularity_margin[:2].clone()
+        preserved = state.failure_reasons[:2].clone()
         env.action_manager.current_jacobian[2] = healthy[2]
         task.reset_task(env, torch.tensor([2]))
-        torch.testing.assert_close(state.singularity_margin[:2], preserved)
-        torch.testing.assert_close(state.singularity_margin[2],
-                                   state.singularity_margin.new_tensor(state.cfg.motion_singularity_threshold))
+        torch.testing.assert_close(state.failure_reasons[:2], preserved)
+        self.assertFalse(state.failure_reasons[2].any())
         self.assertFalse(state.failure[2])
         self.assertEqual(env.action_manager.jacobian_reads, 1)
-        torch.testing.assert_close(rewards.motion_singularity(env)[2], torch.tensor(0.))
 
         # Changing the public Jacobian after the physics update is reflected on
         # the next counter; the OSC's earlier private cached Jacobian is unused.
@@ -5312,7 +5108,39 @@ class NativeAdapterTests(unittest.TestCase):
         state = task.get_task_state(env)
         self.assertEqual(env.action_manager.jacobian_reads, 2)
         self.assertFalse(state.failure_reasons[:, 4].any())
-        torch.testing.assert_close(rewards.motion_singularity(env), torch.zeros(3))
+
+    def test_training_skips_disabled_singularity_and_support_timers_during_partial_reset(self):
+        env, _, _ = native_fixture(3)
+        env.cfg.terminations = {
+            cause: SimpleNamespace(func=terminations.failure, params={'reason': cause}, time_out=False)
+            for cause in ('object_drop', 'shelf_displacement', 'target_displacement')}
+        env.action_manager.current_jacobian.zero_()
+        task.reset_task(env)
+        for step in (1, 2):
+            env.common_step_counter = step
+            state = task.get_task_state(env)
+            self.assertIsNone(state.support_loss_count)
+            self.assertIsNone(state.tilt_count)
+            self.assertEqual(env.action_manager.jacobian_reads, 0)
+            self.assertFalse(state.failure.any())
+            self.assertTrue(torch.isfinite(state.tilt_angle).all())
+            task.reset_task(env, torch.tensor([2]))
+
+    def test_recording_disabled_causes_does_not_enable_them_for_termination(self):
+        env, _, _ = native_fixture(3)
+        env.cfg.terminations = {}
+        env.cfg.record_task_diagnostics = True
+        env.action_manager.current_jacobian[1].zero_()
+        task.reset_task(env)
+        env.common_step_counter = 1
+        state = task.get_task_state(env)
+        self.assertIsNotNone(state.support_loss_count)
+        self.assertIsNotNone(state.tilt_count)
+        self.assertEqual(env.action_manager.jacobian_reads, 1)
+        column = terminations.FAILURE_REASON_NAMES.index('singularity')
+        torch.testing.assert_close(state.failure_reasons[:, column], torch.tensor([False, True, False]))
+        self.assertFalse(state.failure.any())
+        self.assertFalse(env.extras['terminated'].any())
 
     def test_control_body_changes_robot_and_object_frames_without_changing_sensor_wrench(self):
         """Native body binding selects the wrist independently from the F/T link."""
@@ -5379,7 +5207,8 @@ class NativeAdapterTests(unittest.TestCase):
         poses = env.scene['object_collection'].data.object_link_pose_w
         poses[0, 0, 2] = -.02
         poses[1, 0, 3:] = torch.tensor([math.sqrt(.5), math.sqrt(.5), 0., 0.])
-        env._contact_mdp.tilt_count[1, 1] = 1  # Native fixture has a .1 s control period.
+        if env._contact_mdp.tilt_count is not None:
+            env._contact_mdp.tilt_count[1, 1] = 1  # Native fixture has a .1 s control period.
         poses[2, 0, 0] = 2.
         poses[[3, 8], 0, 2] = .1
         env.sensors.ideal_wrench[[4, 8], 0] = 201.
@@ -5388,7 +5217,7 @@ class NativeAdapterTests(unittest.TestCase):
         env.common_step_counter = 1
         return env
 
-    def test_named_failures_are_cached_independent_and_pay_once_when_causes_overlap(self):
+    def test_named_failures_are_cached_and_independent_when_causes_overlap(self):
         env = self.failure_fixture()
         names = terminations.FAILURE_REASON_NAMES
         expected = torch.zeros(9, len(names), dtype=torch.bool)
@@ -5403,13 +5232,10 @@ class NativeAdapterTests(unittest.TestCase):
             torch.testing.assert_close(actual, expected)
             torch.testing.assert_close(terminations.failure(env), expected.any(-1))
             self.assertFalse(terminations.success(env).any())
-            torch.testing.assert_close(rewards.terminal(env) * env.step_dt,
-                                       -env.cfg.mdp.failure_penalty * expected.any(-1).float())
             obs.current_robot_sample(env)
             self.assertEqual(read.call_count, 1)
             self.assertEqual(conditions.call_count, 1)
         env.common_step_counter += 1
-        torch.testing.assert_close(rewards.terminal(env), torch.zeros(9))
         torch.testing.assert_close(terminations.failure(env), expected.any(-1))
 
     def test_unknown_failure_name_rejects_configuration_before_accessing_environment(self):
@@ -5426,7 +5252,6 @@ class NativeAdapterTests(unittest.TestCase):
         self.assertFalse(state.failure.any())
         self.assertFalse(state.success.any())
         self.assertFalse(env.extras['terminated'].any())
-        self.assertFalse(state.terminal_reward.any())
         with self.assertRaisesRegex(ValueError, 'reason|failure'):
             terminations.failure(env, reason='hard_load_or_overrange')
         env.scene['object_collection'].data.object_link_pose_w[:, 0, 0] = .8
@@ -5436,7 +5261,6 @@ class NativeAdapterTests(unittest.TestCase):
         self.assertTrue(state.success.all())
         self.assertTrue(env.extras['terminated'].all())
         self.assertFalse(state.failure.any())
-        torch.testing.assert_close(state.terminal_reward, torch.full((2,), env.cfg.mdp.success_reward))
 
     def test_disabled_success_term_does_not_mark_geometric_completion_as_native_termination(self):
         env, _, _ = native_fixture(1)
@@ -5448,14 +5272,14 @@ class NativeAdapterTests(unittest.TestCase):
             state = task.get_task_state(env)
         self.assertTrue(state.success.all())
         self.assertFalse(env.extras['terminated'].any())
-        torch.testing.assert_close(state.terminal_reward, torch.full((1,), env.cfg.mdp.success_reward))
-        self.assertTrue(state.success_paid.all())
-        self.assertFalse(state.failure_paid.any())
-        # Continued success is still a valid state but pays no repeated bonus.
+        # Continued valid completion exempts the time cost while the episode runs.
+        env.termination_manager = SimpleNamespace(terminated=env.extras['terminated'], active_terms=[])
+        with native_motion_rewards():
+            torch.testing.assert_close(rewards.time_penalty(env), torch.zeros(1))
         env.common_step_counter += 1
         state = task.get_task_state(env)
         self.assertTrue(state.success.all())
-        self.assertFalse(state.terminal_reward.any())
+        self.assertFalse(env.extras['terminated'].any())
 
     def test_native_velocity_failure_uses_resolved_manager_config_and_disabled_term_restores_success(self):
         native = native_velocity_termination()
@@ -5478,18 +5302,12 @@ class NativeAdapterTests(unittest.TestCase):
             env.scene['object_collection'].data.object_link_pose_w[:, 0, 0] = .8
             env.scene['robot'].data.joint_vel[0, 0] = 3.01
             env.scene['robot'].data.joint_vel[1, 11] = -3.01
-            total_payment = torch.zeros(3)
             for step in range(1, success_steps(env.cfg.mdp, env.step_dt) + 1):
                 env.common_step_counter = step
                 state = task.get_task_state(env)
-                total_payment += state.terminal_reward
             expected_failure = torch.tensor([enabled, False, False])
             torch.testing.assert_close(state.failure, expected_failure)
             torch.testing.assert_close(state.success, ~expected_failure)
-            torch.testing.assert_close(state.terminal_reward,
-                                       torch.where(expected_failure, -env.cfg.mdp.failure_penalty, env.cfg.mdp.success_reward))
-            torch.testing.assert_close(total_payment, torch.where(expected_failure, -env.cfg.mdp.failure_penalty,
-                                                                  env.cfg.mdp.success_reward))
             self.assertFalse(state.failure_reasons.any())
             self.assertTrue(env.extras['terminated'].all())
             # Every reader at the same counter sees the cached failure/success decision.
@@ -5551,9 +5369,11 @@ class NativeAdapterTests(unittest.TestCase):
         env.max_episode_length = 400
         manager = namespace['TerminationManager'](cfg, env)
         env.termination_manager = manager
-        with patch.object(task, '_read_transition', wraps=task._read_transition) as read:
+        with patch.object(task, '_read_transition', wraps=task._read_transition) as read, \
+             patch.object(velocity_cfg, 'func', wraps=velocity_cfg.func) as velocity_check:
             dones = manager.compute()
         self.assertEqual(read.call_count, 1)
+        self.assertEqual(velocity_check.call_count, 1)
         torch.testing.assert_close(dones, env._contact_mdp.failure)
         self.assertFalse(manager.time_outs.any())
         expected = torch.zeros(9, len(names), dtype=torch.bool)
@@ -5580,7 +5400,7 @@ class NativeAdapterTests(unittest.TestCase):
         task.reset_task(env, ids)
         torch.testing.assert_close(env._contact_mdp.failure_reasons[untouched], saved_reasons)
         self.assertFalse(env._contact_mdp.failure_reasons[ids].any())
-        self.assertEqual(env._contact_mdp.terminal_reward[ids].count_nonzero().item(), 0)
+        self.assertFalse(env._contact_mdp.failure[ids].any())
         manager.compute()
         torch.testing.assert_close(manager._last_episode_dones, expected)
         self.assertFalse(manager.dones[ids].any())
@@ -5588,7 +5408,7 @@ class NativeAdapterTests(unittest.TestCase):
             self.assertEqual(value, logged[key])
         env.common_step_counter += 1
         manager.compute()
-        torch.testing.assert_close(rewards.terminal(env), torch.zeros(9))
+        self.assertFalse(manager.dones[ids].any())
 
     def test_shared_geometry_cache_matches_generic_reset_and_keeps_neighbors(self):
         cached, _, _ = native_fixture(5)
@@ -5648,22 +5468,16 @@ class NativeAdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'distinct active target and blocker'):
             task.reset_task(env, torch.tensor([1]))
 
-    def test_native_reward_adapters_charge_current_object_velocity_and_step_load_growth(self):
+    def test_native_reward_adapter_charges_current_object_velocity_independently_of_load(self):
         env, _, _ = native_fixture()
         task.reset_task(env)
         env.scene['object_collection'].data.object_com_vel_w[:, 3, 0] = .2
         env.sensors.ideal_wrench[:, 0] += 4.
         env.common_step_counter = 1
-        state = task.get_task_state(env)
         torch.testing.assert_close(rewards.object_collision(env), torch.full((3,), .2))
-        torch.testing.assert_close(rewards.motion_force_growth(env), state.force_growth.square())
-        torch.testing.assert_close(rewards.motion_torque_growth(env), state.torque_growth.square())
-        torch.testing.assert_close(rewards.terminal(env) * env.step_dt, state.terminal_reward)
         env.scene['object_collection'].data.object_com_vel_w.zero_()
         env.common_step_counter = 2
         torch.testing.assert_close(rewards.object_collision(env), torch.zeros(3))
-        torch.testing.assert_close(rewards.motion_force_growth(env), torch.zeros(3))
-        torch.testing.assert_close(rewards.motion_torque_growth(env), torch.zeros(3))
 
     def test_named_observation_terms_preserve_contract_and_advance_once_in_any_order(self):
         env, action, _ = native_fixture()
@@ -6038,7 +5852,7 @@ class NativeAdapterTests(unittest.TestCase):
         initial_reads = env.sensor_read_count
         initial = env._contact_mdp.history[:, 0].clone()
         data = env.scene["robot"].data
-        # The native total reaction remains available to growth rewards, while
+        # The native total reaction remains available to telemetry, while
         # observation subtracts distal mass/inertia at the same sensor origin.
         data.body_com_acc_w[:, 2:, 2] = 2.
         data.body_com_acc_w[:, 2:, 4] = 1.
@@ -6065,7 +5879,7 @@ class NativeAdapterTests(unittest.TestCase):
         torch.testing.assert_close(state.history, saved)
         self.assertEqual(env.sensor_read_count, initial_reads + 1)
 
-    def test_raw_clipping_and_growth_stay_independent_of_compensated_observation_validity(self):
+    def test_raw_clipping_stays_independent_of_compensated_observation_validity(self):
         env, _, _ = native_fixture(3)
         task.reset_task(env)
         env.sensors.ideal_wrench[:] = torch.tensor([
@@ -6084,10 +5898,7 @@ class NativeAdapterTests(unittest.TestCase):
         compensated = expected - self_load
         compensated[1] = 0.
         torch.testing.assert_close(state.history[:, 0, 31:37], compensated / torch.tensor(task.SI_200_8_RANGES))
-        growth = expected.reshape(3, 2, 3).norm(dim=-1)
-        torch.testing.assert_close(rewards.motion_force_growth(env), growth[:, 0].square())
-        torch.testing.assert_close(rewards.motion_torque_growth(env), growth[:, 1].square())
-        self.assertTrue(state.failure_reasons[1, state.invalid_reason_index])
+        self.assertTrue(state.failure_reasons[1, terminations.FAILURE_REASON_NAMES.index('invalid_state')])
         self.assertTrue(torch.isfinite(state.history[:, 0, 31:37]).all())
         self.assertTrue(exceeded[0].all())
         # Overrange still comes from the actual sensor's raw signal, before
@@ -6098,7 +5909,7 @@ class NativeAdapterTests(unittest.TestCase):
         state = task.get_task_state(env)
         torch.testing.assert_close(state.previous_wrench, expected)
         torch.testing.assert_close(state.history[2, 0, 31:37], torch.zeros(6))
-        self.assertTrue(state.failure_reasons[2, state.invalid_reason_index])
+        self.assertTrue(state.failure_reasons[2, terminations.FAILURE_REASON_NAMES.index('invalid_state')])
 
     def test_partial_reset_preserves_other_environment_state_and_completed_terminal_observation(self):
         env, action, _ = native_fixture()
@@ -6112,7 +5923,7 @@ class NativeAdapterTests(unittest.TestCase):
         self.assertTrue(env.extras["terminated"][1])
         self.assertEqual(final_observation.shape, (3, 232))
         self.assertEqual(env.extras["terminal_env_ids"].numel(), 0)
-        self.assertEqual(float(state.terminal_reward[1]), -state.cfg.failure_penalty)
+        self.assertTrue(state.failure[1])
         untouched = torch.tensor([0, 2])
         snapshot = {key: value[untouched].clone() for key, value in vars(state).items()
                     if isinstance(value, torch.Tensor) and value.shape[:1] == (env.num_envs,)}
@@ -6125,19 +5936,16 @@ class NativeAdapterTests(unittest.TestCase):
         self.assertEqual(int(state.history[1, 1].count_nonzero()), 0)
         self.assertEqual(int(state.history[1, 0, 54:].count_nonzero()), 0)
         self.assertFalse(state.failure[1])
-        self.assertFalse(state.success_paid[1])
-        self.assertFalse(state.failure_paid[1])
-        self.assertEqual(float(state.terminal_reward[1]), 0.)
+        self.assertFalse(state.success[1])
         env.common_step_counter = 2
         task.get_task_state(env)
         self.assertEqual(env.extras["terminal_env_ids"].numel(), 0)
         torch.testing.assert_close(state.elapsed_time, torch.tensor([.2, .1, .2], dtype=state.elapsed_time.dtype))
-        # The reset row may pay again in its next episode; untouched rows stay cached.
+        # The same input can fail again after reset without affecting neighboring rows.
         action.applied_torque[1, 0] = math.nan
         env.common_step_counter = 3
         task.get_task_state(env)
-        torch.testing.assert_close(state.terminal_reward,
-                                   state.terminal_reward.new_tensor([0., -state.cfg.failure_penalty, 0.]))
+        torch.testing.assert_close(state.failure, torch.tensor([False, True, False]))
 
     def test_current_object_ground_truth_changes_rewards_but_not_frozen_actor_geometry(self):
         env, _, _ = native_fixture()
@@ -6169,9 +5977,7 @@ class NativeAdapterTests(unittest.TestCase):
         env.common_step_counter = 1
         state = task.get_task_state(env)
         torch.testing.assert_close(state.failure, torch.tensor([False, True, True, False]))
-        torch.testing.assert_close(state.terminal_reward,
-                                   state.terminal_reward.new_tensor([0., -state.cfg.failure_penalty,
-                                                                    -state.cfg.failure_penalty, 0.]))
+        torch.testing.assert_close(env.extras["terminated"], state.failure)
         self.assertTrue(torch.isfinite(env.extras["terminal_observation"]).all())
 
     def test_shelf_reference_changes_only_on_selected_reset(self):
@@ -6196,7 +6002,7 @@ class NativeAdapterTests(unittest.TestCase):
         state = task.get_task_state(env)
         torch.testing.assert_close(state.failure, torch.tensor([False, True, False]))
         self.assertTrue(torch.isfinite(env.extras["terminal_observation"]).all())
-        self.assertTrue(torch.isfinite(state.clearance_quality).all() and torch.isfinite(state.terminal_reward).all())
+        self.assertTrue(torch.isfinite(state.clearance_quality).all())
 
     def test_native_adapter_hot_path_does_not_read_tensor_scalars(self):
         env, _, _ = native_fixture(32)
@@ -9254,8 +9060,7 @@ class BlockerContactManagerTests(unittest.TestCase):
         self.seed_contacts(sensor)
         expected = torch.zeros((3, 17), dtype=torch.bool)
         expected[0, [0, 4]], expected[1, 16], expected[2, 8] = True, True, True
-        with patch.object(task, 'get_task_state', return_value=SimpleNamespace(target_protected=torch.ones(3, dtype=torch.bool))), \
-             patch.object(torch.Tensor, 'item', side_effect=AssertionError('hot-path scalar read')):
+        with patch.object(torch.Tensor, 'item', side_effect=AssertionError('hot-path scalar read')):
             torch.testing.assert_close(term(env), torch.zeros(3))
             self.assertEqual(sensor.reads, 0)
             env.common_step_counter = 1
@@ -9301,7 +9106,7 @@ class BlockerContactManagerTests(unittest.TestCase):
     def test_partial_reset_keeps_neighbor_history_and_never_rebinds_shared_blocker(self):
         env, sensor, _, term = self.fixture()
         self.seed_contacts(sensor)
-        with patch.object(task, 'get_task_state', return_value=SimpleNamespace(target_protected=torch.ones(3, dtype=torch.bool))):
+        with patch.object(task, 'get_task_state', side_effect=AssertionError('Unexpected contact state lookup')):
             for step in (1, 2):
                 env.common_step_counter = step
                 term(env)
@@ -9325,7 +9130,7 @@ class BlockerContactManagerTests(unittest.TestCase):
             torch.testing.assert_close(term(env), torch.tensor([2., 1., 1.]))
             self.assertEqual(sensor.enables, 1)
 
-    def test_target_gate_masks_payment_but_continues_contact_history_and_recovers(self):
+    def test_target_displacement_does_not_mask_contact_or_change_its_history(self):
         env, sensor, _, term = self.fixture()
         self.seed_contacts(sensor)
         protected = torch.ones(3, dtype=torch.bool)
@@ -9336,11 +9141,11 @@ class BlockerContactManagerTests(unittest.TestCase):
             torch.testing.assert_close(term(env), torch.tensor([1., .5, .5]))
             protected[:2] = False
             env.common_step_counter = 2
-            torch.testing.assert_close(term(env), torch.tensor([0., 0., 1.]))
-            # Losing contact while the gate is closed must still clear history.
+            torch.testing.assert_close(term(env), torch.tensor([2., 1., 1.]))
+            # Only losing pad contact should break its continuity.
             sensor.matrix[1].zero_()
             env.common_step_counter = 3
-            torch.testing.assert_close(term(env), torch.tensor([0., 0., 1.]))
+            torch.testing.assert_close(term(env), torch.tensor([2., 0., 1.]))
             self.assertFalse(term.previous_contact[1].any())
             self.assertTrue(term.previous_contact[0, [0, 4]].all())
             protected.fill_(True)
@@ -9350,16 +9155,15 @@ class BlockerContactManagerTests(unittest.TestCase):
             env.common_step_counter = 5
             torch.testing.assert_close(term(env), torch.tensor([2., 1., 1.]))
             self.assertEqual(sensor.reads, 5)
-            # Re-evaluation in the same step changes only the return gate, not
-            # sensor reads or previous/current contact bookkeeping.
+            # Re-evaluation reuses the same contact history and sensor sample.
             protected[0] = False
-            torch.testing.assert_close(term(env), torch.tensor([0., 1., 1.]))
+            torch.testing.assert_close(term(env), torch.tensor([2., 1., 1.]))
             self.assertEqual(sensor.reads, 5)
 
     def test_shared_scene_switch_clears_hold_and_uses_new_column_without_stale_role_ids(self):
         env, sensor, _, term = self.fixture()
         self.seed_contacts(sensor)
-        with patch.object(task, 'get_task_state', return_value=SimpleNamespace(target_protected=torch.ones(3, dtype=torch.bool))):
+        with patch.object(task, 'get_task_state', side_effect=AssertionError('Unexpected contact state lookup')):
             for step in (1, 2):
                 env.common_step_counter = step
                 term(env)
@@ -9393,7 +9197,7 @@ class BlockerContactManagerTests(unittest.TestCase):
         sensor.contact(1, 14, 3, force=math.inf)
         sensor.contact(2, 8, 3, force=math.nan)
         values.tactile_valid[0, 2] = False
-        with patch.object(task, 'get_task_state', return_value=SimpleNamespace(target_protected=torch.ones(3, dtype=torch.bool))):
+        with patch.object(task, 'get_task_state', side_effect=AssertionError('Unexpected contact state lookup')):
             env.common_step_counter = 1
             torch.testing.assert_close(term(env), torch.zeros(3))
             self.assertFalse(term.previous_contact.any())
@@ -9412,7 +9216,7 @@ class BlockerContactManagerTests(unittest.TestCase):
     def test_stop_play_without_reset_rebinds_cached_host_role_and_restarts_contact_history(self):
         env, sensor, _, term = self.fixture()
         self.seed_contacts(sensor)
-        with patch.object(task, 'get_task_state', return_value=SimpleNamespace(target_protected=torch.ones(3, dtype=torch.bool))):
+        with patch.object(task, 'get_task_state', side_effect=AssertionError('Unexpected contact state lookup')):
             for step in (1, 2):
                 env.common_step_counter = step
                 term(env)
@@ -9436,7 +9240,7 @@ class BlockerContactManagerTests(unittest.TestCase):
     def test_missing_initial_host_role_fails_before_reading_or_registering_filter(self):
         env, sensor, _, term = self.fixture(configure=False)
         env.common_step_counter = 1
-        with patch.object(task, 'get_task_state', return_value=SimpleNamespace(target_protected=torch.ones(3, dtype=torch.bool))), self.assertRaises(RuntimeError):
+        with self.assertRaises(RuntimeError):
             term(env)
         self.assertEqual((sensor.enables, sensor.reads), (0, 0))
 
@@ -9450,8 +9254,7 @@ class BlockerContactManagerTests(unittest.TestCase):
         for index in range(3):
             sensor.contact(index, 0, 3 - index)
         sensor.contact(1, 1, 3)  # Other object in env 1 until its reset.
-        with patch.object(task, 'get_task_state', return_value=SimpleNamespace(
-                target_protected=torch.ones(3, dtype=torch.bool))):
+        with patch.object(task, 'get_task_state', side_effect=AssertionError('Unexpected contact state lookup')):
             env.common_step_counter = 1
             torch.testing.assert_close(rewards._current_blocker_contact_count(env, .01), torch.ones(3))
             torch.testing.assert_close(term(env), torch.full((3,), .5))
@@ -12964,7 +12767,7 @@ class PhysicalStateCapacityTests(unittest.TestCase):
         self.assertTrue(state.failure_reasons[1, loss])
         self.assertTrue(state.failure_reasons[2, invalid])
         self.assertEqual(state.failure.tolist(), [False, True, True])
-        self.assertTrue(torch.isfinite(state.clearance_quality).all() and torch.isfinite(state.terminal_reward).all())
+        self.assertTrue(torch.isfinite(state.clearance_quality).all())
 
     def test_forty_object_transition_does_not_read_tensor_scalars(self):
         env, _, _ = self.fixture()
@@ -12989,13 +12792,13 @@ class PhysicalStateCapacityTests(unittest.TestCase):
         state = env._contact_mdp
         preserved = {name: getattr(state, name)[[0, 2]].clone() for name in (
             'geometry_b', 'geometry_valid', 'active', 'initial_center', 'previous_wrench',
-            'history', 'failure_reasons', 'support_loss_count', 'force_growth')}
+            'history', 'failure_reasons', 'support_loss_count')}
         task.reset_task(env, torch.tensor([1]))
         self.assertEqual(obs.policy_observation(env).shape, (3, 232))
         torch.testing.assert_close(state.observation[[0, 2]], before_observation[[0, 2]], rtol=0, atol=0)
         for name, value in preserved.items():
             torch.testing.assert_close(getattr(state, name)[[0, 2]], value, rtol=0, atol=0)
-        self.assertEqual(float(state.force_growth[1]), 0.)
+        self.assertFalse(state.previous_wrench[1].any())
         torch.testing.assert_close(state.initial_center[1, 31], poses[1, 31, :3] - env.scene.env_origins[1])
         self.assertFalse(state.history[1, 1].any())
         self.assertEqual(state.active.sum(-1).tolist(), [20, 40, 40])

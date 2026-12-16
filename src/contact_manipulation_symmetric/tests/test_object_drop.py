@@ -145,7 +145,38 @@ class ObjectDropIntegrationTests(unittest.TestCase):
         env.common_step_counter = 1
         state = task.get_task_state(env)
         torch.testing.assert_close(state.failure, torch.tensor([False, True]))
-        self.assertEqual(int(state.tilt_count[1, 1]), 0)  # .91 rad is below legacy 80 degrees.
+        self.assertIsNone(state.tilt_count)
+        self.assertIsNone(state.support_loss_count)
+        self.assertEqual(env.action_manager.jacobian_reads, 0)
+
+    def test_recording_preserves_raw_diagnostics_without_changing_success_or_termination(self):
+        for recording in (False, True):
+            with self.subTest(recording=recording):
+                env, _, _ = native_fixture(2)
+                env.cfg.terminations = {"object_drop": drop_term()}
+                env.cfg.record_task_diagnostics = recording
+                task.reset_task(env)
+                # Clear both blockers. Row 0 has an invalid F/T reading, row 1
+                # is singular. Only the invalid sample must lose success.
+                env.scene["object_collection"].data.object_link_pose_w[:, 0, 0] = .7
+                env.sensors.wrench_valid[0] = False
+                env.action_manager.current_jacobian[1].zero_()
+                env.common_step_counter = 1
+                state = task.get_task_state(env)
+                self.assertFalse(state.failure.any())
+                self.assertFalse(env.extras["terminated"].any())
+                self.assertEqual(state.success.tolist(), [False, True])
+                self.assertEqual(env.action_manager.jacobian_reads, int(recording))
+                self.assertEqual(state.stable_count is not None, recording)
+                if recording:
+                    self.assertEqual(state.stable_count.tolist(), [0, 1])
+                self.assertEqual(state.tilt_count is not None, recording)
+                self.assertEqual(state.support_loss_count is not None, recording)
+                names = terminations.FAILURE_REASON_NAMES
+                self.assertEqual(state.failure_reasons[:, names.index("invalid_state")].tolist(),
+                                 [recording, False])
+                self.assertEqual(state.failure_reasons[:, names.index("singularity")].tolist(),
+                                 [False, recording])
 
     def test_all_active_physical_objects_are_checked_even_outside_ten_observation_slots(self):
         env, _, _ = PhysicalStateCapacityTests.fixture()

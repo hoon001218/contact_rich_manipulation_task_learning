@@ -114,7 +114,6 @@ class CurriculumCfg:
 class RewardsCfg:
     """Raw task scores/costs, integrated by the native RewardManager."""
 
-    # clearance = RewardTermCfg(func=mdp.clearance, weight=12.0)
     # Reward contact-weighted improvements only; worsening contributes zero.
     clearance = RewardTermCfg(func=mdp.clearance_contact_improvement, weight=30.0)
     blocker_distance = RewardTermCfg(
@@ -125,9 +124,6 @@ class RewardsCfg:
         params={"decay": math.log(2.0) / (1.0 - math.cos(math.pi / 4.0)),
                 "exclude_fingertips": True},
     )
-    # blocker_relocation = RewardTermCfg(
-    #     func=mdp.blocker_relocation, weight=3.0, params={"decay": 10.0},
-    # )
     blocker_relocation = RewardTermCfg(
         func=mdp.blocker_relocation_distance_improvement, weight=75.0,
         params={"reference_speed": 4.0, "threshold": 0.01},
@@ -164,34 +160,27 @@ class RewardsCfg:
         func=mdp.motion_joint_velocity, weight=-0.03,
         params={"asset_cfg": SceneEntityCfg("robot", joint_names=MISSING)},
     )
-    # Separate SI costs: +1 N costs 0.03 reward/s; +0.05 N*m costs 0.000075 reward/s.
-    # Per-step norm increases are squared directly, without rate conversion or exp.
-    # motion_force_growth = RewardTermCfg(func=mdp.motion_force_growth, weight=-0.03)
-    # motion_torque_growth = RewardTermCfg(func=mdp.motion_torque_growth, weight=-0.03)
-    # motion_singularity = RewardTermCfg(func=mdp.motion_singularity, weight=0.30)
     object_stability = RewardTermCfg(func=mdp.object_stability, weight=0.5)
     # Training schedules this target weight; valid success keeps the native waiver.
     time_penalty = RewardTermCfg(func=mdp.time_penalty, weight=-0.3)
-    # terminal = RewardTermCfg(func=mdp.terminal, weight=1.0)
 
 
 @configclass
 class TerminationsCfg:
     """Native cause-specific termination logs over the cached task predicates."""
 
+    # Evaluate first so the task can reuse this step’s result for success.
+    # Actual arm overspeed; the UR5e config selects only the six arm joints.
+    hand_velocity = TerminationTermCfg(
+        func=joint_vel_out_of_manual_limit,
+        params={"max_velocity": 1.0, "asset_cfg": SceneEntityCfg("robot", joint_names=MISSING)},
+    )
     time_out = TerminationTermCfg(func=mdp.scene_time_out, time_out=True)
     # success = TerminationTermCfg(func=mdp.success)
     # Immediate height/roll-pitch predicate; thresholds live in MdpCfg.
     object_drop = TerminationTermCfg(func=mdp.failure, params={"reason": "object_drop"})
     shelf_displacement = TerminationTermCfg(func=mdp.failure, params={"reason": "shelf_displacement"})
     target_displacement = TerminationTermCfg(func=mdp.failure, params={"reason": "target_displacement"})
-    # invalid_state = TerminationTermCfg(func=mdp.failure, params={"reason": "invalid_state"})
-    # singularity = TerminationTermCfg(func=mdp.failure, params={"reason": "singularity"})
-    # Actual arm overspeed; the UR5e config selects only the six arm joints.
-    hand_velocity = TerminationTermCfg(
-        func=joint_vel_out_of_manual_limit,
-        params={"max_velocity": 1.0, "asset_cfg": SceneEntityCfg("robot", joint_names=MISSING)},
-    )
 
 
 class ShelfManipulationEnvWindow(ManagerBasedRLEnvWindow):
@@ -281,6 +270,8 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     # bypassing only cached CUDA graph capture/replay in the selected stage.
     transition_cuda_graph: bool = True
     support_cuda_graph: bool = True
+    # Multiview telemetry can opt into legacy failure diagnostics independently of termination.
+    record_task_diagnostics: bool = False
     robot_start_cuda_graph: bool = True
     # Optional cross-PC comparison: require the transferred catalog instead of rebuilding it.
     initial_catalog_fingerprint: str | None = None
@@ -301,7 +292,8 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
         if type(self.max_spaces) is not int or self.max_spaces not in (0, 6):
             raise ValueError("max_spaces must be 0 (objects only) or 6 (object-space graph).")
         for name in ("transition_cuda_graph", "support_cuda_graph", "robot_start_cuda_graph", "dynamic_parking",
-                     "relocation_include_front_corridors", "access_region_to_back_wall", "independent_scene_resets"):
+                     "relocation_include_front_corridors", "access_region_to_back_wall", "independent_scene_resets",
+                     "record_task_diagnostics"):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a boolean.")
         if self.relocation_include_front_corridors and self.spawn_rules.generation_mode != "sequential":
@@ -310,7 +302,7 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
                 or not isinstance(self.actor_vision_update_interval, int)
                 or self.actor_vision_update_interval < 0):
             raise ValueError("actor_vision_update_interval must be a nonnegative integer.")
-        # Physics and OSC run at 200 Hz. Policy and render updates stay at 50 Hz.
+        # Physics and OSC run at 100 Hz. Policy and render updates stay at 50 Hz.
         self.sim.dt = 0.01
         self.sim.render_interval = self.decimation
         self.sim.physx.solve_articulation_contact_last = True

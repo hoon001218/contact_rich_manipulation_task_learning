@@ -9,7 +9,7 @@ import torch
 from isaaclab.utils.math import euler_xyz_from_quat
 
 __all__ = ["FAILURE_REASON_NAMES", "ObjectSupportValidity", "object_support_validity", "object_drop_condition", "task_conditions",
-           "terminal_transition", "scene_time_out", "success", "failure"]
+           "scene_time_out", "success", "failure"]
 
 
 # Ordered columns of TaskState.failure_reasons, shared by predicates and logging.
@@ -30,7 +30,7 @@ def object_drop_condition(height_world, rotation, active, *, height_condition=1.
     ``object_geometry``. This removes the importer's YCB upright rotation while
     preserving yaw and the example's XYZ Euler roll/pitch convention. A failed
     condition terminates immediately; no persistence timer is applied.
-    Invalid poses remain the responsibility of the separate invalid-state term.
+    Invalid poses block valid success independently of this drop test.
     """
     if (height_world.ndim != 2 or rotation.shape != (*height_world.shape, 4)
             or active.shape != height_world.shape or active.dtype != torch.bool):
@@ -62,29 +62,14 @@ def scene_time_out(env):
     return expired
 
 
-def terminal_transition(success_candidate, failure, stable_count, success_paid, failure_paid, cfg,
-                        *, step_dt=0.01):
-    """Pay success once independently of termination, and a later failure once."""
-    if not math.isfinite(step_dt) or step_dt <= 0:
-        raise ValueError("step_dt must be finite and positive.")
-    stable_steps = max(1, math.ceil(cfg.success_duration / step_dt - 1.e-9))
-    successful = success_candidate & (stable_count >= stable_steps) & ~failure
-    fresh_success = successful & ~success_paid & ~failure_paid
-    fresh_failure = failure & ~failure_paid
-    payment = torch.where(fresh_success, cfg.success_reward, 0.0)
-    payment = torch.where(fresh_failure, -cfg.failure_penalty, payment)
-    return successful, payment, success_paid | fresh_success, failure_paid | fresh_failure
-
-
 class ObjectSupportValidity(NamedTuple):
     """Shared geometric gates and debounced per-object failure state, all on device."""
 
     progress_valid: torch.Tensor
     completion_valid: torch.Tensor
-    support_loss_count: torch.Tensor
-    lost: torch.Tensor
-    support_distance: torch.Tensor
-    stability_distance: torch.Tensor
+    support_loss_count: torch.Tensor | None
+    lost: torch.Tensor | None
+    support_distance: torch.Tensor | None
     tilt_angle: torch.Tensor
 
 
@@ -100,13 +85,9 @@ def object_support_validity(cfg, *, center_shelf, corners_shelf, velocity, activ
     rejects below-panel penetration rather than treating every negative gap as
     supported. None of these geometric checks proves a contact force exists.
 
-    The support representative is (OBB center x/y, collision geometry bottom).
-    Its Euclidean distance to the finite panel rectangle provides ONE support
-    loss measure for lifting, falling, and leaving the panel. These events are
-    not separately thresholded and OR-ed. Tipping remains an independent check:
-    a tipped object can still touch the panel at zero support distance.
-    Reward stability additionally measures the most protruding OBB corner in
-    XY and canonical-up tilt. These do not change the existing failure timers.
+    The optional loss timer uses the distance from the OBB center XY and
+    collision bottom to the finite panel. With no timer, skip this diagnostic
+    but keep the instantaneous support and tilt needed by task metrics.
 
     All object predicates, including finite checks and timers, ignore inactive
     slots. Completion requires current geometric support without a speed cap.
@@ -118,7 +99,8 @@ def object_support_validity(cfg, *, center_shelf, corners_shelf, velocity, activ
             or velocity.shape != (*center_shelf.shape[:-1], 6)
             or active.shape != center_shelf.shape[:-1] or upright_z.shape != active.shape):
         raise ValueError("Shelf-frame object geometry, velocity, and masks must have matching dimensions.")
-    if support_loss_count.shape != active.shape or support_loss_count.dtype != torch.long:
+    if support_loss_count is not None and (
+            support_loss_count.shape != active.shape or support_loss_count.dtype != torch.long):
         raise ValueError("Support failure counts must have one int64 entry per environment/object.")
     if not math.isfinite(step_dt) or step_dt <= 0:
         raise ValueError("step_dt must be finite and positive.")
@@ -153,29 +135,25 @@ def object_support_validity(cfg, *, center_shelf, corners_shelf, velocity, activ
     complete_object = (finite & contained & upright & above_lower_limit
                        & (signed_gap <= cfg.success_support_gap))
 
-    closest_xy = torch.maximum(torch.minimum(center_shelf[..., :2], bound_hi), bound_lo)
-    distance = torch.sqrt((center_shelf[..., :2] - closest_xy).square().sum(-1) + signed_gap.square())
-    distance = torch.where(active, torch.where(finite, distance, math.inf), 0.)
-    corner_xy = corners_shelf[..., :2]
-    outside_xy = torch.maximum(bound_lo.unsqueeze(-2) - corner_xy,
-                               corner_xy - bound_hi.unsqueeze(-2)).clamp_min(0.)
-    outside_squared = outside_xy.square().sum(-1).amax(-1)
-    stability_distance = torch.sqrt(outside_squared + signed_gap.square())
-    stability_distance = torch.where(active, torch.where(finite, stability_distance, math.inf), 0.)
     tilt_angle = torch.acos(upright_z.clamp(-1., 1.))
     tilt_angle = torch.where(active, torch.where(finite, tilt_angle, math.inf), 0.)
-    unsupported = (distance >= cfg.support_loss_distance) & active & finite
-    support_steps = max(1, math.ceil(cfg.support_loss_duration / step_dt - 1.e-9))
-    next_loss = torch.where(unsupported, (support_loss_count + 1).clamp_max(support_steps), 0)
+    distance = next_loss = lost = None
+    if support_loss_count is not None:
+        closest_xy = torch.maximum(torch.minimum(center_shelf[..., :2], bound_hi), bound_lo)
+        distance = torch.sqrt((center_shelf[..., :2] - closest_xy).square().sum(-1) + signed_gap.square())
+        distance = torch.where(active, torch.where(finite, distance, math.inf), 0.)
+        unsupported = (distance >= cfg.support_loss_distance) & active & finite
+        support_steps = max(1, math.ceil(cfg.support_loss_duration / step_dt - 1.e-9))
+        next_loss = torch.where(unsupported, (support_loss_count + 1).clamp_max(support_steps), 0)
+        lost = (next_loss >= support_steps).any(-1)
     return ObjectSupportValidity(
         (progress_object | ~active).all(-1) & valid_metadata,
         (complete_object | ~active).all(-1) & valid_metadata,
-        next_loss, (next_loss >= support_steps).any(-1), distance,
-        stability_distance, tilt_angle,
+        next_loss, lost, distance, tilt_angle,
     )
 
 
-def configured_terminations(cfg, *, device):
+def configured_termination_names(cfg):
     """Bind native enabled terms once; raw diagnostic causes remain available.
 
     Standalone tensor callers without native configuration retain every cause.
@@ -183,7 +161,7 @@ def configured_terminations(cfg, *, device):
     enabled. This also handles renamed terms and the aggregate failure term.
     """
     if cfg is None:
-        return torch.ones(len(FAILURE_REASON_NAMES), device=device, dtype=torch.bool), True
+        return set(FAILURE_REASON_NAMES), True
     terms = cfg.values() if isinstance(cfg, dict) else vars(cfg).values()
     enabled, success_enabled = set(), False
     for term in terms:
@@ -198,6 +176,11 @@ def configured_terminations(cfg, *, device):
                 enabled.update(FAILURE_REASON_NAMES)
             elif reason in _FAILURE_REASON_INDEX:
                 enabled.add(reason)
+    return enabled, success_enabled
+
+
+def configured_terminations(cfg, *, device):
+    enabled, success_enabled = configured_termination_names(cfg)
     return torch.tensor([name in enabled for name in FAILURE_REASON_NAMES],
                         device=device, dtype=torch.bool), success_enabled
 
@@ -207,7 +190,7 @@ def task_conditions(cfg, *, center, corners, rotation, velocity, active, target,
                     stable_count, tilt_count, step_dt, workspace_bounds, shelf_top, ceiling,
                     shelf_pose=None, initial_shelf_pose=None, state_valid=None,
                     failure_mask=None, singularity=None, support_validity=None, raw_goal_out=None,
-                    target_protected_out=None, object_drop=None):
+                    target_protected_out=None, object_drop=None, report_invalid=True):
     """Evaluate a full parallel batch without reading tensors back to Python.
 
     Object tensors have shapes (N, O, 3), (N, O, 8, 3), (N, O, 4), and
@@ -225,14 +208,15 @@ def task_conditions(cfg, *, center, corners, rotation, velocity, active, target,
     confirms the first valid transition; optional positive durations retain
     consecutive-sample confirmation without imposing an object speed cap.
 
-    ``tilt_count`` tracks consecutive tipped samples separately for each object;
-    recovering upright or becoming inactive clears only that object's count.
+    Pass None for unused counters. The instantaneous success tests still run.
+    ``tilt_count`` tracks consecutive tipped samples separately for each object.
+    ``report_invalid`` only controls whether to publish the invalid reason.
     Return success candidate, updated stability/tilt counts, failure reasons, failure.
     Reason columns follow ``FAILURE_REASON_NAMES``; ``failure_mask`` selects only
     enabled native causes for aggregate failure without erasing diagnostics.
     ``raw_goal_out`` optionally receives the protected-target/cleared-blocker
     predicate before completion validity, so diagnostics do not recompute poses.
-    ``target_protected_out`` exposes the same pose predicate to reward gates.
+    ``target_protected_out`` exposes the same pose predicate for logging.
     ``object_drop`` optionally supplies the example-style world-height/roll-pitch
     failure from native link poses. Missing inputs leave this cause false; an
     OBB center cannot substitute for the actual link-origin height.
@@ -249,9 +233,10 @@ def task_conditions(cfg, *, center, corners, rotation, velocity, active, target,
             or active.shape != center.shape[:-1] or target.shape != active.shape):
         raise ValueError("Object poses, velocities, and masks must have matching environment/object dimensions.")
     if (sensor_wrench.shape != (center.shape[0], 6)
-            or blocker_overlap.shape != (center.shape[0],) or stable_count.shape != blocker_overlap.shape):
+            or blocker_overlap.shape != (center.shape[0],)
+            or (stable_count is not None and stable_count.shape != blocker_overlap.shape)):
         raise ValueError("Overlap, wrench, and stability count must have one entry per environment.")
-    if tilt_count.shape != active.shape or tilt_count.dtype != torch.long:
+    if tilt_count is not None and (tilt_count.shape != active.shape or tilt_count.dtype != torch.long):
         raise ValueError("Tilt counts must have one int64 entry per environment/object.")
     if not math.isfinite(step_dt) or step_dt <= 0:
         raise ValueError("step_dt must be finite and positive.")
@@ -262,9 +247,11 @@ def task_conditions(cfg, *, center, corners, rotation, velocity, active, target,
                      & torch.isfinite(rotation).all(-1) & torch.isfinite(velocity).all(-1)
                      & torch.isfinite(initial_center).all(-1) & torch.isfinite(initial_rotation).all(-1)
                      & (rotation_norm > 1.0e-8) & (initial_norm > 1.0e-8))
+    target_active = target & active
+    one_target = target_active.sum(-1) == 1
     invalid = ((~valid_objects & active).any(-1) | ~torch.isfinite(sensor_wrench).all(-1)
                | ~torch.isfinite(blocker_overlap) | (blocker_overlap < 0.0)
-               | ((target & active).sum(-1) != 1))
+               | ~one_target)
     if state_valid is not None:
         invalid = invalid | ~state_valid
 
@@ -276,10 +263,8 @@ def task_conditions(cfg, *, center, corners, rotation, velocity, active, target,
     within_target_tolerance = ((distance <= cfg.target_translation_tolerance)
                                & (cosine_half_angle >= math.cos(cfg.target_rotation_tolerance / 2))
                                & (rotation_norm > 1.e-8) & (initial_norm > 1.e-8))
-    target_active = target & active
     target_displaced = (target_active & valid_objects & ~within_target_tolerance).any(-1)
-    protected = ((target_active.sum(-1) == 1)
-                 & (within_target_tolerance | ~target_active).all(-1))
+    protected = one_target & (within_target_tolerance | ~target_active).all(-1)
     if target_protected_out is not None:
         if target_protected_out.shape != blocker_overlap.shape or target_protected_out.dtype != torch.bool:
             raise ValueError("Target-protection output must have one boolean entry per environment.")
@@ -288,9 +273,14 @@ def task_conditions(cfg, *, center, corners, rotation, velocity, active, target,
     up_z = 1.0 - 2.0 * rotation[..., 1:3].square().sum(-1) / rotation_norm.square().clamp_min(1.0e-12)
     # Inclusive angular boundary, allowing only floating-point round-off at 80 degrees.
     tilted = (up_z <= math.cos(cfg.max_tilt) + 4 * torch.finfo(rotation.dtype).eps) & active & valid_objects
-    tilt_steps = max(1, math.ceil(cfg.tilt_duration / step_dt - 1.e-9))
-    next_tilt_count = torch.where(tilted, (tilt_count + 1).clamp_max(tilt_steps), 0)
-    displaced = torch.zeros_like(invalid)
+    unused = torch.zeros_like(invalid)
+    next_tilt_count = None
+    tipped = unused
+    if tilt_count is not None:
+        tilt_steps = max(1, math.ceil(cfg.tilt_duration / step_dt - 1.e-9))
+        next_tilt_count = torch.where(tilted, (tilt_count + 1).clamp_max(tilt_steps), 0)
+        tipped = (next_tilt_count >= tilt_steps).any(-1)
+    displaced = unused
     if shelf_pose is not None or initial_shelf_pose is not None:
         if (shelf_pose is None or initial_shelf_pose is None
                 or shelf_pose.shape != (center.shape[0], 7) or initial_shelf_pose.shape != shelf_pose.shape):
@@ -303,7 +293,7 @@ def task_conditions(cfg, *, center, corners, rotation, velocity, active, target,
         cosine = ((q * q0).sum(-1).abs() / (norm * norm0).clamp_min(1.e-12)).clamp(0., 1.)
         displaced = ((shelf_pose[:, :3] - initial_shelf_pose[:, :3]).square().sum(-1)
                      > cfg.shelf_translation_tolerance ** 2) | (cosine < math.cos(cfg.shelf_rotation_tolerance / 2))
-    singular = torch.zeros_like(invalid)
+    singular = unused
     if singularity is not None:
         if singularity.shape != blocker_overlap.shape:
             raise ValueError("Singularity margin must contain one value per environment.")
@@ -312,15 +302,16 @@ def task_conditions(cfg, *, center, corners, rotation, velocity, active, target,
         support_validity = object_support_validity(
             cfg, center_shelf=center, corners_shelf=corners, velocity=velocity, active=active,
             upright_z=up_z, support_bounds=workspace_bounds, support_height=shelf_top,
-            support_loss_count=torch.zeros_like(tilt_count),
+            support_loss_count=None if tilt_count is None else torch.zeros_like(tilt_count),
             step_dt=step_dt,
         )
     if object_drop is None:
-        object_drop = torch.zeros_like(invalid)
+        object_drop = unused
     elif object_drop.shape != invalid.shape or object_drop.dtype != torch.bool:
         raise ValueError("Object drop must contain one boolean per environment.")
-    reasons = torch.stack((support_validity.lost, (next_tilt_count >= tilt_steps).any(-1),
-                           displaced, invalid, singular, object_drop, target_displaced), -1)
+    lost = support_validity.lost if support_validity.lost is not None else unused
+    reasons = torch.stack((lost, tipped, displaced, invalid if report_invalid else unused,
+                           singular, object_drop, target_displaced), -1)
     failed = (reasons if failure_mask is None else reasons & failure_mask).any(-1)
     raw_goal = (blocker_overlap >= 0.) & (blocker_overlap <= cfg.success_overlap_area) & protected
     if raw_goal_out is not None:
@@ -329,7 +320,7 @@ def task_conditions(cfg, *, center, corners, rotation, velocity, active, target,
         raw_goal_out.copy_(raw_goal)
     candidate = (raw_goal & support_validity.completion_valid & ~invalid & ~failed
                  & ~tilted.any(-1))
-    next_stable_count = torch.where(candidate, stable_count + 1, 0)
+    next_stable_count = None if stable_count is None else torch.where(candidate, stable_count + 1, 0)
     return candidate, next_stable_count, next_tilt_count, reasons, failed
 
 
@@ -343,8 +334,7 @@ def success(env):
 def failure(env, reason: str | None = None):
     """Read an aggregate failure or one cached cause for native termination logs.
 
-    Several causes may be true in the same environment. Native cause logs stay
-    separate; the shared terminal transition pays their aggregate failure once.
+    Several causes may be true in the same environment and are logged separately.
     """
     from .events import get_task_state
 

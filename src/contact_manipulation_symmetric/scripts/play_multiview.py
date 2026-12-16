@@ -134,6 +134,7 @@ def main(env_cfg, agent_cfg):
     agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, installed_version)
     # Each recording keeps one layout across retries for the full scene window.
     env_cfg.independent_scene_resets = False
+    env_cfg.record_task_diagnostics = True
     env_cfg.curriculum.scene_object_count = None
     env_cfg.spawn_object_count_range = None
     env_cfg.scene_object_curriculum_start_iteration = None

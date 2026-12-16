@@ -715,8 +715,9 @@ class TaskContactSensor(ContactSensor):
 class BlockerContactHold(ManagerTermBase):
     """Native reward term: half credit for new contact, full credit for holding.
 
-    RewardManager owns episode-history resets. Observation remains the original
-    any-object binary contact; only this privileged reward reads pair forces.
+    RewardManager resets the per-pad contact history for each new episode.
+    Contact rewards read Blocker-specific forces. The observation reports
+    binary contact with any object.
     """
 
     def __init__(self, cfg, env):
@@ -762,10 +763,8 @@ class BlockerContactHold(ManagerTermBase):
         # row's contact history or re-read the previous episode's last sample.
 
     def __call__(self, env, threshold=0.01):
-        from .events import get_task_state
         from .rewards import blocker_contact_hold
 
-        state = get_task_state(env)
         # A timeline PLAY recreates sensor views without necessarily resetting
         # the environment. Reconnect from the retained roles in that case.
         if self.sensor._blocker_id is None:
@@ -782,9 +781,7 @@ class BlockerContactHold(ManagerTermBase):
             self.new_count.copy_(new)
             self.previous_contact.copy_(current)
             self.last_step = env.common_step_counter
-        # Keep contact history current while gated so restoring the Target
-        # resumes ordinary consecutive-sample contact evaluation.
-        return (self.held_count + 0.5 * self.new_count) * state.target_protected
+        return self.held_count + 0.5 * self.new_count
 
 
 def make_tactile_contact_cfg(body_names: tuple[str, ...]) -> ContactSensorCfg:
