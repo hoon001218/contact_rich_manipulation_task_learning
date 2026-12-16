@@ -26,7 +26,9 @@ def run(args):
     from isaaclab.utils.math import compute_pose_error, quat_apply, quat_apply_inverse, quat_mul
     from contact_manipulation_symmetric.config import object_pool
 
-    object_pool.OBJECT_COPIES_PER_ASSET = 5  # 20/32, 5/32, 5/8, 5/4, 5/1 for mustard
+    if not args.mustard_only:
+        object_pool.OBJECT_COPIES_PER_ASSET = 5  # Historical offset comparison needs five variants.
+    copies = object_pool.OBJECT_COPIES_PER_ASSET
     from contact_manipulation_symmetric.config.ur5e import scene as assets
     from contact_manipulation_symmetric.config.ur5e.ur5e_env_cfg import UR5eContactManipulationEnvCfg
     from contact_manipulation_symmetric.mdp import rewards, events
@@ -34,8 +36,12 @@ def run(args):
     variants = [(i, mm, hulls) for i in range(6, 10)
                 for mm, hulls in ([(20, 2), (5, 2)] if i < 8 else
                                   [(20, 1), (5, 1)] if i == 8 else [(20,32), (5,32), (5,8), (5,4), (5,1)])]
-    slots = [i * 5 + sum(t[0] == i for t in variants[:j]) for j, (i, _, _) in enumerate(variants)]
-    cases = [(mode, x, j) for mode in ['grasp', 'push'] for x in [45, 60, 75]
+    if args.mustard_only:
+        variants = [(9, 5, args.mustard_only)]
+    slots = [i * copies + sum(t[0] == i for t in variants[:j]) for j, (i, _, _) in enumerate(variants)]
+    distances = range(45, 76, 5) if args.mustard_only else [45, 60, 75]
+    angles = (0, -15, 15, -45, 45, 90) if args.mustard_only else (0,)
+    cases = [(mode, x, j) for mode in ['grasp', 'push'] for x in distances
              for j in range(len(variants))]
     if args.swap_pairs:
         # Repeat each offset comparison at the same environment IDs as its counterpart.
@@ -45,6 +51,8 @@ def run(args):
         ids_by_shape = {h: j for j, (i, mm, h) in enumerate(variants) if i == 9 and mm == 5}
         a, b = ids_by_shape[32], ids_by_shape[8]
         cases = [(mode, x, {a: b, b: a}.get(j, j)) for mode, x, j in cases]
+    yaws = [angle for angle in angles for _ in cases]
+    cases = cases * len(angles)
     n = len(cases)
     cfg = UR5eContactManipulationEnvCfg()
     cfg.sim.device, cfg.sim.render_interval = args.device, 2**31-1
@@ -98,7 +106,8 @@ def run(args):
     hands = [i for i, p in enumerate(links[0]) if '/ROASRightHand/' in p]
     pad_ids = [hands.index(robot.body_names.index(name)) for name in assets.TACTILE_BODY_NAMES]
     dt = sim.get_physics_dt()
-    assert dt == .005 and cfg.decimation == 4 and len(hands) == 32
+    decimation = cfg.decimation
+    assert math.isclose(dt * decimation, .02) and len(hands) == 32
 
     def vertices(path, upright):
         body = stage.GetPrimAtPath(str(path))
@@ -133,17 +142,25 @@ def run(args):
         if i not in obj_vertices:
             obj_vertices[i] = vertices(path, assets.OBJECT_SPECS[slot].upright_quat)
 
-    def place(i, x):
+    def place(i, x, angle):
         v = obj_vertices[i]
         width = v.amax(0) - v.amin(0)
         yaw = math.atan2(float(normal[1]), float(normal[0])) - (math.pi/2 if width[0]>width[1] else 0)
+        yaw += math.radians(angle)
         rot = q.new_tensor([[math.cos(yaw/2),0.,0.,math.sin(yaw/2)]])
         v = quat_apply(rot.expand(len(v), -1), v)
         lo, hi = v.amin(0), v.amax(0)
         contact = pads[0,0] + tangent * (x / 1000.)
         center = contact - .5*(lo+hi)
         top = torch.minimum(hand_v[:,2].min() - .015, contact[2] - .5*width[2])
-        center[2] = top + .001 - lo[2]
+        if args.mustard_only:
+            # Match the training spawn rule, including the cooked bottom below the authored mesh.
+            from contact_manipulation_symmetric.placement.sampling import object_spawn_height
+            center[2] = object_spawn_height(
+                SimpleNamespace(shelf_top=float(top), spawn_height_offset=.001),
+                SimpleNamespace(asset_name=assets.ASSET_SPECS[i].name, lower=lo))
+        else:
+            center[2] = top + .001 - lo[2]
         mask = ((hand_v - contact) @ tangent).abs() < ((v - .5*(lo+hi)) @ tangent).abs().max() + .005
         mask &= (hand_v[:,2] >= top) & (hand_v[:,2] <= top + width[2] + .001)
         center += normal * ((hand_v[mask] @ normal).max() + .001 - center.dot(normal) - (v @ normal).min())
@@ -152,7 +169,7 @@ def run(args):
         rotation = quat_mul(rot, q.new_tensor([assets.ASSET_SPECS[i].upright_quat]))[0]
         return center-scene.env_origins[0], rotation, support-scene.env_origins[0]
 
-    placements = {(i,x): place(i,x) for i in obj_vertices for x in (45,60,75)}
+    placements = {(i,x,a): place(i,x,a) for i in obj_vertices for x in distances for a in angles}
     ids = torch.arange(n, device=sim.device)
     selected = torch.tensor([slots[j] for _, _, j in cases], device=sim.device)
     is_push = torch.tensor([mode == 'push' for mode, _, _ in cases], device=sim.device)
@@ -163,7 +180,7 @@ def run(args):
     for row, (mode, x, j) in enumerate(cases):
         i, mm, pieces = variants[j]
         slot = slots[j]
-        center, rot, support = placements[i,x]
+        center, rot, support = placements[i,x,yaws[row]]
         obj[row,slot,:3], obj[row,slot,3:7] = center + scene.env_origins[row], rot
         table[row,:3] = support + scene.env_origins[row]
         path = paths[slot*n+row]
@@ -172,6 +189,8 @@ def run(args):
         hand_paths.extend(str(links[row][k]) for k in hands)
         headers.append(dict(row=row, mode=mode, along_mm=x, asset=assets.ASSET_SPECS[i].name,
                             offset_mm=mm, hulls=pieces, mass_kg=float(pool.data.default_mass[row,slot,0])))
+        if args.mustard_only:
+            headers[-1]['yaw_deg'] = yaws[row]
     pool.parked_mask = torch.zeros((n, pool.num_objects), device=sim.device, dtype=torch.bool)
     pool.set_active_objects(selected[:,None]==torch.arange(pool.num_objects,device=sim.device), dynamic_parking=True)
     pool.write_object_state_to_sim(obj)
@@ -193,9 +212,9 @@ def run(args):
 
     # 0–2 s setup, 2–3.5 s half closure, 4.5–6 s full closure, 6–8 s hold, 8–9.5 s open.
     sub = torch.arange(128,device=sim.device)
-    for step in range(2060):
-        if step % 4 == 0:
-            t = (step+4)*dt
+    for step in range(round(10.3 / dt)):
+        if step % decimation == 0:
+            t = (step+decimation)*dt
             grip = .5*smooth((t-2)/1.5) + .5*smooth((t-4.5)/1.5) - smooth((t-8)/1.5)
             thumb = smooth(t-1) - smooth((t-8)/1.5)
             fingers = q.new_full((n,6), grip)
@@ -237,7 +256,7 @@ def run(args):
                                     (p[:,2]-obj[ids,selected,2])*1000.,
                                     pool.data.object_com_lin_vel_w[ids,selected].norm(dim=1),
                                     count.view(n,-1).amax(1), count.sum().expand(n)], dim=-1))
-        if step in (199,799,1599,2059):
+        if step+1 in (round(1/dt), round(4/dt), round(8/dt), round(10.3/dt)):
             print('STEP',step+1,'peak penetration (mm)',float(torch.stack(records)[:,:,1].amax()),flush=True)
 
     trace = torch.stack(records).cpu().numpy()
@@ -259,6 +278,8 @@ if __name__ == '__main__':
     swap = parser.add_mutually_exclusive_group()
     swap.add_argument('--swap-pairs', action='store_true')
     swap.add_argument('--swap-mustard', action='store_true')
+    swap.add_argument('--mustard-only', type=int, choices=(8,12,16,20,24,32),
+                      help='Use one shape in identical palm offsets and yaw cases with corrected spawn height.')
     AppLauncher.add_app_launcher_args(parser)
     args = parser.parse_args()
     app = AppLauncher(args).app

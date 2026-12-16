@@ -1,0 +1,6 @@
+run,stable_refs,tip,grasp,push,exit_only,tip_rows
+grasp16,62,8,4,4,0,13 27 30 31 32 61 64 65
+grasp24,62,5,5,0,1,19 31 32 59 61
+grasp32,62,0,0,0,0,
+grasp32repeat,62,0,0,0,0,
+grasp8,62,9,7,2,0,17 19 30 31 59 61 64 67 70

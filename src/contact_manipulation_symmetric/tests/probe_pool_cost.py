@@ -14,6 +14,8 @@ from types import SimpleNamespace
 
 from probe_independent_reset import AppLauncher
 
+ENV_BITS_ATTR = 'physxScene:envIdInBoundsBitCount'
+
 
 def match_four_copy_layouts():
     """Use the same 40-entry sampler in a 50-actor test process, retaining all 50 bodies."""
@@ -111,6 +113,127 @@ def inspect_mustard_support(env, pool, output):
     return len(rows)
 
 
+def measure_mustard_settling(env, pool, output):
+    """Native reset poses and zero actions, without automatic resets for two seconds."""
+    import csv
+    import torch
+    from contact_manipulation_symmetric.config.ur5e.scene import OBJECT_SPECS
+
+    n, device = env.num_envs, env.device
+    dt = env.sim.get_physics_dt()
+    steps = round(2. / dt)
+    counts = env._episode_reset.reset_counts.clone()
+    zero = torch.zeros((n, env.action_manager.total_action_dim), device=device)
+    mustard = torch.tensor([s.asset_name == 'ycb_006_mustard_bottle' for s in OBJECT_SPECS], device=device)
+    rows, slots = torch.where(~pool.parked_mask & mustard[None])
+    if not rows.numel():
+        raise RuntimeError("No active Mustard bottles in the sample. Increase --num_envs.")
+    view = pool.root_physx_view
+    indices = slots*n + rows
+    # Advanced indexing copies the selected rows from PhysX's reused xyzw buffer.
+    transforms = view.get_transforms()
+    poses = [transforms[indices]]
+    all_rows, all_slots = torch.where(~pool.parked_mask)
+    all_ids = all_slots*n + all_rows
+    all_origins = env.scene.env_origins[all_rows]
+    start = transforms[all_ids, :3] - all_origins
+    min_height = start[:, 2].clone()
+    peak_motion = torch.zeros_like(min_height)
+    first_below = torch.where(min_height < 1., 0, -1)
+    shelf = env.scene['shelf'].root_physx_view
+    shelf_start = shelf.get_transforms()[:, :3].clone()
+    shelf_min = shelf_start[:, 2].clone()
+    peak_speed = torch.zeros_like(rows, dtype=poses[0].dtype)
+    # Collect first termination reasons but keep measuring the same scene to 2 s.
+    first = torch.full((n,), -1, device=device, dtype=torch.long)
+    causes = {name: torch.zeros_like(first, dtype=torch.bool) for name in env.termination_manager.active_terms}
+    for step in range(steps):
+        if step % env.cfg.decimation == 0:
+            env.action_manager.process_action(zero)
+        env._sim_step_counter += 1
+        env.action_manager.apply_action()
+        env.scene.write_data_to_sim()
+        env.sim.step(render=False)
+        env.scene.update(dt=dt)
+        transforms = view.get_transforms()
+        poses.append(transforms[indices])
+        position = transforms[all_ids, :3] - all_origins
+        min_height = torch.minimum(min_height, position[:, 2])
+        first_below = torch.where((first_below < 0) & (min_height < 1.), step+1, first_below)
+        peak_motion = torch.maximum(peak_motion, (position[:, :2] - start[:, :2]).norm(dim=-1))
+        shelf_min = torch.minimum(shelf_min, shelf.get_transforms()[:, 2])
+        if (step + 1) % env.cfg.decimation == 0:
+            env.episode_length_buf += 1
+            env.common_step_counter += 1
+            new = env.termination_manager.compute() & (first < 0)
+            for name, values in causes.items():
+                values.logical_or_(new & env.termination_manager.get_term(name))
+            first = torch.where(new, step + 1, first)
+        peak_speed = torch.maximum(peak_speed, view.get_velocities()[indices, :3].norm(dim=-1))
+    assert torch.equal(counts, env._episode_reset.reset_counts)
+    poses = torch.stack(poses)
+    assert torch.isfinite(poses).all() and torch.isfinite(peak_speed).all()
+    # The upright axis of the authored YCB asset is local -Y. atan2 preserves tiny tilts.
+    rotation = poses[..., 3:].double()
+    norm = rotation.norm(dim=-1, keepdim=True)
+    assert (norm - 1.).abs().max() < .001
+    x, y, z, w = (rotation / norm).unbind(-1)
+    horizontal = torch.hypot(2*(w*z-x*y), 2*(x*x+z*z)-1)
+    tilt = torch.rad2deg(torch.atan2(horizontal, -2*(y*z+x*w)))
+    peak, peak_tick = tilt.max(0)
+    delta = (poses[..., :3] - poses[:1, :, :3]) * 1000.
+    xy, dz = delta[..., :2].norm(dim=-1), delta[..., 2]
+    origins = env.scene.env_origins[rows]
+    initial = poses[0, :, :3] - origins
+    lower = initial.new_tensor([g.lower[2] for g in env.spawn_geometries])[slots]
+    mesh_gap = (initial[:, 2] + lower - env.spawn_rules.shelf_top) * 1000.
+    min_z = poses[..., 2].amin(0) - origins[:, 2]
+    dropped = min_z < env.cfg.mdp.object_drop_height
+    scene = env.task_scene_data
+    assert torch.isfinite(min_height).all() and torch.isfinite(peak_motion).all()
+    all_values = dict(
+        env=all_rows, slot=all_slots, seed=env._episode_reset.episode_seeds[all_rows],
+        target_id=scene.target_id[all_rows], blocker_id=scene.blocker_id[all_rows],
+        initial_x_m=start[:, 0], initial_y_m=start[:, 1], initial_z_m=start[:, 2],
+        min_z_m=min_height, final_z_m=position[:, 2], min_dz_mm=(min_height-start[:, 2])*1000.,
+        peak_xy_mm=peak_motion*1000., drop=min_height < env.cfg.mdp.object_drop_height,
+        below_1_m=first_below >= 0, first_below_1_s=torch.where(first_below >= 0, first_below*dt, -1.),
+        shelf_min_dz_mm=(shelf_min-shelf_start[:, 2])[all_rows]*1000.,
+        first_termination_tick=first[all_rows],
+        **{name: flag[all_rows] for name, flag in causes.items()},
+    )
+    values = dict(
+        env=rows, slot=slots, seed=env._episode_reset.episode_seeds[rows],
+        target_id=scene.target_id[rows], blocker_id=scene.blocker_id[rows],
+        initial_x_m=initial[:, 0], initial_y_m=initial[:, 1], initial_z_m=initial[:, 2],
+        qx=poses[0, :, 3], qy=poses[0, :, 4], qz=poses[0, :, 5], qw=poses[0, :, 6],
+        initial_mesh_gap_mm=mesh_gap, initial_tilt_deg=tilt[0],
+        peak_tilt_deg=peak, peak_tilt_s=peak_tick*dt, final_tilt_deg=tilt[-1],
+        peak_xy_mm=xy.amax(0), final_xy_mm=xy[-1], min_dz_mm=dz.amin(0),
+        max_dz_mm=dz.amax(0), final_dz_mm=dz[-1], min_z_m=min_z, peak_speed_m_s=peak_speed,
+        tilt_gt_5=peak > 5., tilt_gt_45=peak > 45., drop=dropped,
+    )
+    for suffix, columns in [('.settle.csv', values), ('.active.csv', all_values)]:
+        with output.with_suffix(suffix).open('x', newline='') as file:
+            writer = csv.DictWriter(file, fieldnames=[*columns, 'asset', 'role'], lineterminator='\n')
+            writer.writeheader()
+            for row in zip(*(v.tolist() for v in columns.values())):
+                r = dict(zip(columns, row))
+                r['asset'] = OBJECT_SPECS[r['slot']].asset_name
+                r['role'] = ('target' if r['slot'] == r['target_id'] else
+                             'blocker' if r['slot'] == r['blocker_id'] else 'neighbor')
+                writer.writerow(r)
+    return dict(bottles=rows.numel(), environments=rows.unique().numel(), steps=steps, dt=dt,
+                first_causes={name: int(flag.sum()) for name, flag in causes.items()},
+                peak_tilt_deg=float(peak.max()), peak_xy_mm=float(xy.max()),
+                min_dz_mm=float(dz.min()), max_dz_mm=float(dz.max()),
+                tilt_gt_5=int((peak > 5.).sum()), tilt_gt_45=int((peak > 45.).sum()),
+                drops=int(dropped.sum()), drop_height_m=env.cfg.mdp.object_drop_height,
+                all_active=all_rows.numel(), all_drops=int(all_values['drop'].sum()),
+                all_below_1_m=int((first_below >= 0).sum()),
+                affected_envs_below_1_m=all_rows[first_below >= 0].unique().numel())
+
+
 class PoolProbe:
     """Intercept only this process's pool, without modifying project task classes."""
 
@@ -126,6 +249,7 @@ class PoolProbe:
         self.buf = torch.zeros_like(self.weights)
         self.torques = torch.zeros_like(self.weights)
         self.active_ids = None
+        self.parked_ids = None
         pool.write_data_to_sim = self.write
         pool.refresh_parking = self.refresh
 
@@ -135,7 +259,7 @@ class PoolProbe:
             self.active_ids = torch.where(~self.pool.parked_mask.T.reshape(-1))[0].to(torch.int32)
         else:
             self.refresh_native(rows, gravity)
-            if self.mode == 'cached':
+            if self.mode in ('cached', 'parked'):
                 self.fill(rows)
 
     def fill(self, rows):
@@ -143,6 +267,9 @@ class PoolProbe:
         perm = p.permanent_wrench_composer
         for buf, value in [(self.buf, perm.composed_force_as_torch), (self.torques, perm.composed_torque_as_torch)]:
             buf.view(p.num_objects, p.num_instances, 3)[:, rows] = value[rows].transpose(0, 1)
+        if self.mode == 'parked':
+            # Keep every actor simulated. Only omit zero-wrench indices on the native write.
+            self.parked_ids = p.parked_mask.T.reshape(-1).nonzero(as_tuple=True)[0].int()
 
     def write(self):
         if self.mode == 'native':
@@ -150,9 +277,9 @@ class PoolProbe:
             return
         if self.pool.instantaneous_wrench_composer.active:
             raise RuntimeError("Unexpected transient object forces during parking probe")
-        if self.mode == 'cached':
+        if self.mode in ('cached', 'parked'):
             self.view.apply_forces_and_torques_at_position(
-                self.buf, self.torques, None, self.ids, False)
+                self.buf, self.torques, None, self.ids if self.mode == 'cached' else self.parked_ids, False)
         elif self.active_ids is not None:
             self.view.apply_forces_and_torques_at_position(
                 self.weights, None, None, self.active_ids, True)
@@ -160,10 +287,14 @@ class PoolProbe:
     def check(self):
         import torch
         p = self.pool
-        if self.mode == 'cached':
+        if self.mode in ('cached', 'parked'):
             c = p.permanent_wrench_composer
             assert torch.equal(self.buf, p.reshape_data_to_view(c.composed_force_as_torch))
             assert torch.equal(self.torques, p.reshape_data_to_view(c.composed_torque_as_torch))
+            if self.mode == 'parked':
+                mask = p.parked_mask.T.reshape(-1)
+                assert torch.equal(self.parked_ids, torch.where(mask)[0].int())
+                assert not self.buf[~mask].any() and not self.torques[~mask].any()
         if self.mode == 'active':
             assert torch.equal(self.active_ids, torch.where(~p.parked_mask.T.reshape(-1))[0].int())
 
@@ -220,6 +351,23 @@ def run(args):
                     rest_offset=0., contact_offset=.005),
                 physics_material=cfg.scene.ground.spawn.physics_material),
             init_state=AssetBaseCfg.InitialStateCfg(pos=(0., 0., -.05)))
+    if args.env_bits is not None:
+        from isaaclab.sim.utils import get_current_stage
+        from pxr import Sdf, Usd
+        spawn_box = cfg.scene.ground.spawn.func
+
+        def spawn_floor_with_bits(*pos, **kw):
+            # The native cloner authors 4 on the root layer after spawning. Use
+            # the stronger session layer before physics attachment, for this probe only.
+            stage = get_current_stage()
+            scene_prim = stage.GetPrimAtPath(cfg.sim.physics_prim_path)
+            if not scene_prim.IsValid():
+                raise RuntimeError(f"Missing physics scene {cfg.sim.physics_prim_path}")
+            with Usd.EditContext(stage, stage.GetSessionLayer()):
+                scene_prim.CreateAttribute(ENV_BITS_ATTR, Sdf.ValueTypeNames.Int).Set(args.env_bits)
+            return spawn_box(*pos, **kw)
+
+        cfg.scene.ground.spawn.func = spawn_floor_with_bits
     if args.extra_static_boxes:
         # Add the same number of per-environment boxes without moving the support surface.
         # Record the pair count to verify that the extra shapes stay out of contact checks.
@@ -263,6 +411,15 @@ def run(args):
     wrapped = gym.make(task, cfg=cfg)
     env = wrapped.unwrapped
     try:
+        stage = env.scene.stage
+        attr = stage.GetPrimAtPath(cfg.sim.physics_prim_path).GetAttribute(ENV_BITS_ATTR)
+        actual_bits = attr.Get() if attr else None
+        log(test='bounds', requested_env_bits=args.env_bits, env_bits=actual_bits,
+            local_floor=args.local_floor)
+        if args.env_bits is not None:
+            if (actual_bits != args.env_bits or stage.GetPrimAtPath('/World/Ground').IsValid()
+                    or not stage.GetPrimAtPath('/World/envs/env_0/SupportFloor').IsValid()):
+                raise RuntimeError(f"Expected local floor and {args.env_bits} bounds bits, got {actual_bits}.")
         pool = env.scene['object_collection']
         view = pool.root_physx_view
         assert cfg.scene.replicate_physics and cfg.independent_scene_resets and cfg.dynamic_parking
@@ -345,6 +502,7 @@ def run(args):
             )
 
         log(test='config', mode=args.mode, dt=cfg.sim.dt, sim_dt=env.sim.get_physics_dt(), gravity=cfg.sim.gravity,
+            env_bits=actual_bits,
             pool_size=pool.num_objects, min_types=cfg.spawn_rules.min_asset_types, match_four=args.match_four,
             creation_s=created-started, first_reset_s=first_reset-created,
             decimation=cfg.decimation, n=n, seed=args.seed, local_floor=args.local_floor, reverse=args.reverse,
@@ -353,6 +511,12 @@ def run(args):
             gpu=torch.cuda.get_device_name(), iteration=args.iteration, count=int(view.count),
             sleeping_disabled=carb.settings.get_settings().get('/physics/disableSleeping'),
             gravity_off=int(view.get_disable_gravities().sum()), initial_active=int(initial_mask.sum()), **mask_summary())
+
+        if args.mustard_settle:
+            settled = measure_mustard_settling(env, pool, args.output)
+            log(test='mustard_settle', **settled)
+            if not args.profile_after_settle or any(settled["first_causes"].values()):
+                return
 
         def audit():
             probe.check()
@@ -382,6 +546,8 @@ def run(args):
                         env_steps_s=count*n/elapsed)
 
         modes = [args.mode] * 2 if args.mode == 'active' or args.native_only else ['native', 'cached']
+        if args.parked_only:
+            modes = ['native', 'parked']
         if args.reverse:
             modes.reverse()
         for length in [1, 7, 24]:
@@ -390,7 +556,7 @@ def run(args):
             for block in range(args.repeats):
                 for part, mode in enumerate(modes if block % 2 == 0 else reversed(modes)):
                     probe.mode = mode
-                    if mode == 'cached':
+                    if mode in ('cached', 'parked'):
                         probe.fill(ids)
                     ordinal = 2*block+part
                     timing = steps(args.steps, forced, ordinal*args.steps)
@@ -403,7 +569,7 @@ def run(args):
         for block in range(args.profiles):
             for mode in (modes if block % 2 == 0 else reversed(modes)):
                 probe.mode = mode
-                if mode == 'cached':
+                if mode in ('cached', 'parked'):
                     probe.fill(ids)
                 timing = [0.]*4
                 for _ in range(12):
@@ -426,6 +592,10 @@ def run(args):
                     ['pool_write_ms','other_write_ms','physics_ms','update_ms'],
                     [v*1000/12 for v in timing])), **audit())
         # Drop one isolated active object per env, rotated to expose any spurious torque.
+        if args.parked_only:
+            probe.mode = 'parked'
+            probe.fill(ids)
+            probe.check()
         active = ~pool.parked_mask
         # Prefer a body with an off-axis COM when possible.
         com = view.get_coms()[:, :3].to(env.device).norm(dim=1).view(pool.num_objects, n).T
@@ -482,10 +652,16 @@ if __name__ == '__main__':
     parser.add_argument('--match-four', action='store_true',
                         help='Match the 40-entry sampler on a 50-actor control using batched CPU workers.')
     parser.add_argument('--native-only', action='store_true', help='Keep the training force path for all blocks.')
-    parser.add_argument('--mustard-hulls', type=int, choices=(1, 4, 8, 32),
+    parser.add_argument('--parked-only', action='store_true',
+                        help='Compare native with cached compensation submitted to parked actors only.')
+    parser.add_argument('--mustard-hulls', type=int, choices=(1, 4, 8, 12, 16, 20, 24, 32),
                         help='Test the mustard collider before cloning, keep its USD mesh intact.')
+    parser.add_argument('--mustard-settle', action='store_true',
+                        help='Instead of timing, record two seconds of bottle stability in .settle.csv.')
     parser.add_argument('--inspect-support', action='store_true',
-                        help='Record 200 ms of mustard/shelf contacts instead of timing throughput.')
+                        help='Record 40 physics steps of mustard/shelf contacts instead of timing throughput.')
+    parser.add_argument('--profile-after-settle', action='store_true',
+                        help='Continue the native timing trial only if the initial 2 s have no termination.')
     offset = parser.add_mutually_exclusive_group()
     offset.add_argument('--spawn-ycb-mm', type=float, choices=(5.0, 20.0),
                         help='Apply the YCB override at spawn and verify the native offsets without a setter.')
@@ -493,6 +669,8 @@ if __name__ == '__main__':
                         help='Test a one-time 5 mm contact offset for the four YCB types.')
     floor = parser.add_mutually_exclusive_group()
     floor.add_argument('--local-floor', action='store_true', help='One static box under each shelf.')
+    parser.add_argument('--env-bits', type=int, choices=(8,),
+                        help='Override GPU broadphase environment bits on the session layer. Requires --local-floor.')
     floor.add_argument('--global-box', action='store_true', help='One static box under the entire grid.')
     parser.add_argument('--extra-static-boxes', action='store_true',
                         help='With --global-box, also add one isolated static box per environment.')
@@ -506,6 +684,14 @@ if __name__ == '__main__':
     parser.add_argument('--output', type=Path, required=True)
     AppLauncher.add_app_launcher_args(parser)
     args = parser.parse_args()
+    if args.profile_after_settle and not (args.mustard_settle and args.native_only):
+        parser.error('--profile-after-settle requires --mustard-settle --native-only.')
+    if args.env_bits is not None and not args.local_floor:
+        parser.error('--env-bits 8 requires --local-floor. A global ground may miss boundary environments.')
+    if args.parked_only and (args.native_only or args.mode == 'active'):
+        parser.error('--parked-only requires native gravity and two comparison modes.')
+    if args.mustard_settle and (args.inspect_support or args.mode == 'active'):
+        parser.error('--mustard-settle requires native gravity and cannot run with --inspect-support.')
     if args.extra_static_boxes and not args.global_box:
         parser.error("--extra-static-boxes requires --global-box.")
     if args.match_four and (args.pool_size != 50 or args.min_types != 5 or args.forced < 2 or args.num_envs < 32):

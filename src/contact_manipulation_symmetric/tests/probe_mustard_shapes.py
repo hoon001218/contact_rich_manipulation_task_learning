@@ -12,7 +12,7 @@ def set_mustard_shape(mesh, limit):
         PhysxSchema.PhysxConvexDecompositionCollisionAPI.Apply(mesh).CreateMaxConvexHullsAttr().Set(limit)
 
 
-def dump(path, output):
+def dump(path, output, limits=(32, 8, 4, 1)):
     import numpy as np
     from pxr import PhysicsSchemaTools, Usd, UsdGeom, UsdPhysics, UsdUtils
     from omni.physx import get_physx_cooking_interface
@@ -21,7 +21,7 @@ def dump(path, output):
     stage = omni.usd.get_context().get_stage()
     UsdGeom.SetStageMetersPerUnit(stage, 1.)
     data = {}
-    for limit in [32, 8, 4, 1]:
+    for limit in limits:
         root = stage.DefinePrim(f"/World/Test_{limit}")
         root.GetReferences().AddReference(path)
         collider, = [p for p in Usd.PrimRange(root) if p.HasAPI(UsdPhysics.CollisionAPI) and p.IsA(UsdGeom.Mesh)]
@@ -63,13 +63,15 @@ def dump(path, output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--usd')
+    parser.add_argument('--limits', nargs='+', type=int, choices=range(1, 33), default=[32, 8, 4, 1])
     parser.add_argument('--output', type=Path, required=True)
     AppLauncher.add_app_launcher_args(parser)
     args = parser.parse_args()
     app = AppLauncher(args).app
     try:
         from contact_manipulation_symmetric.config.ur5e.scene import ASSET_SPECS
-        dump(args.usd or next(s.usd_path for s in ASSET_SPECS if s.name == 'ycb_006_mustard_bottle'), args.output)
+        dump(args.usd or next(s.usd_path for s in ASSET_SPECS if s.name == 'ycb_006_mustard_bottle'),
+             args.output, args.limits)
     except Exception:
         import traceback
         traceback.print_exc()
