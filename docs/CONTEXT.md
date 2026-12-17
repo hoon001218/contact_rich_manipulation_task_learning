@@ -1,6 +1,6 @@
 # 연구와 Isaac Lab 개발 맥락
 
-최종 갱신일 **2026-12-16, Asia/Seoul**.
+최종 갱신일 **2026-12-17, Asia/Seoul**.
 
 밀집 선반에서 Target 접근 공간을 확보하는 비파지 재배치 연구의 목적, 설계가
 바뀐 이유, 현재 구현과 검증 결과, 미결 질문을 유지한다. 새 대화와 개발 작업은
@@ -9,6 +9,24 @@
 연구 기준은 Notion의 [연구 맥락 — 생각의 흐름과 현재 설계](https://app.notion.com/p/3f34968094ee81ca8eb6feb1f700e0f9)
 이다. 해당 페이지의 연구 기준일은 2026-10-08이며, 2026-10-09에 다시 확인했다.
 이 문서는 그 맥락과 이후 이 저장소에서의 개발을 통합한다.
+
+## 2026-12-17 로컬·Base·hg 실험 구분
+
+사용자 설명에 따르면 로컬은 공간 전용 Attention을 끄고 Base는 켜서 비교하려던 것으로 기억한다. 로컬이 반복해서 멈춰 hg에서 Hand action limits 페널티를 켜고 새로 학습했다. Base와 로컬을 동일 설정의 반복으로 분류하지 않는다.
+
+| 컴퓨터 및 런 | 공간 전용 Attention | Hand action limits 페널티 | 근거 |
+|---|---|---|---|
+| 로컬 `2026-12-16_20-30-40`, `2026-12-16_22-18-27` | OFF, 128D | OFF | 두 런의 YAML에서 Actor·Critic 모두 `scene_readout: attention`, `max_spaces: 6`. Clearance/Relocation 30/30, Contact hold 3. 시드는 각각 8029와 6824, `resume: false` |
+| Base `2026-12-16_22-10-41` | ON 추정, 켰다면 192D | OFF | 사용자 기억과 TensorBoard 보상 태그. 실행 옵션 미확인 |
+| hg `2026-12-17_10-31-04` | OFF | ON | 사용자가 공간 전용 Attention을 끈 것을 확인했다. TensorBoard에서 0–6회 모두 `Episode_Reward/hand_action_limits`가 음수다. 가중치와 나머지 실행 인자는 미확인 |
+
+공간 노드 사용과 전용 Attention은 별개다. 로컬과 hg 모두 전용 Attention을 껐다. 나머지 설정이 같다면 두 학습의 공통 회차에서 Hand action limits 페널티의 영향을 비교할 수 있다. 로컬의 서로 다른 두 시드는 개별 학습으로 취급한다.
+
+## 2026-12-17 Base 최신 학습 설정 대조
+
+Base TensorBoard의 Symmetric 직전 런 `2026-12-16_14-49-43`은 22시 08분 26초에 3,446회까지 기록됐다. `261215`의 `eca2f34`는 22시 08분 48초에 커밋되고 로컬 원격 추적 기록상 22시 08분 53초에 푸시됐다. 1분 48초 후에 시작한 Base `2026-12-16_22-10-41`은 이 버전으로 추정한다. 제목은 `clearance_relocation_scale_up`이지만 코드의 Clearance와 Relocation은 30/30, Contact hold는 3이다. 로컬 `2026-12-16_20-30-40`의 저장 diff에 있는 환경 설정 파일 변경 후 Git 객체 `cc62a47`이 이 커밋의 파일과 같다.
+
+12월 17일 10시 37분경 KST에 6,105회까지 확인했다. 36스텝 기준 FPS와 수집·학습 시간으로 역산한 환경 수 중앙값은 2,047.90이다. 실제 로그에서 난이도는 각각 1/3, 배경 물체 증가 진행률은 0.1106, 시간 페널티는 0이다. Hand action limits 페널티 태그는 없다. 커밋 기본값은 100 Hz 물리, decimation 2, 빈 공간 노드 최대 6개와 128D Attention이다. Base 실행 명령과 YAML, Git diff는 확인하지 못했으므로 전용 공간 Attention 활성화 여부와 로컬 수정 여부는 미확정이다.
 
 ## 2026-12-16 서버 A의 접촉량과 종료 성공
 
