@@ -64,7 +64,7 @@ def windows(distance):
     yield 'pre100', slice(-5, None), ''
 
 
-def collect():
+def collect(*, scorer=score, include_full_flex=False):
     stages = read(ROOT / "evaluation_discussion/stage_scene_comparisons.csv")
     prev = read(OLDER / 'archived_alignment_contact.csv')
     pairs = read(HERE / 'contact_pairs.csv')
@@ -110,12 +110,16 @@ def collect():
                 fk_err = np.linalg.norm(local[:, 5:] - stationary[1:, 5:], axis=2)
                 assert fk_err.max() < 1e-5
                 # Use the URDF limits and distal mimic ratio for the four non-thumb fingers.
-                close = np.minimum(.1, np.minimum(1.4381 - j[:, :, 0], (1.476374 - j[:, :, 1])/1.0843)).clip(min=0)
+                limit = np.minimum(1.4381 - j[:, :, 0], (1.476374 - j[:, :, 1])/1.0843).clip(min=0)
+                close = np.minimum(.1, limit)
                 opened = np.minimum(.1, np.minimum(j[:, :, 0], j[:, :, 1]/1.0843)).clip(min=0)
-                scores = dict(actual=score(x, n, c, q, h))
-                for label, delta in [('flex', close), ('open', -opened)]:
+                scores = dict(actual=scorer(x, n, c, q, h))
+                alternatives = [('flex', close), ('open', -opened)]
+                if include_full_flex:
+                    alternatives.append(('closed', limit))
+                for label, delta in alternatives:
                     y, m = flex(x, n, frames, delta[..., None] * [1, 1.0843])
-                    scores[label] = score(y, m, c, q, h)
+                    scores[label] = scorer(y, m, c, q, h)
                 for span, window, ms in windows(D):
                     row = dict(recording=rec, scene=key[1], asset=r['asset'], peak=int(r['peak']), span=span,
                                fk_err_mm=fk_err.max()*1000, ms_before_touch=ms,

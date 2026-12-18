@@ -872,7 +872,7 @@ class RelocationRewardTests(unittest.TestCase):
                     and node.targets[0].id == 'blocker_relocation')
         fields = {keyword.arg: keyword.value for keyword in term.keywords}
         self.assertEqual(ast.unparse(fields['func']), 'mdp.blocker_relocation_distance_improvement')
-        self.assertGreaterEqual(ast.literal_eval(fields['weight']), 0.)
+        self.assertGreater(ast.literal_eval(fields['weight']), 0.)
         params = eval(compile(ast.Expression(fields['params']), str(source), 'eval'), {'math': math})
         self.assertEqual(params, {'reference_speed': 4., 'threshold': .01})
         names = {node.targets[0].id for node in definition.body if isinstance(node, ast.Assign)}
@@ -1414,12 +1414,9 @@ class RewardTests(unittest.TestCase):
         self.assertNotIn('clearance_regression', terms)
         self.assertNotIn('blocker_relocation_regression', terms)
         for name, fn in (('motion_action_rate', 'motion_action_rate'), ('motion_joint_velocity', 'motion_joint_velocity'),
-                         ('shelf_collision', 'shelf_collision')):
+                         ('object_collision', 'object_collision'), ('shelf_collision', 'shelf_collision')):
             self.assertEqual(terms[name][0], fn)
             self.assertLess(terms[name][1], 0.)
-        # The clutter ablation keeps the term registered with zero weight.
-        self.assertEqual(terms['object_collision'][0], 'object_collision')
-        self.assertLessEqual(terms['object_collision'][1], 0.)
         # Research weights/decays are experiment parameters. Check the public
         # function wiring and cost signs without freezing one experiment's values.
         for name, fn in (('clearance', 'clearance_contact_improvement'), ('blocker_distance', 'blocker_distance'),
