@@ -114,8 +114,8 @@ class CurriculumCfg:
 class RewardsCfg:
     """Raw task scores/costs, integrated by the native RewardManager."""
 
-    # Reward contact-weighted improvements only; worsening contributes zero.
-    clearance = RewardTermCfg(func=mdp.clearance_contact_improvement, weight=30.0)
+    # hg experiment C keeps clutter, with both progress rewards disabled (previously 30 each).
+    clearance = RewardTermCfg(func=mdp.clearance_contact_improvement, weight=0.0)
     blocker_distance = RewardTermCfg(
         func=mdp.blocker_distance, weight=5.0, params={"decay": 10.0},
     )
@@ -125,7 +125,7 @@ class RewardsCfg:
                 "exclude_fingertips": True},
     )
     blocker_relocation = RewardTermCfg(
-        func=mdp.blocker_relocation_distance_improvement, weight=30.0,
+        func=mdp.blocker_relocation_distance_improvement, weight=0.0,
         params={"reference_speed": 4.0, "threshold": 0.01},
     )
     blocker_contact_hold = RewardTermCfg(func=BlockerContactHold, weight=3.0)
@@ -148,7 +148,8 @@ class RewardsCfg:
             "angular_velocity_threshold": 0.05,
         },
     )
-    object_collision = RewardTermCfg(func=mdp.object_collision, weight=-0.5)
+    # Restore -0.5 for the Server contact-only baseline. Physical collisions remain enabled.
+    object_collision = RewardTermCfg(func=mdp.object_collision, weight=0.0)
     # Charge raw Hand input only for exceeding the native clipping boundary.
     # hand_action_limits = RewardTermCfg(
     #     func=mdp.hand_action_limits, weight=-0.02,
