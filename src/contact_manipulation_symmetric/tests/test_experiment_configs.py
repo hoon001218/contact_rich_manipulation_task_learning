@@ -204,6 +204,13 @@ class ExperimentConfigurationTests(unittest.TestCase):
         self.assertEqual({key for key, term in freeze(cfg.terminations).items() if term is not None},
                          {"time_out", "object_drop", "shelf_displacement", "target_displacement", "hand_velocity"})
 
+    def test_blocker_rewards_share_pad_weights_by_default(self):
+        cfg = self.baseline_env()
+        self.assertIs(cfg.weight_progress_by_pad, True)
+        self.assertEqual(cfg.blocker_pad_weights, (1.6, 1.4, 1.3, 1.2, 1.) + (1.4, 1.2, 1.) * 4)
+        self.assertEqual((cfg.rewards.blocker_contact_hold.weight, cfg.rewards.clearance.weight,
+                          cfg.rewards.blocker_relocation.weight), (3., 30., 42.))
+
     def test_variants_change_only_their_declared_baseline_fields(self):
         baseline = freeze(self.baseline_env())
         self.assertTrue(baseline["access_region_to_back_wall"])

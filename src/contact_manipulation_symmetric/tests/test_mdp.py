@@ -4387,7 +4387,7 @@ class CudaGraphSwitchTests(unittest.TestCase):
         definition = next(node for node in ast.parse(source.read_text()).body
                           if isinstance(node, ast.ClassDef) and node.name == 'ShelfManipulationEnvCfg')
         names = ('transition_cuda_graph', 'support_cuda_graph', 'robot_start_cuda_graph',
-                 'independent_scene_resets', 'dynamic_parking', 'record_task_diagnostics')
+                 'independent_scene_resets', 'dynamic_parking', 'record_task_diagnostics', 'weight_progress_by_pad')
         defaults = {node.target.id: ast.literal_eval(node.value) for node in definition.body
                     if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
                     and node.target.id in names}
@@ -8988,8 +8988,12 @@ class BlockerContactManagerTests(unittest.TestCase):
         exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), 'exec'), namespace)
         cls.term_type = namespace['BlockerContactHold']
         cls.names = tuple(f'pad_{i}' for i in range(17))
+        cfg = ast.parse((path.parents[1] / 'shelf_manipulation_env_cfg.py').read_text())
+        env_cfg = next(n for n in cfg.body if isinstance(n, ast.ClassDef) and n.name == 'ShelfManipulationEnvCfg')
+        cls.pad_weights = ast.literal_eval(next(n.value for n in env_cfg.body if isinstance(n, ast.AnnAssign)
+                                                and n.target.id == 'blocker_pad_weights'))
 
-    def fixture(self, weight=.4, *, configure=True):
+    def fixture(self, weight=.4, *, configure=True, pad_weights=None):
         canonical_names = self.names
 
         class Sensor:
@@ -9032,6 +9036,7 @@ class BlockerContactManagerTests(unittest.TestCase):
         sensor = Sensor()
         sensor_values = SimpleNamespace(tactile_valid=torch.ones((3, 17), dtype=torch.bool))
         env = SimpleNamespace(num_envs=3, device='cpu', step_dt=.02, common_step_counter=0,
+                              cfg=SimpleNamespace(blocker_pad_weights=pad_weights, weight_progress_by_pad=True),
                               task_scene_data=SimpleNamespace(blocker_id=torch.full((3,), 3)),
                               task_sensor_reader=lambda: sensor_values,
                               scene=Scene(tactile_contact=sensor, object_collection=object()))
@@ -9050,6 +9055,83 @@ class BlockerContactManagerTests(unittest.TestCase):
         sensor.contact(0, 9, 1)  # A non-Blocker contact cannot earn hold reward.
         sensor.contact(1, 16, 3)
         sensor.contact(2, 8, 3)
+
+    def test_pad_credits_follow_sensor_order_and_preserve_raw_counts(self):
+        env, sensor, values, term = self.fixture(weight=3., pad_weights=self.pad_weights)
+        env.cfg.independent_scene_resets = True
+        term.configure_blocker(env.task_scene_data.blocker_id, env_ids=torch.arange(3))
+        env._blocker_progress_contact_binding = (sensor, term.pad_ids)
+        for pad in range(17):
+            sensor.contact(0, pad, 3)
+        for pad in (5, 6, 7):  # Three pads on one finger earn independent credit.
+            sensor.contact(1, pad, 3)
+        for pad in (0, 5, 8):  # Palm and two proximal pads.
+            sensor.contact(2, pad, 3)
+        sensor.contact(2, 1, 2)  # Other object
+        sensor.contact(2, 4, 3)
+        values.tactile_valid[2, 4] = False
+        for step, scale in ((1, .5), (2, 1.)):
+            env.common_step_counter = step
+            expected = scale * torch.tensor([20.9, 3.6, 4.4])
+            torch.testing.assert_close(term(env), expected)
+            torch.testing.assert_close(term(env), expected)
+            torch.testing.assert_close(rewards._progress_contact_factor(env, .01), expected / scale)
+            counts = torch.tensor([17., 3., 3.])
+            torch.testing.assert_close(term.held_count + term.new_count, counts)
+            torch.testing.assert_close(rewards._current_blocker_contact_count(env, .01), counts)
+        term.reset(torch.tensor([2]))
+        torch.testing.assert_close(term(env), torch.tensor([20.9, 3.6, 0.]))
+        sensor.matrix[1].zero_()
+        sensor.contact(1, 5, 3)  # held index root
+        sensor.contact(1, 2, 3)  # new thumb pad
+        env.common_step_counter = 3
+        torch.testing.assert_close(term(env), torch.tensor([20.9, 1.4 + .5 * 1.3, 2.2]))
+        torch.testing.assert_close(rewards._progress_contact_factor(env, .01), torch.tensor([20.9, 2.7, 4.4]))
+
+    def test_progress_uses_full_credits_on_first_touch_and_can_revert_to_counts(self):
+        env, sensor, _, term = self.fixture(weight=3., pad_weights=self.pad_weights)
+        env.cfg.independent_scene_resets = True
+        term.configure_blocker(env.task_scene_data.blocker_id, env_ids=torch.arange(3))
+        env._blocker_progress_contact_binding = (sensor, term.pad_ids)
+        for row, pads in enumerate(((7, 10, 13, 16), (5, 8, 11), (0, 5, 8))):
+            for pad in pads:
+                sensor.contact(row, pad, 3)
+        # One percentage point of clearance and 4 mm approach over 20 ms.
+        state = SimpleNamespace(blocker_overlap=torch.ones(3), clearance_quality=torch.full((3,), .01),
+                                previous_clearance_quality=torch.zeros(3), blocker_center=torch.zeros(3, 3),
+                                previous_blocker_center=torch.zeros(3, 3))
+        state.blocker_center[:, 0] = .004
+        ContactProgressRewardTests.regions(state, SimpleNamespace(center=state.blocker_center))
+        manager = SimpleNamespace(_env=env, _term_names=['clearance', 'relocation', 'hold'],
+            _term_cfgs=[SimpleNamespace(func=rewards.clearance_contact_improvement, weight=30., params={}),
+                        SimpleNamespace(func=rewards.blocker_relocation_distance_improvement, weight=42., params={}),
+                        SimpleNamespace(func=term, weight=3., params={})],
+            _reward_buf=torch.zeros(3), _step_reward=torch.zeros(3, 3),
+            _episode_sums={k: torch.zeros(3) for k in ('clearance', 'relocation', 'hold')})
+        compute = native_reward_compute()
+        with patch.object(task, 'get_task_state', return_value=state):
+            for step, expected in enumerate(([.312, .3276, .3432], [.432, .4536, .4752]), 1):
+                env.common_step_counter = step
+                torch.testing.assert_close(compute(manager, .02), torch.tensor(expected))
+            env.cfg.weight_progress_by_pad = False
+            torch.testing.assert_close(compute(manager, .02), torch.tensor([.432, .396, .408]))
+            env.cfg.weight_progress_by_pad = True
+            del env._blocker_contact_hold
+            del env._blocker_pad_weights
+            manager._term_cfgs[-1].weight = 0.
+            torch.testing.assert_close(compute(manager, .02), torch.tensor([.192, .2016, .2112]))
+
+    def test_individual_pad_weights_and_invalid_settings(self):
+        env, sensor, _, term = self.fixture(pad_weights=self.pad_weights)
+        for pad, weight in enumerate([1.6, 1.4, 1.3, 1.2, 1.] + [1.4, 1.2, 1.] * 4):
+            sensor.matrix.zero_()
+            sensor.contact(0, pad, 3)
+            for scale in (.5, 1.):
+                env.common_step_counter += 1
+                torch.testing.assert_close(term(env), torch.tensor([scale * weight, 0., 0.]))
+        for bad in ([1.] * 16, [-1.] * 17, [math.nan] * 17, [math.inf] * 17):
+            with self.assertRaisesRegex(ValueError, 'pad_weights'):
+                self.fixture(pad_weights=bad)
 
     def test_lazy_registration_and_single_column_native_pad_order_and_step_cache(self):
         env, sensor, _, term = self.fixture(configure=False)

@@ -1,0 +1,169 @@
+<section id="depth-robot-17" lang="ko">
+  <style>
+    #depth-robot-17 {display:grid;gap:12px;container-type:inline-size;word-break:keep-all}
+    #depth-robot-17 .padmap {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;text-align:center}
+    #depth-robot-17 .padmap .palm {grid-column:2/6}
+    #depth-robot-17 .fingers {display:grid;gap:6px;align-content:end}
+    #depth-robot-17 .depth-meters {display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px 12px}
+    #depth-robot-17 .depth-results {display:grid;gap:8px}
+    #depth-robot-17 .padmap div.padcell {display:grid}
+    #depth-robot-17 .depth-main {display:grid;align-items:start;gap:18px}
+    #depth-robot-17 .map-side {display:grid;gap:8px}
+    #depth-robot-17 .depth-leg {display:flex;gap:6px 14px;flex-wrap:wrap}
+    @container (min-width:690px) {#depth-robot-17 .depth-main {grid-template-columns:1fr 1fr}}
+    @container (max-width:316px) {
+      #depth-robot-17 .padmap {grid-template-columns:repeat(3,minmax(0,1fr))}
+      #depth-robot-17 .padmap .palm {grid-column:3;align-self:end}
+    }
+  </style>
+  <h3>Blocker 접촉에 따른 한 스텝 보상</h3>
+  <div class="viz-controls">
+    <label class="form-label">접촉 예시
+      <select class="form-select" id="depth-example">
+        <option value="tips">손끝 4개</option>
+        <option value="middle">안쪽 2번 3개</option>
+        <option value="root">뿌리 1번 3개</option>
+        <option value="palmroot">손바닥과 뿌리 1번 2개</option>
+        <option value="adjacent">검지 1·2번 동시 유지</option>
+        <option value="swap">검지 2번 이탈과 1번 신규 접촉</option>
+        <option value="palm">손바닥만 유지</option>
+        <option value="custom" disabled>직접 선택</option>
+      </select>
+    </label>
+    <label class="form-label">진행 보상 가중치
+      <select class="form-select" id="depth-weights">
+        <option value="42">로컬 E · 30 / 42</option>
+        <option value="30">서버 D · 30 / 30</option>
+      </select>
+    </label>
+  </div>
+  <div class="depth-main">
+    <div class="map-side">
+      <div class="depth-leg text-small"><span>— 미접촉</span><span>● 유지</span><span>＋ 신규</span></div>
+      <div class="padmap" id="depth-pads" role="group" aria-label="손바닥과 다섯 손가락의 패드별 접촉 상태"></div>
+      <div class="text-muted text-small">안쪽 점수 · 엄지 3번부터 1번 순서로 1, 1.125, 1.25<br>검지~소지 2번 1, 1번 1.25 · 손바닥 1.5</div>
+    </div>
+    <div class="depth-results">
+      <label class="form-label" for="depth-clear">Clearance 개선 <span id="depth-c-label" class="tabular-nums"></span>
+        <input class="form-range" id="depth-clear" type="range" min="0" max="5" step="0.1" value="1">
+      </label>
+      <label class="form-label" for="depth-rel">재배치 거리 감소 <span id="depth-r-label" class="tabular-nums"></span>
+        <input class="form-range" id="depth-rel" type="range" min="0" max="20" step="0.5" value="4">
+      </label>
+      <div class="depth-meters tabular-nums"><span id="depth-h"></span><span id="depth-new"></span><strong id="depth-b"></strong></div>
+      <table class="table table-sm tabular-nums text-small" aria-label="세 보상의 기존 및 제안 값">
+        <thead><tr><th>항목</th><th class="text-end">기존</th><th class="text-end">제안</th><th class="text-end">추가</th></tr></thead>
+        <tbody id="depth-scores"></tbody>
+      </table>
+      <div id="depth-note" class="text-small" aria-live="polite"></div>
+    </div>
+  </div>
+</section>
+<script>
+(() => {
+  const root = document.getElementById("depth-robot-17");
+  const get = name => root.querySelector("#depth-" + name);
+  const names = ["엄지", "검지", "중지", "약지", "소지"];
+  const fingers = [[4,3,2,1],[7,6,5],[10,9,8],[13,12,11],[16,15,14]];
+  const weights = [1.5,1.25,1.125,1,0,1.25,1,0,1.25,1,0,1.25,1,0,1.25,1,0];
+  const examples = {tips:[7,10,13,16], middle:[6,9,12], root:[5,8,11], palmroot:[0,5,8], adjacent:[5,6], swap:[5], palm:[0]};
+  const buttons = [], labels = [], speech = [];
+  const example = get("example"), rel = get("rel"), clear = get("clear"), mode = get("weights");
+  let pads = Array(17).fill(0);
+  function setExample(key) {
+    example.value = key;
+    pads = weights.map((_,i) => examples[key].includes(i) ? (key === "swap" ? 2 : 1) : 0);
+  }
+  function addPad(host, id, text, name) {
+    const cell = document.createElement("div");
+    cell.className = id === 0 ? "palm padcell" : "padcell";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "btn btn-block";
+    button.addEventListener("click", () => {
+      pads[id] = (pads[id]+1)%3;
+      example.value = "custom";
+      update(true);
+    });
+    buttons[id] = button;
+    labels[id] = text;
+    speech[id] = name;
+    cell.append(button);
+    host.append(cell);
+  }
+  fingers.forEach((ids,index) => {
+    const column = document.createElement("div");
+    column.className = "fingers";
+    const name = document.createElement("div");
+    name.textContent = names[index];
+    column.append(name);
+    ids.forEach((id,j) => {
+      const label = j === 0 ? "끝" : String(ids.length-j);
+      addPad(column, id, label, names[index] + " " + (j === 0 ? "손끝" : label + "번"));
+    });
+    get("pads").append(column);
+  });
+  addPad(get("pads"), 0, "손바닥", "손바닥");
+  function update(save) {
+    const held = pads.filter(v=>v===1).length, fresh = pads.filter(v=>v===2).length;
+    const b = fingers.reduce((s,f) => s + Math.max(...f.map(i=>pads[i]===1 ? weights[i] : 0)), pads[0]===1 ? weights[0] : 0);
+    buttons.forEach((button,i) => {
+      button.textContent = labels[i] + " " + ["—","●","＋"][pads[i]];
+      button.setAttribute("aria-pressed", String(pads[i]!==0));
+      button.setAttribute("aria-label", speech[i] + " " + ["미접촉","유지","신규"][pads[i]] + ", 다음 상태로 변경");
+    });
+    const c = clear.valueAsNumber, r = rel.valueAsNumber;
+    const w = Number(mode.value);
+    get("c-label").textContent = c.toFixed(1) + " %p";
+    get("r-label").textContent = r.toFixed(1) + " mm";
+    get("h").textContent = "유지 " + held;
+    get("new").textContent = "신규 " + fresh;
+    get("b").textContent = "깊이 B " + b.toFixed(3);
+    function score(bonus) {
+      const n = held + fresh + .5*bonus;
+      const h = .06*(held + .5*fresh + bonus/3);
+      const x = .02*30*n*c/100, y = .02*w*n*r/80;
+      return [h,x,y,h+x+y];
+    }
+    const old = score(0), current = score(b);
+    const table = get("scores");
+    table.replaceChildren();
+    ["접촉 유지","Clearance","Relocation","세 항 합계"].forEach((s,i) => {
+      const row = table.insertRow();
+      row.insertCell().textContent = s;
+      [old[i],current[i],current[i]-old[i]].forEach((v,j)=>{
+        const cell = row.insertCell();
+        cell.className = "text-end";
+        cell.textContent = (j===2 && v>0 ? "+" : "") + v.toFixed(4).replace(/0$/, "");
+      });
+    });
+    get("note").textContent = "20 ms · 손끝 4개 유지 시 합계 " + (.24 + .08*(30*c/100+w*r/80)).toFixed(4);
+    if(save && window.openai?.setWidgetState) {
+      window.openai.setWidgetState({modelContent:{held:speech.filter((_,i)=>pads[i]===1),newPads:speech.filter((_,i)=>pads[i]===2),clearance_pp:c,relocation_mm:r,weight:w},privateContent:{pads:[...pads],c,r,w,key:example.value}}).catch(()=>{});
+    }
+  }
+  function restore(state) {
+    const v = state?.privateContent;
+    if(v && Array.isArray(v.pads) && v.pads.length===17 && v.pads.every(n=>[0,1,2].includes(n)) && [30,42].includes(v.w) && Number.isFinite(v.c) && Number.isFinite(v.r)) {
+      pads = [...v.pads];
+      clear.value = String(v.c);
+      rel.value = String(v.r);
+      mode.value = String(v.w);
+      example.value = Object.hasOwn(examples,v.key) ? v.key : "custom";
+    } else {
+      setExample("middle");
+      clear.value = "1";
+      rel.value = "4";
+      mode.value = "42";
+    }
+    update(false);
+  }
+  example.addEventListener("change",()=>{if (Object.hasOwn(examples,example.value)) {setExample(example.value);update(true);}});
+  [mode, clear, rel].forEach(el=>el.addEventListener("input",()=>update(true)));
+  window.addEventListener("openai:set_globals",event=>{
+    const g = event.detail?.globals;
+    if(g && "widgetState" in g) restore(g.widgetState);
+  });
+  restore(window.openai?.widgetState);
+})();
+</script>

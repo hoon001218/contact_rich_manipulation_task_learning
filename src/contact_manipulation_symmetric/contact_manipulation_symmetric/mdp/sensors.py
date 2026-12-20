@@ -713,7 +713,7 @@ class TaskContactSensor(ContactSensor):
 
 
 class BlockerContactHold(ManagerTermBase):
-    """Native reward term: half credit for new contact, full credit for holding.
+    """Sum each Blocker pad's credit, halved on the first sample of contact.
 
     RewardManager resets the per-pad contact history for each new episode.
     Contact rewards read Blocker-specific forces. The observation reports
@@ -723,6 +723,7 @@ class BlockerContactHold(ManagerTermBase):
     def __init__(self, cfg, env):
         super().__init__(cfg, env)
         from ..config.ur5e.scene import TACTILE_BODY_NAMES
+        from .rewards import _blocker_pad_weights
 
         self.sensor = env.scene["tactile_contact"]
         ids, names = self.sensor.find_bodies(list(TACTILE_BODY_NAMES), preserve_order=True)
@@ -730,6 +731,9 @@ class BlockerContactHold(ManagerTermBase):
             raise RuntimeError("Blocker contact reward requires all 17 canonical tactile pads.")
         with torch.inference_mode(False):
             self.pad_ids = torch.tensor(ids, device=env.device, dtype=torch.long)
+            self._held_credit = _blocker_pad_weights(env)
+            self._new_credit = 0.5 * self._held_credit
+            self._score = torch.zeros(env.num_envs, device=env.device)
             self.previous_contact = torch.zeros((env.num_envs, 17), device=env.device, dtype=torch.bool)
             self.held_count = torch.zeros(env.num_envs, device=env.device)
             self.new_count = torch.zeros(env.num_envs, device=env.device)
@@ -759,6 +763,7 @@ class BlockerContactHold(ManagerTermBase):
         self.previous_contact[rows] = False
         self.held_count[rows] = 0
         self.new_count[rows] = 0
+        self._score[rows] = 0
         # Keep the global timestamp: resetting one row cannot advance another
         # row's contact history or re-read the previous episode's last sample.
 
@@ -779,9 +784,12 @@ class BlockerContactHold(ManagerTermBase):
             )
             self.held_count.copy_(held)
             self.new_count.copy_(new)
+            # Keep unweighted counts for diagnostics. Score before advancing the history.
+            credit = torch.where(self.previous_contact, self._held_credit, self._new_credit)
+            torch.sum(current * credit, dim=-1, out=self._score)
             self.previous_contact.copy_(current)
             self.last_step = env.common_step_counter
-        return self.held_count + 0.5 * self.new_count
+        return self._score
 
 
 def make_tactile_contact_cfg(body_names: tuple[str, ...]) -> ContactSensorCfg:

@@ -1,5 +1,17 @@
 # Contact Manipulation Symmetric
 
+## Blocker 패드별 보상 실험 B (2026-12-20)
+
+[ShelfManipulationEnvCfg.blocker_pad_weights](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py)는
+손바닥 1.6, 엄지 1~4번 1.4/1.3/1.2/1.0, 검지부터 소지까지 각 1~3번 1.4/1.2/1.0 순이다.
+Contact hold(3)는 Blocker에 새로 닿은 패드에 절반, 직전 제어 시점에도 닿았던 패드에 전액을 준다.
+Clearance(30)와 Relocation(42)은 양의 개선량에 현재 접촉한 패드의 가중치 합을 곱한다.
+두 진행 항에는 첫 접촉부터 전액을 반영한다.
+
+기본값 `weight_progress_by_pad=True`로 B를 실행한다. 학습 명령 끝에
+`env.weight_progress_by_pad=False`를 붙이면 A처럼 두 진행 항에 접촉 개수를 곱한다.
+세 항 모두 균등 점수로 되돌리려면 설정 파일의 `blocker_pad_weights`를 `None`으로 둔다.
+
 ## 물체와 초기 빈 공간을 함께 관측하는 A안
 
 학습에서는 [ShelfManipulationEnvCfg.max_spaces](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py) 한 곳으로 Actor와 Critic의 입력 구성을 함께 선택한다. 두 모델의 관측은 같고 가중치는 독립적이다.

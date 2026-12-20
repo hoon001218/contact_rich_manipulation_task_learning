@@ -114,7 +114,7 @@ class CurriculumCfg:
 class RewardsCfg:
     """Raw task scores/costs, integrated by the native RewardManager."""
 
-    # Experiment D rewards contact-weighted progress from the first control step.
+    # Both progress terms use the same current Blocker pad weights as contact hold.
     clearance = RewardTermCfg(func=mdp.clearance_contact_improvement, weight=30.0)
     blocker_distance = RewardTermCfg(
         func=mdp.blocker_distance, weight=5.0, params={"decay": 10.0},
@@ -125,7 +125,7 @@ class RewardsCfg:
                 "exclude_fingertips": True},
     )
     blocker_relocation = RewardTermCfg(
-        func=mdp.blocker_relocation_distance_improvement, weight=30.0,
+        func=mdp.blocker_relocation_distance_improvement, weight=42.0,
         params={"reference_speed": 4.0, "threshold": 0.01},
     )
     blocker_contact_hold = RewardTermCfg(func=BlockerContactHold, weight=3.0)
@@ -217,6 +217,17 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     observations: ObservationsCfg = ObservationsCfg()
     events: EventCfg = EventCfg()
     rewards: RewardsCfg = RewardsCfg()
+    # B weights all three rewards. False restores A (weighted hold, unweighted progress).
+    weight_progress_by_pad: bool = True
+    # TACTILE_BODY_NAMES order, proximal to tip. None restores equal credit for all three.
+    blocker_pad_weights: tuple[float, ...] | None = (
+        1.6,                 # palm
+        1.4, 1.3, 1.2, 1.0,  # thumb
+        1.4, 1.2, 1.0,       # index
+        1.4, 1.2, 1.0,       # middle
+        1.4, 1.2, 1.0,       # ring
+        1.4, 1.2, 1.0,       # little
+    )
     terminations: TerminationsCfg = TerminationsCfg()
     curriculum: CurriculumCfg = CurriculumCfg()
     # Fraction of max_iterations; None keeps the configured Time weight from the start.
@@ -294,7 +305,7 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
             raise ValueError("max_spaces must be 0 (objects only) or 6 (object-space graph).")
         for name in ("transition_cuda_graph", "support_cuda_graph", "robot_start_cuda_graph", "dynamic_parking",
                      "relocation_include_front_corridors", "access_region_to_back_wall", "independent_scene_resets",
-                     "record_task_diagnostics"):
+                     "record_task_diagnostics", "weight_progress_by_pad"):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a boolean.")
         if self.relocation_include_front_corridors and self.spawn_rules.generation_mode != "sequential":

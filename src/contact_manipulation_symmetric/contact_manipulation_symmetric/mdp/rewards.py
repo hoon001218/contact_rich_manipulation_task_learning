@@ -282,8 +282,23 @@ def clearance(env):
     return state.clearance_quality.clamp_min(0.0)
 
 
-def _current_blocker_contact_count(env, threshold):
-    """Count valid pads touching the current Blocker, including new contacts.
+def _blocker_pad_weights(env):
+    """Share static pad weights across rewards, even if contact hold is disabled."""
+    weights = getattr(env, "_blocker_pad_weights", None)
+    if weights is None:
+        values = getattr(env.cfg, "blocker_pad_weights", None)
+        if values is None:
+            values = (1.0,) * 17
+        if len(values) != 17 or any(not math.isfinite(w) or w < 0 for w in values):
+            raise ValueError("blocker_pad_weights must contain 17 finite nonnegative tactile pad weights.")
+        with torch.inference_mode(False):
+            weights = torch.tensor(values, device=env.device, dtype=torch.float32)
+        env._blocker_pad_weights = weights
+    return weights
+
+
+def _current_blocker_contact_count(env, threshold, *, weighted=False):
+    """Sum valid Blocker pad credits, including full credit for new contacts.
 
     Pair-filtered native forces exclude shelf/other-object contacts. Reuse the
     sensor's per-environment force cache independently of the contact-hold
@@ -318,7 +333,14 @@ def _current_blocker_contact_count(env, threshold):
     force = sensor.blocker_force_w.index_select(1, binding[1])
     current = (env.task_sensor_reader().tactile_valid & torch.isfinite(force).all(-1)
                & (torch.linalg.vector_norm(force, dim=-1) > threshold))
+    if weighted:
+        return (current * _blocker_pad_weights(env)).sum(-1).to(force.dtype)
     return current.sum(-1).to(force.dtype)
+
+
+def _progress_contact_factor(env, threshold):
+    weighted = getattr(getattr(env, "cfg", None), "weight_progress_by_pad", False)
+    return _current_blocker_contact_count(env, threshold, weighted=weighted)
 
 
 def _positive_improvement(current, previous):
@@ -357,7 +379,8 @@ def clearance_contact_improvement(env, threshold=0.01):
     The native RewardManager applies a positive weight and dt. The original
     signed function stays available for older reward configurations.
     """
-    return clearance_contact_progress(env, threshold=threshold).clamp_min(0.0)
+    progress = _clearance_quality_change(env).clamp_min(0.0)
+    return _progress_contact_factor(env, threshold) * progress
 
 
 def clearance_regression(env):
@@ -543,9 +566,8 @@ def blocker_relocation_distance_progress(env, reference_speed=4.0, threshold=0.0
 
 def blocker_relocation_distance_improvement(env, reference_speed=4.0, threshold=0.01):
     """Positive normalized approach progress weighted by current contact pads."""
-    return blocker_relocation_distance_progress(
-        env, reference_speed=reference_speed, threshold=threshold,
-    ).clamp_min(0.0)
+    progress = _relocation_distance_change(env, reference_speed).clamp_min(0.0)
+    return _progress_contact_factor(env, threshold) * progress
 
 
 def blocker_relocation_distance_regression(env, reference_speed=4.0):
