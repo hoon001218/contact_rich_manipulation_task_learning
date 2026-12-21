@@ -731,8 +731,10 @@ class BlockerContactHold(ManagerTermBase):
             raise RuntimeError("Blocker contact reward requires all 17 canonical tactile pads.")
         with torch.inference_mode(False):
             self.pad_ids = torch.tensor(ids, device=env.device, dtype=torch.long)
-            self._held_credit = _blocker_pad_weights(env)
-            self._new_credit = 0.5 * self._held_credit
+            self._held_credit = None
+            if getattr(env.cfg, "blocker_pad_weights", None) is not None:
+                self._held_credit = _blocker_pad_weights(env)
+                self._new_credit = 0.5 * self._held_credit
             self._score = torch.zeros(env.num_envs, device=env.device)
             self.previous_contact = torch.zeros((env.num_envs, 17), device=env.device, dtype=torch.bool)
             self.held_count = torch.zeros(env.num_envs, device=env.device)
@@ -784,9 +786,12 @@ class BlockerContactHold(ManagerTermBase):
             )
             self.held_count.copy_(held)
             self.new_count.copy_(new)
-            # Keep unweighted counts for diagnostics. Score before advancing the history.
-            credit = torch.where(self.previous_contact, self._held_credit, self._new_credit)
-            torch.sum(current * credit, dim=-1, out=self._score)
+            if self._held_credit is None:
+                torch.add(held, new, alpha=0.5, out=self._score)
+            else:
+                # Optional legacy experiments supply a separate weight for each pad.
+                credit = torch.where(self.previous_contact, self._held_credit, self._new_credit)
+                torch.sum(current * credit, dim=-1, out=self._score)
             self.previous_contact.copy_(current)
             self.last_step = env.common_step_counter
         return self._score

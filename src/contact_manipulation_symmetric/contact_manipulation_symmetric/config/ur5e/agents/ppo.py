@@ -138,7 +138,7 @@ def _check_critic_before_load(checkpoint, critic, *, inference):
 
 
 def validate_resume_spaces(checkpoint, max_spaces, *, scene_readout=None, scene_frame=None,
-                           observe_fingertip_poses=None):
+                           observe_fingertip_poses=None, robot_history_steps=None):
     """Check scene settings and history width before constructing the environment."""
     saved = _actor_contract(checkpoint)["model_cfg"]
     if saved["max_spaces"] != max_spaces:
@@ -155,6 +155,11 @@ def validate_resume_spaces(checkpoint, max_spaces, *, scene_readout=None, scene_
         raise ValueError(
             f"Resume checkpoint requires env.scene_frame={saved['scene_frame']}, configured {scene_frame}. "
             "Use the saved setting to resume or start a new run to change coordinates."
+        )
+    if robot_history_steps is not None and saved["history_steps"] != robot_history_steps:
+        raise ValueError(
+            f"Resume checkpoint requires env.robot_history_steps={saved['history_steps']}, "
+            f"configured {robot_history_steps}. Use the saved setting to resume or start a new run."
         )
     saved_fingertips = saved["step_features"] != ROBOT_SAMPLE_DIM
     if observe_fingertip_poses is not None and saved_fingertips != observe_fingertip_poses:
@@ -184,6 +189,9 @@ def prepare_inference_checkpoint(agent_cfg, path, *, env_cfg=None):
     step_features = contract["model_cfg"]["step_features"]
     if critic.get("model_cfg", {}).get("step_features", ROBOT_SAMPLE_DIM) != step_features:
         raise ValueError("Checkpoint actor and critic use different robot history widths.")
+    history_steps = contract["model_cfg"]["history_steps"]
+    if critic.get("model_cfg", {}).get("history_steps", 2) != history_steps:
+        raise ValueError("Checkpoint actor and critic use different robot history lengths.")
     agent_cfg.actor.model_cfg = deepcopy(contract["model_cfg"])
     for name in _MODEL_SETTINGS:
         if name not in contract["actor_model"]:
@@ -193,6 +201,7 @@ def prepare_inference_checkpoint(agent_cfg, path, *, env_cfg=None):
         env_cfg.max_spaces = max_spaces
         env_cfg.scene_frame = scene_frame
         env_cfg.observe_fingertip_poses = step_features != ROBOT_SAMPLE_DIM
+        env_cfg.robot_history_steps = history_steps
     if critic["class_name"] == "MLPModel":
         # Configclass serialization uses instance fields. Remove graph-specific
         # kwargs rather than passing them into the old native MLP constructor.

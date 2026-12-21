@@ -879,7 +879,8 @@ class NativeLearningTests(unittest.TestCase):
                        if isinstance(node, ast.AnnAssign) and node.target.id == "model_cfg")
         self.assertEqual(readout.func.id, "ModelCfg")
         self.assertEqual({keyword.arg: ast.literal_eval(keyword.value) for keyword in readout.keywords},
-                         {"scene_readout": "attention", "max_spaces": 6, "scene_frame": "base", "step_features": 101})
+                         {"scene_readout": "attention", "max_spaces": 6, "scene_frame": "base",
+                          "step_features": 101, "history_steps": 1})
         # Scene features keep their ReLU contract; only the native heads use ELU.
         self.assertEqual(actor["hidden_dims"], [256, 128])
         self.assertEqual(actor["activation"], "elu")
@@ -1296,6 +1297,7 @@ class NativeLearningTests(unittest.TestCase):
                     # Native models from before the space graph have no capacity field.
                     saved[group]["_extra_state"]["model_cfg"].pop("max_spaces")
                     saved[group]["_extra_state"]["model_cfg"].pop("scene_frame")
+                    saved[group]["_extra_state"]["model_cfg"].pop("history_steps")
                     if readout == "full":
                         saved[group]["_extra_state"]["model_cfg"].pop("scene_readout")
                 path = Path(directory) / f"{readout}.pt"
@@ -1310,6 +1312,7 @@ class NativeLearningTests(unittest.TestCase):
                 self.assertEqual(env_cfg.max_spaces, 0)
                 self.assertEqual(env_cfg.scene_frame, "eef")
                 self.assertIs(env_cfg.observe_fingertip_poses, False)
+                self.assertEqual(env_cfg.robot_history_steps, 2)
                 with self.assertRaisesRegex(ValueError, "env.scene_frame=eef"):
                     validate_resume_spaces(checkpoint, 0, scene_frame="base")
                 self.assertEqual(agent.actor.model_cfg["max_spaces"], 0)
@@ -1351,6 +1354,24 @@ class NativeLearningTests(unittest.TestCase):
             self.assertTrue(torch.isfinite(new).all())
             self.assertFalse(torch.equal(old, new))
 
+    def test_current_only_ppo_keeps_one_applied_command_and_current_fingertips(self):
+        cfg = ModelCfg(max_spaces=6, scene_readout="attention", scene_frame="base",
+                       step_features=101, history_steps=1)
+        algorithm, env = make_algorithm(runner_config(cfg))
+        obs = env.get_observations()
+        self.assertEqual(obs["policy"].shape, (2, 255))
+        masks = build_policy_masks(obs["policy"], cfg)
+        self.assertEqual(masks.history_valid.shape, (2, 1))
+        self.assertEqual(masks.tactile_valid.shape, (2, 1, 17))
+        for model in (algorithm.actor, algorithm.critic):
+            self.assertEqual(model.mlp[0].in_features, 229)
+            sample = model.get_latent(obs)[:, 128:]
+            torch.testing.assert_close(sample, obs["policy"][:, 154:])
+            torch.testing.assert_close(sample[:, 54:66], obs["policy"][:, 208:220])
+            torch.testing.assert_close(sample[:, 66:], obs["policy"][:, -35:])
+        collect(algorithm, env)
+        algorithm.update()
+
     def test_both_heads_receive_current_and_previous_fingertips_during_ppo(self):
         cfg = ModelCfg(max_spaces=6, scene_readout="attention", scene_frame="base", step_features=101)
         algorithm, env = make_algorithm(runner_config(cfg))
@@ -1368,14 +1389,16 @@ class NativeLearningTests(unittest.TestCase):
     def test_space_checkpoint_syncs_observations_before_playback_and_checks_resume(self):
         for readout in ("attention", "space_attention"):
             for step_features in (66, 101):
-                with self.subTest(readout=readout, step_features=step_features):
-                    self._check_space_checkpoint(readout, step_features)
+                for history_steps in (1, 2):
+                    with self.subTest(readout=readout, step_features=step_features, history_steps=history_steps):
+                        self._check_space_checkpoint(readout, step_features, history_steps)
 
-    def _check_space_checkpoint(self, readout, step_features):
-        model_cfg = ModelCfg(max_spaces=6, scene_readout=readout, scene_frame="base", step_features=step_features)
+    def _check_space_checkpoint(self, readout, step_features, history_steps):
+        model_cfg = ModelCfg(max_spaces=6, scene_readout=readout, scene_frame="base",
+                             step_features=step_features, history_steps=history_steps)
         env = SmallVectorEnv(model_cfg)
         fingertips = step_features == 101
-        self.assertEqual(env.initial.shape[-1], 356 if fingertips else 286)
+        self.assertEqual(env.initial.shape[-1], 154 + history_steps * step_features)
         with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
             source = OnPolicyRunner(env, runner_config(model_cfg), log_dir=None, device="cpu")
             saved = deepcopy(source.alg.save())
@@ -1385,15 +1408,20 @@ class NativeLearningTests(unittest.TestCase):
             current = runner_config(ModelCfg(scene_readout="attention"))
             agent = SimpleNamespace(actor=SimpleNamespace(**current["actor"]),
                                     critic=SimpleNamespace(**current["critic"]))
-            env_cfg = SimpleNamespace(max_spaces=0, scene_frame="eef", observe_fingertip_poses=not fingertips)
+            other_steps = 1 if history_steps == 2 else 2
+            env_cfg = SimpleNamespace(max_spaces=0, scene_frame="eef", observe_fingertip_poses=not fingertips,
+                                      robot_history_steps=other_steps)
             checkpoint = prepare_inference_checkpoint(agent, path, env_cfg=env_cfg)
             self.assertEqual(env_cfg.max_spaces, 6)
             self.assertEqual(env_cfg.scene_frame, "base")
             self.assertIs(env_cfg.observe_fingertip_poses, fingertips)
+            self.assertEqual(env_cfg.robot_history_steps, history_steps)
             self.assertEqual(agent.actor.model_cfg, asdict(model_cfg))
             self.assertEqual(agent.critic.model_cfg, asdict(model_cfg))
             validate_resume_spaces(checkpoint, 6, scene_readout=readout, scene_frame="base",
-                                   observe_fingertip_poses=fingertips)
+                                   observe_fingertip_poses=fingertips, robot_history_steps=history_steps)
+            with self.assertRaisesRegex(ValueError, f"env.robot_history_steps={history_steps}"):
+                validate_resume_spaces(checkpoint, 6, robot_history_steps=other_steps)
             with self.assertRaisesRegex(ValueError, f"env.observe_fingertip_poses={fingertips}"):
                 validate_resume_spaces(checkpoint, 6, observe_fingertip_poses=not fingertips)
             with self.assertRaisesRegex(ValueError, "env.scene_frame=base"):
@@ -1418,7 +1446,11 @@ class NativeLearningTests(unittest.TestCase):
             torch.save(saved, path)
             with self.assertRaisesRegex(ValueError, "history widths"):
                 prepare_inference_checkpoint(agent, path, env_cfg=env_cfg)
-            critic_cfg.update(step_features=step_features, scene_frame="eef")
+            critic_cfg.update(step_features=step_features, history_steps=other_steps)
+            torch.save(saved, path)
+            with self.assertRaisesRegex(ValueError, "history lengths"):
+                prepare_inference_checkpoint(agent, path, env_cfg=env_cfg)
+            critic_cfg.update(history_steps=history_steps, scene_frame="eef")
             torch.save(saved, path)
             with self.assertRaisesRegex(ValueError, "scene frames"):
                 prepare_inference_checkpoint(agent, path, env_cfg=env_cfg)

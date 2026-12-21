@@ -3792,7 +3792,7 @@ def fixture(n=3, *, dtype=torch.float64, success_duration=0.):
                  shelf_top=torch.zeros(n, dtype=dtype), ceiling=torch.ones(n, dtype=dtype),
                  shelf_local_corners=(signs * signs.new_tensor([.3, .5, 1.])
                                       + signs.new_tensor([0., 0., 1.])).expand(n, -1, -1).clone())
-    state = task.TaskState(n, "cpu", cfg, 0.1, dtype=dtype)
+    state = task.TaskState(n, "cpu", cfg, 0.1, dtype=dtype, robot_history_steps=2)
     state.reset(torch.arange(n), batch, **reset, step=0)
     return state, batch, reset
 
@@ -3803,7 +3803,7 @@ def clone_batch(batch, **updates):
     return task.TransitionBatch(**values)
 
 
-def native_fixture(n=3):
+def native_fixture(n=3, *, robot_history_steps=2):
     """Native tensor layout with deliberately independent camera and GT geometry."""
     class Scene(dict):
         pass
@@ -3904,7 +3904,8 @@ def native_fixture(n=3):
     env = types.SimpleNamespace(
         # This synthetic shelf is at world Z=0; the real task uses Z=1.05 m.
         # Keep the same 5 cm object-origin clearance over this fixture's floor.
-        num_envs=n, device="cpu", cfg=types.SimpleNamespace(mdp=task.MdpCfg(object_drop_height=0.), actions=SimpleNamespace(
+        num_envs=n, device="cpu", cfg=types.SimpleNamespace(robot_history_steps=robot_history_steps,
+            mdp=task.MdpCfg(object_drop_height=0.), actions=SimpleNamespace(
             arm_action=SimpleNamespace(joint_names=arm_names, body_name="tcp", wrench_scale=(10., 10., 10., 1., 1., 1.)),
             hand_action=SimpleNamespace(joint_names=hand_names, scale=.5, rescale_to_limits=True))), step_dt=.1,
         common_step_counter=0, scene=scene, sim=types.SimpleNamespace(cfg=types.SimpleNamespace(gravity=(0., 0., -10.))),
@@ -4392,7 +4393,8 @@ class CudaGraphSwitchTests(unittest.TestCase):
         defaults = {node.target.id: ast.literal_eval(node.value) for node in definition.body
                     if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
                     and node.target.id in names}
-        self.assertEqual(defaults, dict.fromkeys(names, True) | {"record_task_diagnostics": False})
+        self.assertEqual(defaults, dict.fromkeys(names, True) | {"record_task_diagnostics": False,
+                                                                 "weight_progress_by_pad": False})
         # Execute the actual complete post-init without importing Kit classes.
         method = next(node for node in definition.body
                       if isinstance(node, ast.FunctionDef) and node.name == '__post_init__')
@@ -4401,6 +4403,7 @@ class CudaGraphSwitchTests(unittest.TestCase):
                      str(source), 'exec'), namespace)
         def config(**updates):
             return SimpleNamespace(**(dict(defaults, actor_vision_update_interval=0, decimation=4, max_spaces=6,
+                robot_history_steps=1,
                 scene_frame='base', relocation_include_front_corridors=False, access_region_to_back_wall=False,
                 spawn_rules=SimpleNamespace(generation_mode='sequential'),
                 sim=SimpleNamespace(physx=SimpleNamespace()), viewer=SimpleNamespace()) | updates))
@@ -4409,6 +4412,10 @@ class CudaGraphSwitchTests(unittest.TestCase):
         namespace['__post_init__'](config(scene_frame='eef'))
         with self.assertRaisesRegex(ValueError, 'scene_frame'):
             namespace['__post_init__'](config(scene_frame='world'))
+        namespace['__post_init__'](config(robot_history_steps=2))
+        for invalid in (0, 3, 1.0, True):
+            with self.assertRaisesRegex(ValueError, 'robot_history_steps'):
+                namespace['__post_init__'](config(robot_history_steps=invalid))
         for name in names:
             for invalid in (0, 1, None, 'false'):
                 with self.subTest(name=name, value=invalid), self.assertRaisesRegex(ValueError, name):
@@ -5065,9 +5072,9 @@ class NativeAdapterTests(unittest.TestCase):
             np.testing.assert_allclose(result[i], np.c_[expected, expected_q], atol=1.e-12)
 
     def test_fingertip_history_reset_rollout_and_terminal_rows(self):
-        for frame, spaces in (("base", 6), ("eef", 0)):
-            with self.subTest(frame=frame):
-                env, action, _ = native_fixture()
+        for steps, (frame, spaces) in product((1, 2), (("base", 6), ("eef", 0))):
+            with self.subTest(frame=frame, steps=steps):
+                env, action, _ = native_fixture(robot_history_steps=steps)
                 env.cfg.observe_fingertip_poses = True
                 env.cfg.scene_frame, env.cfg.max_spaces = frame, spaces
                 if spaces:
@@ -5079,7 +5086,8 @@ class NativeAdapterTests(unittest.TestCase):
                 data.body_link_quat_w = torch.cat((data.body_link_quat_w, -identity(3, 5).float()), 1)
                 offsets = torch.arange(15).reshape(5, 3) * .001
                 width = 100 + 9 * spaces
-                self.assertEqual(obs.policy_observation(env).shape, (3, width + 202))
+                self.assertEqual(obs.policy_observation(env).shape, (3, width + steps * 101))
+                self.assertEqual(env._contact_mdp.history.shape, (3, steps, 101))
                 with patch.object(task, "_bind_fingertips", return_value=(torch.arange(4, 9), offsets)):
                     task.reset_task(env)
                 first = obs.current_robot_sample(env).clone()
@@ -5096,11 +5104,24 @@ class NativeAdapterTests(unittest.TestCase):
                 env.common_step_counter += 1
                 terminal = obs.policy_observation(env).clone()
                 torch.testing.assert_close(obs.critic_observation(env), terminal)
-                torch.testing.assert_close(obs.previous_robot_sample(env), first)
+                torch.testing.assert_close(obs.previous_robot_sample(env), first if steps == 2 else first[:, :0])
                 now = obs.current_robot_sample(env)
                 torch.testing.assert_close(now[:, 66::7], tips[..., 0] + .012)
                 torch.testing.assert_close(now[:, 54:66], action.normalized_actions)
                 torch.testing.assert_close(terminal[:, width:width + 101], now)
+                torch.testing.assert_close(obs.robot_observation(env), terminal[:, width:])
+
+                # At the next policy decision only the newest accepted action
+                # belongs to the current sample, even when the raw action clips.
+                action.normalized_actions[:] = torch.linspace(-3., 3., 12)
+                env.common_step_counter += 1
+                last = obs.current_robot_sample(env)
+                limits = env._contact_mdp.bindings.action_limits
+                torch.testing.assert_close(last[:, 54:66], action.normalized_actions.clamp(-limits, limits))
+                terminal = obs.policy_observation(env).clone()
+                robot = last if steps == 1 else torch.cat((last, now), dim=1)
+                torch.testing.assert_close(terminal, torch.cat((obs.initial_scene_geometry(env), robot), dim=1))
+                torch.testing.assert_close(terminal, obs.critic_observation(env))
 
                 ids = torch.tensor([2, 0])
                 data.body_link_pos_w[ids, 4:, 2] += .023
@@ -5108,6 +5129,7 @@ class NativeAdapterTests(unittest.TestCase):
                 torch.testing.assert_close(env.extras["terminal_observation"], terminal)
                 torch.testing.assert_close(obs.policy_observation(env)[1], terminal[1])
                 self.assertEqual(obs.previous_robot_sample(env)[ids].count_nonzero(), 0)
+                self.assertEqual(obs.current_robot_sample(env)[ids, 54:66].count_nonzero(), 0)
                 torch.testing.assert_close(obs.current_robot_sample(env)[ids, 68::7], tips[ids, :, 2] + .023)
 
     def test_blocker_center_reuses_corrected_local_geometry_and_partial_reset_updates_only_selected_rows(self):
@@ -5700,7 +5722,7 @@ class NativeAdapterTests(unittest.TestCase):
                                      and isinstance(term.value.func, ast.Name)
                                      and term.value.func.id == 'ObservationTermCfg'
                                      for keyword in term.value.keywords if keyword.arg == 'func']
-        self.assertEqual(functions['PolicyCfg'], ['initial_scene_geometry', 'current_robot_sample', 'previous_robot_sample'])
+        self.assertEqual(functions['PolicyCfg'], ['initial_scene_geometry', 'robot_observation'])
         self.assertEqual(functions['CriticCfg'], functions['PolicyCfg'])
         env, _, _ = native_fixture()
         task.reset_task(env)
@@ -9127,10 +9149,8 @@ class BlockerContactManagerTests(unittest.TestCase):
         exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), 'exec'), namespace)
         cls.term_type = namespace['BlockerContactHold']
         cls.names = tuple(f'pad_{i}' for i in range(17))
-        cfg = ast.parse((path.parents[1] / 'shelf_manipulation_env_cfg.py').read_text())
-        env_cfg = next(n for n in cfg.body if isinstance(n, ast.ClassDef) and n.name == 'ShelfManipulationEnvCfg')
-        cls.pad_weights = ast.literal_eval(next(n.value for n in env_cfg.body if isinstance(n, ast.AnnAssign)
-                                                and n.target.id == 'blocker_pad_weights'))
+        # Preserve the prior weighted experiment as an explicit test input.
+        cls.pad_weights = (1.6, 1.4, 1.3, 1.2, 1.) + (1.4, 1.2, 1.) * 4
 
     def fixture(self, weight=.4, *, configure=True, pad_weights=None):
         canonical_names = self.names
@@ -9194,6 +9214,25 @@ class BlockerContactManagerTests(unittest.TestCase):
         sensor.contact(0, 9, 1)  # A non-Blocker contact cannot earn hold reward.
         sensor.contact(1, 16, 3)
         sensor.contact(2, 8, 3)
+
+    def test_uniform_hold_and_progress_treat_all_17_pads_equally(self):
+        env, sensor, _, term = self.fixture(weight=3.)
+        env.cfg.weight_progress_by_pad = False
+        env.cfg.independent_scene_resets = True
+        term.configure_blocker(env.task_scene_data.blocker_id, env_ids=torch.arange(3))
+        env._blocker_progress_contact_binding = (sensor, term.pad_ids)
+        for pad in range(17):
+            sensor.matrix.zero_()
+            sensor.contact(0, pad, 3)
+            sensor.contact(1, (pad + 1) % 17, 3)
+            sensor.contact(1, pad, 3)
+            term.reset()
+            for scale in (.5, 1.):
+                env.common_step_counter += 1
+                counts = torch.tensor([1., 2., 0.])
+                torch.testing.assert_close(term(env), scale * counts)
+                torch.testing.assert_close(rewards._progress_contact_factor(env, .01), counts)
+        self.assertFalse(hasattr(env, '_blocker_pad_weights'))
 
     def test_pad_credits_follow_sensor_order_and_preserve_raw_counts(self):
         env, sensor, values, term = self.fixture(weight=3., pad_weights=self.pad_weights)

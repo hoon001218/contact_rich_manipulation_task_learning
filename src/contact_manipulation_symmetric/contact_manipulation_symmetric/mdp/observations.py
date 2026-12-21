@@ -2,8 +2,8 @@
 
 Actor camera geometry is held in robot-base coordinates between scheduled ray
 updates. The optional EEF representation follows the measured F/T sensor pose.
-Slots 0/1 are target/blocker. History
-contains the current and previous sample, newest first. The critic receives exactly
+Slots 0/1 are target/blocker. Each current sample includes the last accepted
+action. Legacy runs also include the previous sample. The critic receives exactly
 the same cached visible geometry and history as the actor. Quaternion math and
 the original EEF/OBB fields use WXYZ. Only the appended fingertip poses use XYZW.
 """
@@ -21,7 +21,7 @@ __all__ = [
     "pack_policy_observation",
     "dynamic_sample", "calibrate_wrench", "self_motion_wrench", "wrench_action_limits", "action_input_limits",
     "policy_observation", "initial_scene_geometry", "critic_observation", "critic_scene_geometry",
-    "current_robot_sample", "previous_robot_sample",
+    "robot_observation", "current_robot_sample", "previous_robot_sample",
     "quat_apply", "quat_conjugate", "quat_mul",
 ]
 
@@ -190,9 +190,9 @@ def pack_policy_observation(
     """Pack objects and optional spaces in one common frame, then newest-first robot history."""
     if geometry.ndim != 3 or geometry.shape[-1] != 10:
         raise ValueError("Geometry must have shape [N, M, 10].")
-    if (history.ndim != 3 or history.shape[:2] != (geometry.shape[0], 2)
+    if (history.ndim != 3 or history.shape[0] != geometry.shape[0] or history.shape[1] not in (1, 2)
             or history.shape[-1] not in (ROBOT_SAMPLE_DIM, ROBOT_SAMPLE_DIM + FINGERTIP_POSE_DIM)):
-        raise ValueError("History must contain current and previous samples with shape [N, 2, 66 or 101].")
+        raise ValueError("Expected current or current and previous robot samples with 66 or 101 values each.")
     parts = [geometry.flatten(1)]
     if spaces is not None:
         if spaces.shape != (geometry.shape[0], 6, 9):
@@ -308,7 +308,7 @@ def policy_observation(env, *, refresh_vision=True) -> torch.Tensor:
 def initial_scene_geometry(env) -> torch.Tensor:
     """Observed OBBs and optional initial spaces in the configured scene frame."""
     observation = policy_observation(env)
-    return observation[:, :-2 * env._contact_mdp.history.shape[-1]]
+    return observation[:, :-env._contact_mdp.robot_observation_dim]
 
 
 def critic_observation(env) -> torch.Tensor:
@@ -321,14 +321,19 @@ def critic_scene_geometry(env) -> torch.Tensor:
     return initial_scene_geometry(env)
 
 
+def robot_observation(env) -> torch.Tensor:
+    """Current state and last action, with a second sample only for two-step models."""
+    observation = policy_observation(env, refresh_vision=False)
+    return observation[:, -env._contact_mdp.robot_observation_dim:]
+
+
 def current_robot_sample(env) -> torch.Tensor:
     """Current robot, SI-200-8 F/T reaction, tactile and action measurements."""
-    observation = policy_observation(env, refresh_vision=False)
-    width = env._contact_mdp.history.shape[-1]
-    return observation[:, -2 * width:-width]
+    samples = robot_observation(env)
+    return samples[:, :env._contact_mdp.history.shape[-1]]
 
 
 def previous_robot_sample(env) -> torch.Tensor:
-    """Previous completed sample, zeroed for rows beginning a new episode."""
-    observation = policy_observation(env, refresh_vision=False)
-    return observation[:, -env._contact_mdp.history.shape[-1]:]
+    """Legacy second sample, empty when only the current measurement is stored."""
+    samples = robot_observation(env)
+    return samples[:, env._contact_mdp.history.shape[-1]:]

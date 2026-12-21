@@ -10,6 +10,30 @@
 이다. 해당 페이지의 연구 기준일은 2026-10-08이며, 2026-10-09에 다시 확인했다.
 이 문서는 그 맥락과 이후 이 저장소에서의 개발을 통합한다.
 
+## 2026-12-21 17개 패드의 점수 통일
+
+Symmetric의 [패드 설정](../src/contact_manipulation_symmetric/contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L219)을 `weight_progress_by_pad=False`, `blocker_pad_weights=None`으로 설정했다. 새 환경에서는 Contact hold가 패드별 가중치 계산을 생략하고 유지 접촉 수에 신규 접촉 수의 절반을 더한다. Clearance와 Relocation은 현재 접촉 개수를 사용한다. 세 항의 weight는 각각 3, 30, 42로 유지했다. 이미 시작된 런은 초기화 당시 설정을 사용한다.
+
+[관측 길이](../src/contact_manipulation_symmetric/contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L266)는 `robot_history_steps=1`이 기본이다. 1은 현재 상태와 직전 적용 행동, 2는 여기에 한 시점 전 샘플을 추가한다. Actor·Critic에 함께 적용된다. 17개 패드를 차례로 접촉시킨 CPU 테스트와 Symmetric 전체 테스트에서 821개 통과, 40개 건너뜀. GPU 학습은 새로 실행하지 않았다.
+
+## 2026-12-21 18시 45분 KST 이후 패드 보상 설정 정정
+
+사용자는 패드 차등 보상에서도 손을 편 채 조작하는 경향을 관찰해 Server와 Local의 차등 보상을 껐다고 설명했다. TensorBoard의 최신 Server는 `2026-12-21_18-45-40`, hg는 `2026-12-21_15-09-00`이다. 아래 18시 43분 표본과 Server·Local의 런이 바뀌었다.
+
+Local `2026-12-21_18-45-31`의 저장된 `params/env.yaml`은 `weight_progress_by_pad=false`이고 `blocker_pad_weights`에는 1.0~1.6의 값이 남아 있다. [진행 보상](../src/contact_manipulation_symmetric/contact_manipulation_symmetric/mdp/rewards.py#L341)은 패드 개수를 쓰며 [Contact hold](../src/contact_manipulation_symmetric/contact_manipulation_symmetric/mdp/sensors.py#L734)는 패드별 차등 점수를 유지한다. 세 항 모두 균등화하려면 `blocker_pad_weights=None`으로 둔다. Server도 같은 변경만 했다면 Local과 동일하다. 원격 실행 YAML은 미확인이다. hg는 사용자가 패드별 균등 점수로 설명한 런으로 유지하되 Contact hold까지 동일한 방식인지 비교 전에 확인한다.
+
+## 2026-12-21 18시 43분 KST 장비별 학습 설정 대조
+
+[Server](http://192.168.0.36:6006/)의 최신 런은 `2026-12-21_18-35-28`, [hg](http://192.168.0.3:6006/)는 `2026-12-21_15-09-00`이다. 연속 조회에서 마지막 기록이 각각 7→8회와 1,268→1,273회로 증가했다. 두 런 모두 Object collision 비용이 기록됐고 Hand action limits 보상 태그는 없었다. FPS와 iteration 소요 시간으로 추정한 수집량은 36스텝 기준 약 2,048환경과 일치했다.
+
+사용자 설명과 실행 직전 커밋에 따르면 Server는 `cacb676`의 손끝 포함 두 스텝 356D와 패드별 차등 보상, hg는 `c35a6a6`에서 패드별 점수를 균등하게 한 손끝 자세 미포함 두 스텝 286D다. 원격 실행 YAML은 확인하지 못했다. 로컬 `2026-12-21_18-40-43`의 저장된 환경·모델 설정은 Base 기준, 손끝 포함 한 스텝 255D, 패드별 차등 보상, 128D 장면 출력이다. 관측 이력 효과는 Server와 로컬에서 비교하고 hg와의 비교에서는 손끝 관측과 보상 방식이 함께 달라지는 점을 고려한다.
+
+## 2026-12-21 Symmetric에서 현재 상태와 직전 행동만 관측
+
+서버에서는 `cacb676`의 손끝 포함 356D 버전으로 학습을 시작했다. 이와 비교할 새 학습은 [`robot_history_steps=1`](../src/contact_manipulation_symmetric/contact_manipulation_symmetric/shelf_manipulation_env_cfg.py)을 기본값으로 사용한다. Actor와 Critic 모두 장면 154D, 현재 로봇·센서 상태 89D, 마지막으로 적용한 팔과 손의 행동 12D를 받아 총 255D다. 현재 상태에는 관절 위치·속도 24D, EEF 자세 7D, F/T 6D, 촉각 17D, 손끝 자세 35D가 들어간다. 기존 101D 샘플 내 행동 위치는 `54:66`이며 리셋한 환경은 0으로 시작한다. 이전 샘플을 별도 저장하거나 정책에 전달하지 않는다. 보상과 종료에 필요한 내부 상태 및 PPO 하이퍼파라미터는 유지했다.
+
+현재 설정은 새 학습으로 시작한다. 서버의 356D 버전은 `env.robot_history_steps=2`로 재개할 수 있다. 두 재생 스크립트는 체크포인트에 따라 관측 길이를 자동으로 복원한다. CPU 테스트 820개가 통과했고 40개는 건너뛰었다. 서로 다른 명령을 연속 적용한 뒤 마지막 명령만 남는지, 부분 리셋, 종료 시점 관측, PPO 업데이트와 체크포인트 복원을 검사했다. GPU 시뮬레이션과 학습 결과 비교는 아직 진행하지 않았다.
+
 ## 2026-12-21 Symmetric에 현재·직전 손끝 자세 추가
 
 새 학습의 [`observe_fingertip_poses`](../src/contact_manipulation_symmetric/contact_manipulation_symmetric/shelf_manipulation_env_cfg.py)는 기본적으로 켜져 있다. Actor와 Critic 모두 기존 스텝당 66개 값 뒤에 엄지 4번, 검지·중지·약지·소지 각 3번 패드의 자세 35개 값을 받는다. [손끝 위치](../src/contact_manipulation_symmetric/contact_manipulation_symmetric/mdp/observations.py)는 보상과 같은 표면 대표점(m)이고 방향은 패드 링크의 회전이다. 로봇 Base 기준 `x,y,z,qx,qy,qz,qw` 순이며 `qw ≥ 0`으로 통일한다. EEF와 OBB는 기존 WXYZ를 유지한다.

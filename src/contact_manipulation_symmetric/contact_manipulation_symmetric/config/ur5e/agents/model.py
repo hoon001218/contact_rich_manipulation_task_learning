@@ -1,9 +1,9 @@
-"""Independent scene graph models with current/previous sensor history.
+"""Independent scene graph models with current robot state and optional history.
 
 This module deliberately has no Isaac Sim imports. Both models receive the same
 cached camera geometry, without privileged current ground-truth object inputs.
-Both reserve target/blocker slots 0/1
-and receive the same current/previous robot and sensor samples. Each forward
+Both reserve target/blocker slots 0/1 and receive the same robot measurements
+and last applied action. Older models also use the previous sample. Each forward
 derives masks from its own current observation before passing observation and
 masks separately to the model; scene embeddings are not cached between calls.
 Masks control padding, sensor filtering, and role selection; they are not learned features.
@@ -102,7 +102,8 @@ class ModelCfg:
     observation_layout: str = "fixed_roles_v1"
     activation: str = "relu"  # Checkpoint metadata includes parameter-free activations.
     max_objects: int = 10  # Policy capacity stays fixed when physical scene count changes.
-    # Newest first: the current sample and the immediately preceding sample.
+    # Preserve the old checkpoint default. The training preset uses only the
+    # current sample, which already includes the last applied command.
     history_steps: int = 2
     action_dim: int = 12  # Sensor-frame arm wrench(6), hand joint position(6).
     node_features: int = 10
@@ -134,8 +135,8 @@ class ModelCfg:
         )
         if any(type(value) is not int or value <= 0 for value in dimensions):
             raise ValueError("All model dimensions must be positive integers.")
-        if self.history_steps != 2 or self.action_dim != 12:
-            raise ValueError("The MDP contract requires current/previous history (2) and 12 action channels.")
+        if self.history_steps not in (1, 2) or self.action_dim != 12:
+            raise ValueError("The MDP contract requires one or two robot samples and 12 action channels.")
         if self.max_objects < 2:
             raise ValueError("At least two object slots are required for target and blocker.")
         if type(self.max_spaces) is not int or self.max_spaces not in (0, 6):
@@ -307,7 +308,7 @@ class SceneGraphEncoder(nn.Module):
 
 
 class ContactManipulationEncoder(nn.Module):
-    """Scene features concatenated with the current and previous robot sample."""
+    """Scene features concatenated with the configured robot samples."""
 
     def __init__(self, cfg: ModelCfg | None = None):
         super().__init__()
@@ -334,7 +335,9 @@ class ContactManipulationEncoder(nn.Module):
         _, values = self._split(observation)
         if history is not None:
             if history.shape != (*leading, self.cfg.history_steps * self.cfg.step_features):
-                raise ValueError(f"Normalized history must preserve the two {self.cfg.step_features}D samples.")
+                raise ValueError(
+                    f"Normalized history must preserve {self.cfg.history_steps} x {self.cfg.step_features} values."
+                )
             values = history.reshape(-1, self.cfg.history_steps, self.cfg.step_features)
         tactile_valid = masks.tactile_valid.reshape(-1, self.cfg.history_steps, 17)
         values = torch.cat((values[..., :37],
@@ -369,7 +372,7 @@ class ContactManipulationEncoder(nn.Module):
                                        masks.space_valid.reshape(-1, self.cfg.max_spaces))
         else:
             scene = self.scene_encoder(*graph_inputs)
-        # Preserve both samples in current/previous order.
+        # Flatten the observed samples in newest-first order.
         values = self.history_input(observation, masks=masks, history=history).reshape(scene.shape[0], -1)
         return torch.cat((scene, values), dim=-1).reshape(*leading, self.cfg.scene_dim + values.shape[-1])
 

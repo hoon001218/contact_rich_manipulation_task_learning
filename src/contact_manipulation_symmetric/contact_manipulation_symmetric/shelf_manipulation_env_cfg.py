@@ -48,15 +48,14 @@ class ActionsCfg:
 
 @configclass
 class ObservationsCfg:
-    """Identical 356D observations by default, or 302D with object-only geometry."""
+    """Identical 255D observations by default, or 201D with object-only geometry."""
 
     @configclass
     class PolicyCfg(ObservationGroupCfg):
-        """Objects and optional spaces, then current and previous 101D samples (legacy 66D)."""
+        """Visible scene and current measurements, including the last accepted action."""
 
         initial_scene = ObservationTermCfg(func=mdp.initial_scene_geometry)
-        current = ObservationTermCfg(func=mdp.current_robot_sample)
-        previous = ObservationTermCfg(func=mdp.previous_robot_sample)
+        robot = ObservationTermCfg(func=mdp.robot_observation)
 
         def __post_init__(self):
             self.enable_corruption = False
@@ -66,11 +65,10 @@ class ObservationsCfg:
 
     @configclass
     class CriticCfg(ObservationGroupCfg):
-        """The Actor's cached visible geometry and the same current/previous samples."""
+        """Use the Actor's cached scene and robot measurements."""
 
         current_scene = ObservationTermCfg(func=mdp.initial_scene_geometry)
-        current = ObservationTermCfg(func=mdp.current_robot_sample)
-        previous = ObservationTermCfg(func=mdp.previous_robot_sample)
+        robot = ObservationTermCfg(func=mdp.robot_observation)
 
         def __post_init__(self):
             self.enable_corruption = False
@@ -114,7 +112,7 @@ class CurriculumCfg:
 class RewardsCfg:
     """Raw task scores/costs, integrated by the native RewardManager."""
 
-    # Both progress terms use the same current Blocker pad weights as contact hold.
+    # Both progress terms count the currently contacting Blocker pads.
     clearance = RewardTermCfg(func=mdp.clearance_contact_improvement, weight=30.0)
     blocker_distance = RewardTermCfg(
         func=mdp.blocker_distance, weight=5.0, params={"decay": 10.0},
@@ -217,17 +215,9 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     observations: ObservationsCfg = ObservationsCfg()
     events: EventCfg = EventCfg()
     rewards: RewardsCfg = RewardsCfg()
-    # B weights all three rewards. False restores A (weighted hold, unweighted progress).
-    weight_progress_by_pad: bool = True
-    # TACTILE_BODY_NAMES order, proximal to tip. None restores equal credit for all three.
-    blocker_pad_weights: tuple[float, ...] | None = (
-        1.6,                 # palm
-        1.4, 1.3, 1.2, 1.0,  # thumb
-        1.4, 1.2, 1.0,       # index
-        1.4, 1.2, 1.0,       # middle
-        1.4, 1.2, 1.0,       # ring
-        1.4, 1.2, 1.0,       # little
-    )
+    # Uniform credit across all 17 pads for hold, clearance and relocation.
+    weight_progress_by_pad: bool = False
+    blocker_pad_weights: tuple[float, ...] | None = None
     terminations: TerminationsCfg = TerminationsCfg()
     curriculum: CurriculumCfg = CurriculumCfg()
     # Fraction of max_iterations; None keeps the configured Time weight from the start.
@@ -272,7 +262,9 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     # Experiment A: both object OBBs and free spaces use robot-base coordinates.
     # Set env.scene_frame=eef for the previous F/T sensor-relative observations.
     scene_frame: str = "base"
-    # Append five base-frame fingertip pad poses to both robot samples.
+    # One current sample includes the last accepted 12D action. Use 2 for previous runs.
+    robot_history_steps: int = 1
+    # Append five base-frame fingertip pad poses to each robot sample.
     # Set env.observe_fingertip_poses=False to reproduce the original 66D samples.
     observe_fingertip_poses: bool = True
     # 10 observed OBBs + 6 initial spaces. Set to 0 for the object-only graph.
@@ -308,6 +300,8 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     def __post_init__(self):
         if self.scene_frame not in ("base", "eef"):
             raise ValueError("scene_frame must be 'base' or 'eef'.")
+        if type(self.robot_history_steps) is not int or self.robot_history_steps not in (1, 2):
+            raise ValueError("robot_history_steps must be 1 (current) or 2 (current and previous).")
         if type(self.max_spaces) is not int or self.max_spaces not in (0, 6):
             raise ValueError("max_spaces must be 0 (objects only) or 6 (object-space graph).")
         for name in ("transition_cuda_graph", "support_cuda_graph", "robot_start_cuda_graph", "dynamic_parking",

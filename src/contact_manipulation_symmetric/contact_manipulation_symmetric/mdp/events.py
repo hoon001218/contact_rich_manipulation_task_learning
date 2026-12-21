@@ -553,11 +553,14 @@ class TaskState:
 
     def __init__(self, num_envs, device, cfg, dt, *, dtype=torch.float32, step=0, termination_cfg=None,
                  active_capacity=None, actor_vision_update_interval=0, support_cuda_graph=True, max_spaces=0,
-                 record_task_diagnostics=False, scene_frame="eef", observe_fingertip_poses=False):
+                 record_task_diagnostics=False, scene_frame="eef", observe_fingertip_poses=False,
+                 robot_history_steps=1):
         cfg.__post_init__()
         if scene_frame not in ("base", "eef"):
             raise ValueError("scene_frame must be 'base' or 'eef'.")
         self.scene_frame = scene_frame
+        if type(robot_history_steps) is not int or robot_history_steps not in (1, 2):
+            raise ValueError("robot_history_steps must be 1 (current) or 2 (current and previous).")
         if not math.isfinite(dt) or dt <= 0:
             raise ValueError("step_dt must be finite and positive.")
         if (isinstance(actor_vision_update_interval, bool)
@@ -597,7 +600,9 @@ class TaskState:
         self.critic_source_indices = torch.full((n, observed), -1, dtype=torch.long, device=device)
         self.tcp_pose_b = zeros(n, 7)
         self.observe_fingertip_poses = observe_fingertip_poses
-        self.history = zeros(n, 2, ROBOT_SAMPLE_DIM + (FINGERTIP_POSE_DIM if observe_fingertip_poses else 0))
+        sample_width = ROBOT_SAMPLE_DIM + (FINGERTIP_POSE_DIM if observe_fingertip_poses else 0)
+        self.history = zeros(n, robot_history_steps, sample_width)
+        self.robot_observation_dim = robot_history_steps * sample_width
         self.active = zeros(n, o, kind=torch.bool)
         self.target = zeros(n, o, kind=torch.bool)
         self.blocker = zeros(n, o, kind=torch.bool)
@@ -872,7 +877,8 @@ class TaskState:
         self.success.copy_(candidate if self.success_steps == 1 else stable >= self.success_steps)
         self.failure.copy_(failed)
         self.failure_reasons.copy_(reasons)
-        self.history[:, 1].copy_(self.history[:, 0])
+        if self.history.shape[1] == 2:
+            self.history[:, 1].copy_(self.history[:, 0])
         self.history[:, 0].copy_(torch.nan_to_num(batch.sample, nan=0.0, posinf=0.0, neginf=0.0))
         self.tcp_pose_b.copy_(torch.nan_to_num(batch.tcp_pose_b, nan=0.0, posinf=0.0, neginf=0.0))
         self._update_critic_geometry(batch.center, batch.rotation)
@@ -1231,6 +1237,7 @@ def _ensure_state(env):
                                      active_capacity=_active_object_capacity(env),
                                      scene_frame=getattr(env.cfg, "scene_frame", "eef"),
                                      observe_fingertip_poses=getattr(env.cfg, "observe_fingertip_poses", False),
+                                     robot_history_steps=getattr(env.cfg, "robot_history_steps", 1),
                                      max_spaces=getattr(env.cfg, "max_spaces", 0),
                                      actor_vision_update_interval=getattr(env.cfg, "actor_vision_update_interval", 0),
                                      support_cuda_graph=getattr(env.cfg, "support_cuda_graph", True))

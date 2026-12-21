@@ -84,6 +84,7 @@ def load_configs():
         max_spaces: int = 0
         scene_frame: str = "eef"
         step_features: int = 66
+        history_steps: int = 2
 
     @configclass
     class TermCfg:
@@ -150,6 +151,9 @@ class ExperimentConfigurationTests(unittest.TestCase):
         self.assertEqual(cfg.max_spaces, 6)
         self.assertEqual(cfg.scene_frame, "base")
         self.assertIs(cfg.observe_fingertip_poses, True)
+        self.assertEqual(cfg.robot_history_steps, 1)
+        self.assertEqual(runner.actor.model_cfg["history_steps"], cfg.robot_history_steps)
+        self.assertEqual(runner.critic.model_cfg["history_steps"], cfg.robot_history_steps)
         self.assertEqual(runner.actor.model_cfg["step_features"], 101)
         self.assertEqual(runner.critic.model_cfg["step_features"], 101)
         self.assertEqual(runner.actor.model_cfg["scene_frame"], cfg.scene_frame)
@@ -212,10 +216,10 @@ class ExperimentConfigurationTests(unittest.TestCase):
         self.assertEqual({key for key, term in freeze(cfg.terminations).items() if term is not None},
                          {"time_out", "object_drop", "shelf_displacement", "target_displacement", "hand_velocity"})
 
-    def test_blocker_rewards_share_pad_weights_by_default(self):
+    def test_blocker_rewards_use_uniform_pad_counts_by_default(self):
         cfg = self.baseline_env()
-        self.assertIs(cfg.weight_progress_by_pad, True)
-        self.assertEqual(cfg.blocker_pad_weights, (1.6, 1.4, 1.3, 1.2, 1.) + (1.4, 1.2, 1.) * 4)
+        self.assertIs(cfg.weight_progress_by_pad, False)
+        self.assertIsNone(cfg.blocker_pad_weights)
         self.assertEqual((cfg.rewards.blocker_contact_hold.weight, cfg.rewards.clearance.weight,
                           cfg.rewards.blocker_relocation.weight), (3., 30., 42.))
 
@@ -302,15 +306,20 @@ class ExperimentConfigurationTests(unittest.TestCase):
             configure(self.baseline_runner(), max_spaces=6, space_attention=False, scene_frame="world")
         runner = self.baseline_runner()
         self.assertEqual(configure(runner, max_spaces=0, space_attention=False, scene_frame="eef",
-                                   observe_fingertip_poses=False), "attention")
+                                   observe_fingertip_poses=False, robot_history_steps=2), "attention")
         for model in (runner.actor, runner.critic):
             self.assertEqual(model.model_cfg["scene_frame"], "eef")
             self.assertEqual(model.model_cfg["max_spaces"], 0)
             self.assertEqual(model.model_cfg["step_features"], 66)
+            self.assertEqual(model.model_cfg["history_steps"], 2)
         configure(runner, max_spaces=0, space_attention=False, scene_frame="eef", observe_fingertip_poses=True)
         for model in (runner.actor, runner.critic):
             self.assertEqual(model.model_cfg["scene_frame"], "eef")
             self.assertEqual(model.model_cfg["step_features"], 101)
+            self.assertEqual(model.model_cfg["history_steps"], 1)
+        for invalid in (True, 0, 3, 1.5):
+            with self.subTest(steps=invalid), self.assertRaisesRegex(ValueError, "robot_history_steps"):
+                configure(runner, max_spaces=6, space_attention=False, scene_frame="base", robot_history_steps=invalid)
         with self.assertRaisesRegex(ValueError, "observe_fingertip_poses"):
             configure(runner, max_spaces=0, space_attention=False, scene_frame="base", observe_fingertip_poses="False")
 
