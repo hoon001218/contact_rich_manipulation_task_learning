@@ -19,6 +19,7 @@ __all__ = [
     "object_motion_cost", "shelf_motion_cost",
     "tactile_pad_points", "tactile_pad_frames", "blocker_distance_quality", "blocker_contact_hold", "blocker_distance",
     "blocker_normal_alignment_quality", "blocker_normal_alignment",
+    "blocker_enclosure_quality", "blocker_enclosure",
     "blocker_min_distance", "relocation_distance", "blocker_relocation", "blocker_relocation_contact_progress",
     "blocker_relocation_distance_progress",
     "blocker_relocation_distance_improvement", "blocker_relocation_distance_regression",
@@ -198,16 +199,20 @@ def blocker_normal_alignment(env, decay=math.log(2.0) / (1.0 - math.cos(math.pi 
     return blocker_normal_alignment_quality(points, normals, center_w, decay=decay)
 
 
-def _blocker_pad_distances(pad_points, blocker_center, blocker_rotation, blocker_half_extent):
-    """Current solid-OBB distances [N,17]; invalid pads/geometry become +inf."""
-    from .observations import quat_apply, quat_conjugate
-
+def _check_pad_obb_shapes(pad_points, blocker_center, blocker_rotation, blocker_half_extent):
     if pad_points.ndim != 3 or pad_points.shape[1:] != (17, 3):
         raise ValueError("Expected 17 tactile points per environment, shaped [N, 17, 3].")
     batch = pad_points.shape[0]
     if (blocker_center.shape != (batch, 3) or blocker_rotation.shape != (batch, 4)
             or blocker_half_extent.shape != (batch, 3)):
         raise ValueError("Blocker center, wxyz rotation and half extents must have shapes [N, 3/4/3].")
+
+
+def _blocker_pad_distances(pad_points, blocker_center, blocker_rotation, blocker_half_extent):
+    """Current solid-OBB distances [N,17]; invalid pads/geometry become +inf."""
+    from .observations import quat_apply, quat_conjugate
+
+    _check_pad_obb_shapes(pad_points, blocker_center, blocker_rotation, blocker_half_extent)
     relative = quat_apply(quat_conjugate(blocker_rotation)[:, None],
                           pad_points - blocker_center[:, None])
     outside = (relative.abs() - blocker_half_extent[:, None]).clamp_min(0.0)
@@ -393,8 +398,8 @@ def clearance_regression(env):
     return (-_clearance_quality_change(env)).clamp_min(0.0)
 
 
-def _current_blocker_pad_distances(env):
-    """Read current native poses and share the same OBB geometry for both rewards."""
+def _current_blocker_obb(env):
+    """World-space OBB from the current native pose, including the asset's local center offset."""
     from .observations import quat_apply, quat_conjugate, quat_mul
 
     scene = env.task_scene_data
@@ -404,7 +409,41 @@ def _current_blocker_pad_distances(env):
     rotation = quat_mul(pose[:, 3:], quat_conjugate(scene.upright[blocker]))
     lower, upper = scene.lower[blocker], scene.upper[blocker]
     center = pose[:, :3] + quat_apply(rotation, (lower + upper) * .5)
-    return _blocker_pad_distances(tactile_pad_points(env), center, rotation, (upper - lower) * .5)
+    return center, rotation, (upper - lower) * .5
+
+
+def _current_blocker_pad_distances(env):
+    return _blocker_pad_distances(tactile_pad_points(env), *_current_blocker_obb(env))
+
+
+@torch.no_grad()
+def blocker_enclosure_quality(pad_points, blocker_center, blocker_rotation, blocker_half_extent):
+    """Fraction of the current 17-point hand hull occupied by the solid Blocker OBB.
+
+    All poses share a frame, rotations are wxyz and lengths are meters. Each
+    flat or invalid hull scores zero. No contact or center-in-hull condition.
+    """
+    from .enclosure import hand_occupancy
+    from .observations import quat_apply, quat_conjugate
+
+    _check_pad_obb_shapes(pad_points, blocker_center, blocker_rotation, blocker_half_extent)
+    norm = torch.linalg.vector_norm(blocker_rotation, dim=-1, keepdim=True)
+    rotation = blocker_rotation / norm.clamp_min(1.e-8)
+    local = quat_apply(quat_conjugate(rotation)[:, None], pad_points - blocker_center[:, None])
+    valid = (torch.isfinite(local).all(dim=(1, 2)) & (norm[:, 0] > 1.e-8) & torch.isfinite(norm[:, 0])
+             & torch.isfinite(blocker_half_extent).all(-1) & (blocker_half_extent > 0).all(-1))
+    # An axis of separation excludes the entire convex hull. Mask in place
+    # in the batch so the device never needs to send a row count to Python.
+    intersects = ((local.amin(1) < blocker_half_extent) & (local.amax(1) > -blocker_half_extent)).all(-1)
+    points = torch.where((valid & intersects)[:, None, None], local, 0.)
+    return hand_occupancy(points, blocker_half_extent)
+
+
+def blocker_enclosure(env):
+    """Continuous enclosure, also during approach. RewardManager integrates weight and dt."""
+    points, normals = tactile_pad_frames(env)
+    points = torch.where(torch.isfinite(normals).all(-1, keepdim=True), points, math.nan)
+    return blocker_enclosure_quality(points, *_current_blocker_obb(env))
 
 
 def blocker_distance(env, decay=math.log(2.0) / 0.10):

@@ -122,6 +122,8 @@ class RewardsCfg:
         params={"decay": math.log(2.0) / (1.0 - math.cos(math.pi / 4.0)),
                 "exclude_fingertips": True},
     )
+    # Fraction of the current 17-pad hull occupied by the Blocker, including partial wraps.
+    blocker_enclosure = RewardTermCfg(func=mdp.blocker_enclosure, weight=3.0)
     blocker_relocation = RewardTermCfg(
         func=mdp.blocker_relocation_distance_improvement, weight=42.0,
         params={"reference_speed": 4.0, "threshold": 0.01},

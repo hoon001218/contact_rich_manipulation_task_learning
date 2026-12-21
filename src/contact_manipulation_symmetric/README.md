@@ -37,11 +37,21 @@ F/T 측정과 OSC 명령은 센서 좌표계를 유지한다.
 
 ## Blocker 접촉 보상 (2026-12-21)
 
-[기본 설정](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L219)은
+[기본 설정](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L221)은
 `blocker_pad_weights=None`, `weight_progress_by_pad=False`로 손바닥과 손가락의 17개 패드를 균등하게 평가한다.
 Contact hold(3)는 Blocker에 새로 닿은 패드당 0.5점, 직전 제어 시점에도 닿은 패드당 1점을 준다.
 Clearance(30)와 Relocation(42)은 양의 개선량에 현재 접촉한 패드 개수를 곱한다.
 환경 초기화 시 설정을 읽으므로 이미 실행 중인 학습에는 변경이 반영되지 않는다.
+
+## Blocker 감싸기 보상 (2026-12-21)
+
+[`blocker_enclosure`](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L126)의 기본 가중치는 3.0이다.
+손끝을 포함한 17개 패드의 현재 표면 기준점으로 볼록껍질을 만들고, 그 부피 중 현재 Blocker OBB가 차지하는 비율을 매 제어 스텝에 보상한다.
+큰 상자의 중심이 손 밖에 있어도 들어온 부분만큼 점수를 받는다. 접촉 신호는 요구하지 않으며 손이 물체에서 완전히 떨어져 두 부피가 겹치지 않으면 0점이다.
+손 부피가 작아져도 비율이 오를 수 있으므로 실제 안쪽 패드 접촉과 주변 물체 변위를 함께 평가한다.
+
+비교 실험에서는 학습 명령 끝에 `env.rewards.blocker_enclosure.weight=0.0`을 추가하면 이 항의 계산을 건너뛴다.
+기존 패드 점수와 진행 보상은 유지된다. [점유율 검증](../../docs/enclosure_20261221/README.md)
 
 ## 물체와 초기 빈 공간을 함께 관측하는 A안
 
