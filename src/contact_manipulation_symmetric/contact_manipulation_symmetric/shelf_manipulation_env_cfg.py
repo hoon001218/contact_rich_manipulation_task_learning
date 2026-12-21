@@ -269,8 +269,10 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     )
     robot_start: RobotStartRules = RobotStartRules()
     initial_vision: InitialVisionCfg = InitialVisionCfg()
-    # A: 10 observed OBBs + 6 initial spaces in one graph. Set to 0 for the
-    # original 232D object-only policy, including the original GNN and critic.
+    # Experiment A: both object OBBs and free spaces use robot-base coordinates.
+    # Set env.scene_frame=eef for the previous F/T sensor-relative observations.
+    scene_frame: str = "base"
+    # 10 observed OBBs + 6 initial spaces. Set to 0 for the object-only graph.
     max_spaces: int = 6
     # Staggered fixed-view surface queries; 0 restores reset-only Actor vision.
     actor_vision_update_interval: int = 0
@@ -301,6 +303,8 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     episode_length_s: float = 8.0
 
     def __post_init__(self):
+        if self.scene_frame not in ("base", "eef"):
+            raise ValueError("scene_frame must be 'base' or 'eef'.")
         if type(self.max_spaces) is not int or self.max_spaces not in (0, 6):
             raise ValueError("max_spaces must be 0 (objects only) or 6 (object-space graph).")
         for name in ("transition_cuda_graph", "support_cuda_graph", "robot_start_cuda_graph", "dynamic_parking",

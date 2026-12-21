@@ -80,17 +80,17 @@ def run(args):
         def check(label, ids):
             valid = state.geometry_valid
             corners = vis._observation_corners(state)
-            # Reverse the actual observations using the live FT sensor pose,
-            # independently of the simulator's cached robot-base coordinates.
-            tcp = robot.body_link_pose_w[:, state.bindings.tcp_id]
+            # Reconstruct world points from the policy input using the live frame.
+            frame = (torch.cat((robot.root_pos_w, robot.root_quat_w), dim=-1)
+                     if state.scene_frame == "base" else robot.body_link_pose_w[:, state.bindings.tcp_id])
             policy = obs["policy"][:, :valid.shape[1]*10].reshape(*valid.shape, 10)
             assert torch.equal(obs["policy"], obs["critic"])
             assert torch.equal(policy[..., 7:].gt(0).all(-1), valid)
-            eef = policy[valid]
-            local = (vis._bits - .5) * eef[:, None, 7:]
-            eef_points = eef[:, None, :3] + events.quat_apply(eef[:, None, 3:7], local)
-            poses = tcp[:, None].expand(-1, valid.shape[1], -1)[valid]
-            world = poses[:, None, :3] + events.quat_apply(poses[:, None, 3:7], eef_points)
+            boxes = policy[valid]
+            local = (vis._bits - .5) * boxes[:, None, 7:]
+            points = boxes[:, None, :3] + events.quat_apply(boxes[:, None, 3:7], local)
+            poses = frame[:, None].expand(-1, valid.shape[1], -1)[valid]
+            world = poses[:, None, :3] + events.quat_apply(poses[:, None, 3:7], points)
             error = (world - corners).norm(dim=-1)
             # Re-fit after committing the new poses, including padding and permutations.
             roles = torch.stack((data.target_id, data.blocker_id), -1)

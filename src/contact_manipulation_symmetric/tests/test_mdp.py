@@ -4400,11 +4400,14 @@ class CudaGraphSwitchTests(unittest.TestCase):
                      str(source), 'exec'), namespace)
         def config(**updates):
             return SimpleNamespace(**(dict(defaults, actor_vision_update_interval=0, decimation=4, max_spaces=6,
-                relocation_include_front_corridors=False, access_region_to_back_wall=False,
+                scene_frame='base', relocation_include_front_corridors=False, access_region_to_back_wall=False,
                 spawn_rules=SimpleNamespace(generation_mode='sequential'),
                 sim=SimpleNamespace(physx=SimpleNamespace()), viewer=SimpleNamespace()) | updates))
         for enabled in (False, True):
             namespace['__post_init__'](config(**dict.fromkeys(names, enabled)))
+        namespace['__post_init__'](config(scene_frame='eef'))
+        with self.assertRaisesRegex(ValueError, 'scene_frame'):
+            namespace['__post_init__'](config(scene_frame='world'))
         for name in names:
             for invalid in (0, 1, None, 'false'):
                 with self.subTest(name=name, value=invalid), self.assertRaisesRegex(ValueError, name):
@@ -5504,6 +5507,75 @@ class NativeAdapterTests(unittest.TestCase):
         torch.testing.assert_close(geometry.reshape(3, 10, 10), task.geometry_in_eef_frame(
             env._contact_mdp.geometry_b, env._contact_mdp.geometry_valid, env._contact_mdp.tcp_pose_b
         ))
+
+    def test_unknown_scene_frame_rejected_before_reset(self):
+        env, _, _ = native_fixture()
+        env.cfg.scene_frame = 'world'
+        with self.assertRaisesRegex(ValueError, 'scene_frame'):
+            obs.policy_observation(env)
+
+    def test_scene_frame_changes_only_vision_as_the_wrist_moves(self):
+        for max_spaces in (0, 6):
+            with self.subTest(max_spaces=max_spaces):
+                history = {}
+                for frame in ('base', 'eef'):
+                    env, action, _ = native_fixture()
+                    env.cfg.scene_frame = frame
+                    env.cfg.max_spaces = max_spaces
+                    if max_spaces:
+                        spaces = env.task_scene_data.spaces_b = torch.zeros(3, 6, 9)
+                        spaces[:, 0] = torch.tensor([-.7, .1, .1, 0., .12, 0., .08, 0., 0.])
+                    task.reset_task(env)
+                    initial = obs.initial_scene_geometry(env).clone()
+                    robot = env.scene['robot'].data
+                    robot.body_link_pos_w[:, 1] += torch.tensor([.10, -.02, .03])
+                    robot.body_link_quat_w[:, 1] = torch.tensor([math.sqrt(.5), 0., 0., math.sqrt(.5)])
+                    action.normalized_actions[:, 0] = .4
+                    env.common_step_counter = 1
+                    packed = obs.policy_observation(env)
+                    state = env._contact_mdp
+                    scene_dim = 100 + 9 * max_spaces
+                    self.assertEqual(packed.shape, (3, scene_dim + 132))
+                    torch.testing.assert_close(obs.critic_observation(env), packed, rtol=0, atol=0)
+                    geometry = state.geometry_b
+                    if frame == 'base':
+                        torch.testing.assert_close(packed[:, :scene_dim], initial, rtol=0, atol=0)
+                    else:
+                        geometry = obs.geometry_in_eef_frame(geometry, state.geometry_valid, state.tcp_pose_b)
+                        self.assertFalse(torch.equal(packed[:, :100], initial[:, :100]))
+                    torch.testing.assert_close(packed[:, :100], geometry.flatten(1))
+                    if max_spaces:
+                        expected = spaces if frame == 'base' else obs.spaces_in_eef_frame(spaces, state.tcp_pose_b)
+                        torch.testing.assert_close(packed[:, 100:scene_dim], expected.flatten(1))
+                    history[frame] = packed[:, scene_dim:].reshape(3, 2, 66)
+                    current, previous = history[frame].unbind(dim=1)
+                    torch.testing.assert_close(current[:, 24:31], state.tcp_pose_b)
+                    self.assertFalse(torch.equal(current[:, 24:31], previous[:, 24:31]))
+                torch.testing.assert_close(history['base'], history['eef'], rtol=0, atol=0)
+
+    def test_partial_reset_replaces_only_selected_base_scene_rows(self):
+        env, _, _ = native_fixture()
+        env.cfg.scene_frame = 'base'
+        env.cfg.max_spaces = 6
+        src = env.task_scene_data
+        src.spaces_b = torch.zeros(3, 6, 9)
+        src.spaces_b[:, 0] = torch.tensor([-.7, .1, .1, 0., .12, 0., .08, 0., 0.])
+        task.reset_task(env)
+        env.common_step_counter = 1
+        terminal = obs.policy_observation(env).clone()
+        # Change all source rows. The middle environment must keep its old snapshot.
+        src.geometry_b[:, :3, 1] = torch.tensor([.1, .2, .3])[:, None]
+        src.spaces_b[:, 0, 1] = torch.tensor([.4, .5, .6])
+        ids = torch.tensor([2, 0])
+        task.reset_task(env, ids)
+        packed = obs.policy_observation(env)
+        torch.testing.assert_close(packed[1], terminal[1], rtol=0, atol=0)
+        # The fixture's observed source order is neighbor, target, blocker.
+        geometry = packed[ids, :100].reshape(2, 10, 10)
+        torch.testing.assert_close(geometry[:, :3], src.geometry_b[ids][:, [1, 2, 0]])
+        torch.testing.assert_close(packed[ids, 100:154], src.spaces_b[ids].flatten(1))
+        torch.testing.assert_close(obs.critic_observation(env), packed)
+        torch.testing.assert_close(env.extras['terminal_observation'], terminal, rtol=0, atol=0)
 
     def test_initial_spaces_are_symmetric_and_refresh_only_for_reset_rows(self):
         env, _, _ = native_fixture()

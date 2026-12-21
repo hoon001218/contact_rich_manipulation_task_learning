@@ -82,6 +82,7 @@ def load_configs():
         marker: str = "unchanged graph encoder"
         scene_readout: str = "full"
         max_spaces: int = 0
+        scene_frame: str = "eef"
 
     @configclass
     class TermCfg:
@@ -146,6 +147,9 @@ class ExperimentConfigurationTests(unittest.TestCase):
         cfg = self.baseline_env()
         runner = self.baseline_runner()
         self.assertEqual(cfg.max_spaces, 6)
+        self.assertEqual(cfg.scene_frame, "base")
+        self.assertEqual(runner.actor.model_cfg["scene_frame"], cfg.scene_frame)
+        self.assertEqual(runner.critic.model_cfg["scene_frame"], cfg.scene_frame)
         self.assertEqual(runner.actor.model_cfg["max_spaces"], cfg.max_spaces)
         self.assertEqual(runner.critic.model_cfg["max_spaces"], cfg.max_spaces)
         self.assertEqual(cfg.scene_layout_mode, "main")
@@ -282,15 +286,21 @@ class ExperimentConfigurationTests(unittest.TestCase):
         configure = scope["configure_scene_graph"]
         runner = self.baseline_runner()
         expected = freeze(runner)
-        self.assertEqual(configure(runner, max_spaces=6, space_attention=False), "attention")
+        self.assertEqual(configure(runner, max_spaces=6, space_attention=False, scene_frame="base"), "attention")
         self.assertEqual(freeze(runner), expected)
-        self.assertEqual(configure(runner, max_spaces=6, space_attention=True), "space_attention")
+        self.assertEqual(configure(runner, max_spaces=6, space_attention=True, scene_frame="base"), "space_attention")
         for role in ("actor", "critic"):
             expected[role]["model_cfg"]["scene_readout"] = "space_attention"
         self.assertEqual(freeze(runner), expected)
         with self.assertRaisesRegex(ValueError, "max_spaces=6"):
-            configure(self.baseline_runner(), max_spaces=0, space_attention=True)
-        self.assertEqual(configure(self.baseline_runner(), max_spaces=0, space_attention=False), "attention")
+            configure(self.baseline_runner(), max_spaces=0, space_attention=True, scene_frame="base")
+        with self.assertRaisesRegex(ValueError, "scene_frame"):
+            configure(self.baseline_runner(), max_spaces=6, space_attention=False, scene_frame="world")
+        runner = self.baseline_runner()
+        self.assertEqual(configure(runner, max_spaces=0, space_attention=False, scene_frame="eef"), "attention")
+        for model in (runner.actor, runner.critic):
+            self.assertEqual(model.model_cfg["scene_frame"], "eef")
+            self.assertEqual(model.model_cfg["max_spaces"], 0)
 
     def test_registration_uses_deferred_native_entry_points(self):
         registrations = []

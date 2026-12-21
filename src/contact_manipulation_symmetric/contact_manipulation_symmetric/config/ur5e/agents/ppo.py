@@ -137,8 +137,8 @@ def _check_critic_before_load(checkpoint, critic, *, inference):
         raise ValueError("Checkpoint critic weight layout differs from this critic; start a new training run.")
 
 
-def validate_resume_spaces(checkpoint, max_spaces, *, scene_readout=None):
-    """Check the observation and readout widths before constructing the environment."""
+def validate_resume_spaces(checkpoint, max_spaces, *, scene_readout=None, scene_frame=None):
+    """Check scene dimensions and coordinates before constructing the environment."""
     saved = _actor_contract(checkpoint)["model_cfg"]
     if saved["max_spaces"] != max_spaces:
         raise ValueError(
@@ -149,6 +149,11 @@ def validate_resume_spaces(checkpoint, max_spaces, *, scene_readout=None):
         raise ValueError(
             f"Resume checkpoint requires scene_readout={saved['scene_readout']}, configured {scene_readout}. "
             "Use --space_attention only for a space_attention checkpoint, or start a new run."
+        )
+    if scene_frame is not None and saved["scene_frame"] != scene_frame:
+        raise ValueError(
+            f"Resume checkpoint requires env.scene_frame={saved['scene_frame']}, configured {scene_frame}. "
+            "Use the saved setting to resume or start a new run to change coordinates."
         )
 
 
@@ -165,6 +170,9 @@ def prepare_inference_checkpoint(agent_cfg, path, *, env_cfg=None):
     max_spaces = contract["model_cfg"]["max_spaces"]
     if critic.get("model_cfg", {}).get("max_spaces", 0) != max_spaces:
         raise ValueError("Checkpoint actor and critic use different space observation widths.")
+    scene_frame = contract["model_cfg"]["scene_frame"]
+    if critic.get("model_cfg", {}).get("scene_frame", "eef") != scene_frame:
+        raise ValueError("Checkpoint actor and critic use different scene frames.")
     agent_cfg.actor.model_cfg = deepcopy(contract["model_cfg"])
     for name in _MODEL_SETTINGS:
         if name not in contract["actor_model"]:
@@ -172,6 +180,7 @@ def prepare_inference_checkpoint(agent_cfg, path, *, env_cfg=None):
         setattr(agent_cfg.actor, name, deepcopy(contract["actor_model"][name]))
     if env_cfg is not None:
         env_cfg.max_spaces = max_spaces
+        env_cfg.scene_frame = scene_frame
     if critic["class_name"] == "MLPModel":
         # Configclass serialization uses instance fields. Remove graph-specific
         # kwargs rather than passing them into the old native MLP constructor.

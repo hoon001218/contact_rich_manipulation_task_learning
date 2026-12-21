@@ -1,4 +1,4 @@
-"""One graph of visible OBBs and free floor rectangles in the current wrist frame."""
+"""One graph of visible OBBs and free floor rectangles in a shared base or EEF frame."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ _SPACE_DIM = 9
 
 
 def _box_half_axes(objects: Tensor) -> Tensor:
-    """Three wrist-frame vectors from the OBB center to its positive faces."""
+    """Three scene-frame vectors from the OBB center to its positive faces."""
     w, x, y, z = F.normalize(objects[..., 3:7], dim=-1, eps=1e-8).unbind(-1)
     # Rows are columns of the quaternion rotation matrix. Camera OBB sizes
     # contain full lengths, whereas the free rectangles store half vectors.

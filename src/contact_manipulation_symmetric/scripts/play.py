@@ -91,7 +91,7 @@ def main(env_cfg, agent_cfg):
         raise FileNotFoundError(f"Checkpoint not found: {checkpoint}")
     saved_checkpoint = prepare_inference_checkpoint(agent_cfg, checkpoint, env_cfg=env_cfg)
     prepare_playback_layout(env_cfg, agent_cfg, saved_checkpoint)
-    print(f"[INFO] Scene layout: {env_cfg.scene_layout_mode}, warm-up: {env_cfg.layout_warmup}, "
+    print(f"[INFO] Scene frame: {env_cfg.scene_frame}, layout: {env_cfg.scene_layout_mode}, warm-up: {env_cfg.layout_warmup}, "
           f"count ramp progress: {env_cfg.layout_background_progress:.3f}", flush=True)
     print(f"[INFO] Loading model checkpoint from: {checkpoint}", flush=True)
     env_cfg.log_dir = str(checkpoint.parent)

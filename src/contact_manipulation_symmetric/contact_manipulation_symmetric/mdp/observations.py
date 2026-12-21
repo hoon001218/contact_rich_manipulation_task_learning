@@ -1,7 +1,8 @@
 """Batched policy measurements; scene roles and validity are never features.
 
 Actor camera geometry is held in robot-base coordinates between scheduled ray
-updates. Its reference frame changes with the measured EEF pose. Slots 0/1 are target/blocker; history
+updates. The optional EEF representation follows the measured F/T sensor pose.
+Slots 0/1 are target/blocker. History
 contains the current and previous sample, newest first. The critic receives exactly
 the same cached visible geometry and history as the actor. All quaternions use
 ``(w, x, y, z)``. Quaternion operations use Isaac Lab tensor utilities.
@@ -174,18 +175,18 @@ def spaces_in_eef_frame(spaces_b: torch.Tensor, tcp_pose_b: torch.Tensor) -> tor
 
 
 def pack_policy_observation(
-    geometry_eef: torch.Tensor, history: torch.Tensor, spaces_eef: torch.Tensor | None = None,
+    geometry: torch.Tensor, history: torch.Tensor, spaces: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Pack objects, optional initial spaces, then newest-first robot history."""
-    if geometry_eef.ndim != 3 or geometry_eef.shape[-1] != 10:
+    """Pack objects and optional spaces in one common frame, then newest-first robot history."""
+    if geometry.ndim != 3 or geometry.shape[-1] != 10:
         raise ValueError("Geometry must have shape [N, M, 10].")
-    if history.shape != (geometry_eef.shape[0], 2, ROBOT_SAMPLE_DIM):
+    if history.shape != (geometry.shape[0], 2, ROBOT_SAMPLE_DIM):
         raise ValueError("History must contain current and previous samples with shape [N, 2, 66].")
-    parts = [geometry_eef.flatten(1)]
-    if spaces_eef is not None:
-        if spaces_eef.shape != (geometry_eef.shape[0], 6, 9):
+    parts = [geometry.flatten(1)]
+    if spaces is not None:
+        if spaces.shape != (geometry.shape[0], 6, 9):
             raise ValueError("Expected six initial space slots of nine features each.")
-        parts.append(spaces_eef.flatten(1))
+        parts.append(spaces.flatten(1))
     return torch.cat((*parts, history.flatten(1)), dim=-1)
 
 
@@ -290,7 +291,7 @@ def policy_observation(env, *, refresh_vision=True) -> torch.Tensor:
 
 
 def initial_scene_geometry(env) -> torch.Tensor:
-    """Observed OBBs and optional initial spaces in the current EEF frame."""
+    """Observed OBBs and optional initial spaces in the configured scene frame."""
     return policy_observation(env)[:, :-2 * ROBOT_SAMPLE_DIM]
 
 
@@ -300,7 +301,7 @@ def critic_observation(env) -> torch.Tensor:
 
 
 def critic_scene_geometry(env) -> torch.Tensor:
-    """Use the same visible-surface OBBs and current EEF frame as the Actor."""
+    """Use the same visible-surface OBBs and scene frame as the Actor."""
     return initial_scene_geometry(env)
 
 

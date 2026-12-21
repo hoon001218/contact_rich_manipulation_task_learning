@@ -115,8 +115,13 @@ class ModelCfg:
     scene_readout: str = "full"
     # Absent in object-only checkpoints. The A preset supplies six 9D spaces.
     max_spaces: int = 0
+    # Checkpoints written before the frame experiment always used EEF inputs.
+    # Both frames have the same tensor shape, so persist the choice explicitly.
+    scene_frame: str = "eef"
 
     def __post_init__(self):
+        if self.scene_frame not in ("base", "eef"):
+            raise ValueError("scene_frame must be 'base' or 'eef'.")
         if self.activation != "relu":
             raise ValueError("This baseline uses relu activation.")
         if self.scene_readout not in ("full", "attention", "space_attention"):

@@ -1,5 +1,22 @@
 # Contact Manipulation Symmetric
 
+## 장면 좌표계 실험 A (2026-12-21)
+
+새 학습의 기본값은 [`scene_frame="base"`](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py)다.
+Actor와 Critic 모두 관측한 물체 OBB와 초기 빈 공간을 로봇 Base 좌표계로 받는다.
+기본 비전 설정에서는 손목을 움직여도 같은 에피소드의 장면 154D가 유지되고 로봇 이력 132D는 계속 갱신된다.
+F/T 측정과 OSC 명령은 센서 좌표계를 유지한다. 패드별 보상은 아래 실험 B 설정을 그대로 사용한다.
+
+저장소 루트에서 새 학습을 시작한다. 환경 수는 서버 사양에 맞춰 지정할 수 있다.
+
+```bash
+./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --headless --num_envs 2048
+```
+
+기존 손목 기준으로 비교하려면 명령 끝에 `env.scene_frame=eef`를 붙인다.
+재개할 때는 저장된 좌표계와 일치해야 한다. `play.py`와 `play_multiview.py`는 체크포인트에서
+좌표계를 복원하며, 좌표계 정보가 없는 이전 체크포인트는 `eef`로 처리한다.
+
 ## Blocker 패드별 보상 실험 B (2026-12-20)
 
 [ShelfManipulationEnvCfg.blocker_pad_weights](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py)는
@@ -33,7 +50,7 @@ Clearance(30)와 Relocation(42)은 양의 개선량에 현재 접촉한 패드�
 
 - 초기 정면 깊이 영상과 카메라·선반 보정값으로 확인한 빈 칸을 겹치지 않는 직사각형으로 분할한다. 짧은 변이 가장 긴 사각형을 먼저 떼고, 동률이면 넓은 쪽을 고른다.
 - 관측된 Blocker의 바닥 면적 이상인 조각 중 넓은 순으로 6개까지 사용한다. 면적이 같으면 Blocker 중심과 사각형 사이의 거리가 짧은 쪽을 우선한다. 생성기의 예약 영역과 보상용 영역은 입력하지 않는다.
-- 공간마다 중심과 가로·깊이 방향의 반쪽 변 벡터를 현재 F/T 센서 좌표계의 3D 값 3개로 표현한다. 초기 장면이 유지되는 동안 위치와 방향의 좌표 표현만 바뀐다. 비어 있는 슬롯은 메시지와 attention에서 제외한다.
+- 공간마다 중심과 가로·깊이 방향의 반쪽 변 벡터를 물체와 같은 좌표계의 3D 값 3개로 표현한다. 비어 있는 슬롯은 메시지와 attention에서 제외한다.
 - `env.initial_vision.space_backend=auto`가 기본이다. CUDA 학습에서는 초기 깊이 영상의 빈 공간 검출부터 직사각형 분할과 노드 선정까지 GPU로 처리한다. 이전 CPU 계산은 `env.initial_vision.space_backend=cpu`로 선택한다. [정확도 및 처리 시간 비교](../../docs/independent_resets_20261215/gpu_space/README.md)
 - [통합 GNN](contact_manipulation_symmetric/config/ur5e/agents/space_graph.py)은 두 층 모두에서 물체 간, 물체와 공간 간, 공간 간 메시지를 교환한다. Target과 Blocker에서 만든 두 query가 전체 유효 노드를 읽는다. 128D 장면 출력에 로봇 이력 132D를 합친 MLP 입력은 260D다.
 
@@ -252,7 +269,7 @@ GNN·attention·MLP 가중치는 독립적이며, Critic의 출력은 value1D다
 
 `policy`, `critic` 관측 그룹의 세 term은 같은 함수와 캐시를 사용한다. Actor의
 주기 비전을 켜면 두 모델이 같은 시점의 갱신 결과를 읽는다. 현재 기본값0은
-reset-only 비전이다. 물체 기하는 매 step 현재 sensor EEF frame으로 표현한다.
+reset-only 비전이다. `env.scene_frame=eef`를 선택하면 매 스텝 물체와 공간을 현재 F/T 센서 기준으로 변환한다.
 Reset·부분 reset·terminal snapshot·결측 mask도 두 입력에 동일하게 적용된다.
 물리 GT를 이용하는 reward·termination은 기존 연구 규칙을 따른다.
 
@@ -271,7 +288,7 @@ Asset과 Isaac Lab checkout은 저장소의 공통 경로를 사용하고, 초�
 | 모델 | 독립 Actor/Critic, GNN2층·64D(ReLU), role attention, MLP256→128(ELU) |
 | Action | sensor-frame wrench6 + Hand6 =12D |
 | Observation | 물체 100 + 공간 54 + 현재 66 + 직전 66 = 286D, 공간을 끄면 232D |
-| 물리·OSC / 정책 | 200 Hz / 50 Hz (`dt=0.005`, `decimation=4`) |
+| 물리·OSC / 정책 | 100 Hz / 50 Hz (`dt=0.01`, `decimation=2`) |
 | PhysX 접촉 순서 | `solve_articulation_contact_last=True` |
 | 기본 렌더링 | 정책 스텝마다 1회, 시뮬레이션 시간 기준 50 Hz (`render_interval=decimation`) |
 | Episode / Actor 비전 | 8초 / reset-only (`actor_vision_update_interval=0`) |

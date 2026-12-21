@@ -874,7 +874,7 @@ class NativeLearningTests(unittest.TestCase):
                        if isinstance(node, ast.AnnAssign) and node.target.id == "model_cfg")
         self.assertEqual(readout.func.id, "ModelCfg")
         self.assertEqual({keyword.arg: ast.literal_eval(keyword.value) for keyword in readout.keywords},
-                         {"scene_readout": "attention", "max_spaces": 6})
+                         {"scene_readout": "attention", "max_spaces": 6, "scene_frame": "base"})
         # Scene features keep their ReLU contract; only the native heads use ELU.
         self.assertEqual(actor["hidden_dims"], [256, 128])
         self.assertEqual(actor["activation"], "elu")
@@ -1290,6 +1290,7 @@ class NativeLearningTests(unittest.TestCase):
                 for group in ("actor_state_dict", "critic_state_dict"):
                     # Native models from before the space graph have no capacity field.
                     saved[group]["_extra_state"]["model_cfg"].pop("max_spaces")
+                    saved[group]["_extra_state"]["model_cfg"].pop("scene_frame")
                     if readout == "full":
                         saved[group]["_extra_state"]["model_cfg"].pop("scene_readout")
                 path = Path(directory) / f"{readout}.pt"
@@ -1299,9 +1300,12 @@ class NativeLearningTests(unittest.TestCase):
                 agent = SimpleNamespace(obs_groups=deepcopy(current["obs_groups"]),
                                         actor=SimpleNamespace(**deepcopy(current["actor"])),
                                         critic=SimpleNamespace(**deepcopy(current["critic"])))
-                env_cfg = SimpleNamespace(max_spaces=6)
+                env_cfg = SimpleNamespace(max_spaces=6, scene_frame="base")
                 checkpoint = prepare_inference_checkpoint(agent, path, env_cfg=env_cfg)
                 self.assertEqual(env_cfg.max_spaces, 0)
+                self.assertEqual(env_cfg.scene_frame, "eef")
+                with self.assertRaisesRegex(ValueError, "env.scene_frame=eef"):
+                    validate_resume_spaces(checkpoint, 0, scene_frame="base")
                 self.assertEqual(agent.actor.model_cfg["max_spaces"], 0)
                 self.assertEqual(agent.critic.model_cfg["max_spaces"], 0)
                 validate_resume_spaces(checkpoint, 0)
@@ -1347,7 +1351,7 @@ class NativeLearningTests(unittest.TestCase):
                 self._check_space_checkpoint(readout)
 
     def _check_space_checkpoint(self, readout):
-        model_cfg = ModelCfg(max_spaces=6, scene_readout=readout)
+        model_cfg = ModelCfg(max_spaces=6, scene_readout=readout, scene_frame="base")
         env = SmallVectorEnv(model_cfg)
         self.assertEqual(env.initial.shape[-1], 286)
         with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
@@ -1359,12 +1363,15 @@ class NativeLearningTests(unittest.TestCase):
             current = runner_config(ModelCfg(scene_readout="attention"))
             agent = SimpleNamespace(actor=SimpleNamespace(**current["actor"]),
                                     critic=SimpleNamespace(**current["critic"]))
-            env_cfg = SimpleNamespace(max_spaces=0)
+            env_cfg = SimpleNamespace(max_spaces=0, scene_frame="eef")
             checkpoint = prepare_inference_checkpoint(agent, path, env_cfg=env_cfg)
             self.assertEqual(env_cfg.max_spaces, 6)
+            self.assertEqual(env_cfg.scene_frame, "base")
             self.assertEqual(agent.actor.model_cfg, asdict(model_cfg))
             self.assertEqual(agent.critic.model_cfg, asdict(model_cfg))
-            validate_resume_spaces(checkpoint, 6, scene_readout=readout)
+            validate_resume_spaces(checkpoint, 6, scene_readout=readout, scene_frame="base")
+            with self.assertRaisesRegex(ValueError, "env.scene_frame=base"):
+                validate_resume_spaces(checkpoint, 6, scene_readout=readout, scene_frame="eef")
             other = "attention" if readout == "space_attention" else "space_attention"
             with self.assertRaisesRegex(ValueError, "scene_readout"):
                 validate_resume_spaces(checkpoint, 6, scene_readout=other)
@@ -1380,7 +1387,12 @@ class NativeLearningTests(unittest.TestCase):
                         obs = env.get_observations()
                         torch.testing.assert_close(getattr(restored.alg, role)(obs),
                                                    getattr(source.alg, role)(obs), rtol=0, atol=0)
-            saved["critic_state_dict"]["_extra_state"]["model_cfg"].update(max_spaces=0, scene_readout="attention")
+            saved["critic_state_dict"]["_extra_state"]["model_cfg"]["scene_frame"] = "eef"
+            torch.save(saved, path)
+            with self.assertRaisesRegex(ValueError, "scene frames"):
+                prepare_inference_checkpoint(agent, path, env_cfg=env_cfg)
+            saved["critic_state_dict"]["_extra_state"]["model_cfg"].update(
+                max_spaces=0, scene_readout="attention", scene_frame="base")
             torch.save(saved, path)
             with self.assertRaisesRegex(ValueError, "space observation widths"):
                 prepare_inference_checkpoint(agent, path, env_cfg=env_cfg)

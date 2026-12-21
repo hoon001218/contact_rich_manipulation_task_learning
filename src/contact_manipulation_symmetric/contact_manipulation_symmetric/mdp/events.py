@@ -553,8 +553,11 @@ class TaskState:
 
     def __init__(self, num_envs, device, cfg, dt, *, dtype=torch.float32, step=0, termination_cfg=None,
                  active_capacity=None, actor_vision_update_interval=0, support_cuda_graph=True, max_spaces=0,
-                 record_task_diagnostics=False):
+                 record_task_diagnostics=False, scene_frame="eef"):
         cfg.__post_init__()
+        if scene_frame not in ("base", "eef"):
+            raise ValueError("scene_frame must be 'base' or 'eef'.")
+        self.scene_frame = scene_frame
         if not math.isfinite(dt) or dt <= 0:
             raise ValueError("step_dt must be finite and positive.")
         if (isinstance(actor_vision_update_interval, bool)
@@ -658,9 +661,14 @@ class TaskState:
 
     def pack_observation(self, ids=slice(None)):
         """Use the same object/space layout for policy, critic, partial reset and terminal rows."""
-        tcp = self.tcp_pose_b[ids]
-        geometry = geometry_in_eef_frame(self.geometry_b[ids], self.geometry_valid[ids], tcp)
-        spaces = spaces_in_eef_frame(self.spaces_b[ids], tcp) if self.spaces_b is not None else None
+        # Vision already stores zero-padded geometry in each robot's base frame.
+        geometry = self.geometry_b[ids]
+        spaces = self.spaces_b[ids] if self.spaces_b is not None else None
+        if self.scene_frame == "eef":
+            tcp = self.tcp_pose_b[ids]
+            geometry = geometry_in_eef_frame(geometry, self.geometry_valid[ids], tcp)
+            if spaces is not None:
+                spaces = spaces_in_eef_frame(spaces, tcp)
         return pack_policy_observation(geometry, self.history[ids], spaces)
 
     @torch.no_grad()
@@ -1051,9 +1059,7 @@ class RoleObbVisualizer:
         """Render exactly the valid policy slots, never privileged body bounds."""
         valid = state.geometry_valid
         geometry = state.geometry_b[valid]
-        # OBB fields are center, wxyz quaternion and full side lengths in base
-        # coordinates. Re-expressing this fixed snapshot in world coordinates
-        # is equivalent to undoing the policy's current EEF-frame transform.
+        # Both policy frames share the same base-frame snapshot for world drawing.
         local = (self._bits - .5) * geometry[:, None, 7:10]
         corners_b = geometry[:, None, :3] + quat_apply(geometry[:, None, 3:7], local)
         robot = self._env.scene["robot"]
@@ -1222,6 +1228,7 @@ def _ensure_state(env):
                                      termination_cfg=getattr(env.cfg, "terminations", None),
                                      record_task_diagnostics=getattr(env.cfg, "record_task_diagnostics", False),
                                      active_capacity=_active_object_capacity(env),
+                                     scene_frame=getattr(env.cfg, "scene_frame", "eef"),
                                      max_spaces=getattr(env.cfg, "max_spaces", 0),
                                      actor_vision_update_interval=getattr(env.cfg, "actor_vision_update_interval", 0),
                                      support_cuda_graph=getattr(env.cfg, "support_cuda_graph", True))
