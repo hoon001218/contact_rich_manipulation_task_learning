@@ -95,6 +95,7 @@ def load_configs():
 
     mdp_names = {node.attr for path in (
         PACKAGE / "shelf_manipulation_env_cfg.py",
+        PACKAGE / "experiments/common.py",
         *(PACKAGE / f"experiments/{variant}/env_cfg.py" for variant in EXPERIMENTS),
     ) for node in ast.walk(ast.parse(path.read_text()))
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
@@ -151,7 +152,11 @@ class ExperimentConfigurationTests(unittest.TestCase):
         self.assertEqual(cfg.max_spaces, 6)
         self.assertEqual(cfg.scene_frame, "base")
         self.assertIs(cfg.observe_fingertip_poses, True)
-        self.assertEqual(cfg.robot_history_steps, 1)
+        self.assertEqual(cfg.robot_history_steps, 2)
+        # The training entry point synchronizes the models with this environment.
+        self.load_configure_scene_graph()(runner, max_spaces=cfg.max_spaces, space_attention=False,
+                                          scene_frame=cfg.scene_frame, observe_fingertip_poses=cfg.observe_fingertip_poses,
+                                          robot_history_steps=cfg.robot_history_steps)
         self.assertEqual(runner.actor.model_cfg["history_steps"], cfg.robot_history_steps)
         self.assertEqual(runner.critic.model_cfg["history_steps"], cfg.robot_history_steps)
         self.assertEqual(runner.actor.model_cfg["step_features"], 101)
@@ -228,8 +233,14 @@ class ExperimentConfigurationTests(unittest.TestCase):
         self.assertTrue(baseline["access_region_to_back_wall"])
         self.assertTrue(baseline["relocation_include_front_corridors"])
         relocation = baseline["rewards"]["blocker_relocation"]
-        self.assertIs(relocation["func"], self.mdp.blocker_relocation_distance_improvement)
-        self.assertEqual(relocation["params"], {"reference_speed": 4.0, "threshold": 0.01})
+        self.assertIs(baseline["rewards"]["clearance"]["func"], self.mdp.clearance_wrap_improvement)
+        self.assertIs(relocation["func"], self.mdp.blocker_relocation_wrap_improvement)
+        self.assertEqual(relocation["params"], {"reference_speed": 4.0})
+        motion = baseline["rewards"]["blocker_unwrapped_motion"]
+        self.assertIs(motion["func"], self.mdp.blocker_unwrapped_motion)
+        self.assertEqual(motion["weight"], -1.0)
+        self.assertEqual(motion["params"], dict(free_distance=.010, distance_scale=.040,
+                                                cost_scale=.03, max_cost=.09))
         self.assertNotIn("clearance_regression", baseline["rewards"])
         self.assertNotIn("blocker_relocation_regression", baseline["rewards"])
         # Research weights may be tuned independently; variants below must
@@ -237,9 +248,15 @@ class ExperimentConfigurationTests(unittest.TestCase):
         for variant, (cfg_class, _) in self.variants.items():
             with self.subTest(variant=variant):
                 expected = freeze(self.baseline_env())
+                expected["rewards"]["clearance"]["func"] = self.mdp.clearance_contact_improvement
+                expected["rewards"]["blocker_unwrapped_motion"]["weight"] = 0.0
                 # Existing Learning 2/3 comparisons retain their historical
                 # relocation definition even after the default becomes Learning 1.
-                if variant != "relocation_distance":
+                if variant == "relocation_distance":
+                    expected["rewards"]["blocker_relocation"]["func"] = (
+                        self.mdp.blocker_relocation_distance_improvement)
+                    expected["rewards"]["blocker_relocation"]["params"] = {"reference_speed": 4.0, "threshold": 0.01}
+                else:
                     expected["relocation_include_front_corridors"] = False
                     expected["rewards"]["blocker_relocation"]["func"] = (
                         self.mdp.blocker_relocation_contact_progress)
@@ -284,14 +301,18 @@ class ExperimentConfigurationTests(unittest.TestCase):
                 expected.pop("experiment_name")
                 self.assertEqual(actual, expected)
 
-    def test_space_attention_switch_only_changes_both_readouts(self):
+    @staticmethod
+    def load_configure_scene_graph():
         path = PROJECT / "scripts/train.py"
         tree = ast.parse(path.read_text())
         tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef)
                      and node.name == "configure_scene_graph"]
         scope = {"ROBOT_SAMPLE_DIM": 66, "FINGERTIP_POSE_DIM": 35}
         exec(compile(tree, str(path), "exec"), scope)
-        configure = scope["configure_scene_graph"]
+        return scope["configure_scene_graph"]
+
+    def test_space_attention_switch_only_changes_both_readouts(self):
+        configure = self.load_configure_scene_graph()
         runner = self.baseline_runner()
         expected = freeze(runner)
         self.assertEqual(configure(runner, max_spaces=6, space_attention=False, scene_frame="base"), "attention")

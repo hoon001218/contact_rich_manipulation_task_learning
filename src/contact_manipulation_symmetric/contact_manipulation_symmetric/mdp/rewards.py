@@ -14,15 +14,16 @@ from isaaclab.utils.math import quat_error_magnitude
 
 __all__ = [
     "clearance_quality", "clearance", "clearance_contact_progress",
-    "clearance_contact_improvement", "clearance_regression",
+    "clearance_contact_improvement", "clearance_wrap_improvement", "clearance_regression",
     "shelf_collision", "target_collision", "object_collision",
     "object_motion_cost", "shelf_motion_cost",
     "tactile_pad_points", "tactile_pad_frames", "blocker_distance_quality", "blocker_contact_hold", "blocker_distance",
     "blocker_normal_alignment_quality", "blocker_normal_alignment",
-    "blocker_enclosure_quality", "blocker_enclosure",
+    "blocker_enclosure_quality", "blocker_enclosure", "blocker_unwrapped_motion",
     "blocker_min_distance", "relocation_distance", "blocker_relocation", "blocker_relocation_contact_progress",
     "blocker_relocation_distance_progress",
-    "blocker_relocation_distance_improvement", "blocker_relocation_distance_regression",
+    "blocker_relocation_distance_improvement", "blocker_relocation_wrap_improvement",
+    "blocker_relocation_distance_regression",
     "hand_action_limits",
     "motion_action_rate", "motion_joint_velocity",
     "object_stability",
@@ -348,6 +349,67 @@ def _progress_contact_factor(env, threshold):
     return _current_blocker_contact_count(env, threshold, weighted=weighted)
 
 
+def _wrap_state(env):
+    """Share the two-endpoint wrap decision independently of progress or pad weights.
+
+    Any wrap term may run first or alone. A gap in evaluation breaks
+    continuity. A partial reset clears only the affected rows in TaskState.
+    """
+    from .events import get_task_state
+
+    state = get_task_state(env)
+    step = state.last_step
+    if state.wrap_step != step:
+        cfg = state.cfg
+        count = _current_blocker_contact_count(env, cfg.tactile_threshold)
+        enclosure = blocker_enclosure(env)
+        qualified = (count >= cfg.wrap_min_contacts) & (enclosure >= cfg.wrap_min_enclosure)
+        if state.wrap_step == step - 1:
+            # Optional legacy weighting affects the multiplier only, never the gate.
+            credit = (_progress_contact_factor(env, cfg.tactile_threshold)
+                      if getattr(env.cfg, "weight_progress_by_pad", False) else count)
+            state.wrap_active.copy_(state.wrap_qualified & qualified)
+            state.wrap_factor.copy_(torch.where(state.wrap_active, credit, 0.0))
+        else:
+            state.wrap_active.zero_()
+            state.wrap_factor.zero_()
+        state.wrap_qualified.copy_(qualified)
+        state.wrap_step = step
+    return state
+
+
+@torch.no_grad()
+def blocker_unwrapped_motion(env, free_distance=0.010, distance_scale=0.040, cost_scale=0.03, max_cost=0.09):
+    """Charge only new peaks in planar displacement outside qualified wrap intervals.
+
+    Distances are in meters. A wrap moves the reference to its latest endpoint
+    and clears the segment peak. The episode budget survives every regrasp.
+    Return a positive rate so RewardManager's weight of -1 and dt deduct the
+    increment exactly once, regardless of how many steps the movement took.
+    """
+    if not (0.0 <= free_distance < math.inf and 0.0 < distance_scale < math.inf
+            and 0.0 <= cost_scale < math.inf and 0.0 <= max_cost < math.inf):
+        raise ValueError("Motion cost parameters must be finite and nonnegative with distance_scale > 0.")
+    state = _wrap_state(env)
+    if state.unwrapped_step != state.last_step:
+        xy = state.blocker_center[:, :2]
+        anchor = state.unwrapped_anchor_xy
+        valid = torch.isfinite(xy).all(-1)
+        rebase = valid & (state.wrap_active | ~torch.isfinite(anchor).all(-1))
+        anchor.copy_(torch.where(rebase[:, None], xy, anchor))
+        distance = torch.linalg.vector_norm(xy - anchor, dim=-1)
+        # The quadratic is monotone, so tracking peak cost also tracks peak displacement.
+        cost = cost_scale * ((distance - free_distance).clamp_min(0.0) / distance_scale).square()
+        peak = state.unwrapped_peak_cost
+        next_peak = torch.where(rebase, 0.0, torch.maximum(peak, torch.where(valid, cost, 0.0)))
+        remaining = (max_cost - state.unwrapped_episode_cost).clamp_min(0.0)
+        state.unwrapped_delta.copy_(torch.minimum((next_peak - peak).clamp_min(0.0), remaining))
+        state.unwrapped_episode_cost.add_(state.unwrapped_delta)
+        peak.copy_(next_peak)
+        state.unwrapped_step = state.last_step
+    return state.unwrapped_delta / state.dt
+
+
 def _positive_improvement(current, previous):
     """Finite, positive one-control-step quality change; invalid pairs pay zero."""
     valid = torch.isfinite(current) & torch.isfinite(previous)
@@ -386,6 +448,11 @@ def clearance_contact_improvement(env, threshold=0.01):
     """
     progress = _clearance_quality_change(env).clamp_min(0.0)
     return _progress_contact_factor(env, threshold) * progress
+
+
+def clearance_wrap_improvement(env):
+    """Reward only positive one-step clearance changes during a wrap."""
+    return _wrap_state(env).wrap_factor * _clearance_quality_change(env).clamp_min(0.0)
 
 
 def clearance_regression(env):
@@ -441,9 +508,16 @@ def blocker_enclosure_quality(pad_points, blocker_center, blocker_rotation, bloc
 
 def blocker_enclosure(env):
     """Continuous enclosure, also during approach. RewardManager integrates weight and dt."""
+    state = getattr(env, "_contact_mdp", None)
+    if state is not None and state.enclosure_step == env.common_step_counter:
+        return state.enclosure_value
     points, normals = tactile_pad_frames(env)
     points = torch.where(torch.isfinite(normals).all(-1, keepdim=True), points, math.nan)
-    return blocker_enclosure_quality(points, *_current_blocker_obb(env))
+    value = blocker_enclosure_quality(points, *_current_blocker_obb(env))
+    if state is not None:
+        state.enclosure_value = value
+        state.enclosure_step = env.common_step_counter
+    return value
 
 
 def blocker_distance(env, decay=math.log(2.0) / 0.10):
@@ -607,6 +681,11 @@ def blocker_relocation_distance_improvement(env, reference_speed=4.0, threshold=
     """Positive normalized approach progress weighted by current contact pads."""
     progress = _relocation_distance_change(env, reference_speed).clamp_min(0.0)
     return _progress_contact_factor(env, threshold) * progress
+
+
+def blocker_relocation_wrap_improvement(env, reference_speed=4.0):
+    """Reward only positive normalized one-step distance gains during a wrap."""
+    return _wrap_state(env).wrap_factor * _relocation_distance_change(env, reference_speed).clamp_min(0.0)
 
 
 def blocker_relocation_distance_regression(env, reference_speed=4.0):

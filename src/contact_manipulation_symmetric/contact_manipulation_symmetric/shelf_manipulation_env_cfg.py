@@ -112,8 +112,11 @@ class CurriculumCfg:
 class RewardsCfg:
     """Raw task scores/costs, integrated by the native RewardManager."""
 
-    # Both progress terms count the currently contacting Blocker pads.
-    clearance = RewardTermCfg(func=mdp.clearance_contact_improvement, weight=30.0)
+    # B: both ends of the progress interval must meet mdp.wrap_min_contacts
+    # and mdp.wrap_min_enclosure. For the old baseline restore both commented
+    # terms and set blocker_unwrapped_motion.weight to zero.
+    # clearance = RewardTermCfg(func=mdp.clearance_contact_improvement, weight=30.0)
+    clearance = RewardTermCfg(func=mdp.clearance_wrap_improvement, weight=30.0)
     blocker_distance = RewardTermCfg(
         func=mdp.blocker_distance, weight=5.0, params={"decay": 10.0},
     )
@@ -124,9 +127,18 @@ class RewardsCfg:
     )
     # Fraction of the current 17-pad hull occupied by the Blocker, including partial wraps.
     blocker_enclosure = RewardTermCfg(func=mdp.blocker_enclosure, weight=3.0)
+    # blocker_relocation = RewardTermCfg(
+    #     func=mdp.blocker_relocation_distance_improvement, weight=42.0,
+    #     params={"reference_speed": 4.0, "threshold": 0.01},
+    # )
     blocker_relocation = RewardTermCfg(
-        func=mdp.blocker_relocation_distance_improvement, weight=42.0,
-        params={"reference_speed": 4.0, "threshold": 0.01},
+        func=mdp.blocker_relocation_wrap_improvement, weight=42.0,
+        params={"reference_speed": 4.0},
+    )
+    # Allow 10 mm of settling per unwrapped segment, cap the whole episode.
+    blocker_unwrapped_motion = RewardTermCfg(
+        func=mdp.blocker_unwrapped_motion, weight=-1.0,
+        params={"free_distance": 0.010, "distance_scale": 0.040, "cost_scale": 0.03, "max_cost": 0.09},
     )
     blocker_contact_hold = RewardTermCfg(func=BlockerContactHold, weight=3.0)
     shelf_collision = RewardTermCfg(

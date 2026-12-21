@@ -109,12 +109,19 @@ class MdpCfg:
     joint_position_scale: float = math.pi
     joint_velocity_scale: float = 2.0
     tactile_threshold: float = 0.01
+    # Shared by the two wrap-gated progress rewards. All 17 pads count independently.
+    wrap_min_contacts: int = 3
+    wrap_min_enclosure: float = 0.30
     shelf_translation_tolerance: float = 0.01
     shelf_rotation_tolerance: float = math.radians(2.0)
 
     def __post_init__(self):
         if self.max_objects < 2:
             raise ValueError("Observation capacity must include distinct Target and Blocker slots.")
+        if type(self.wrap_min_contacts) is not int or not 1 <= self.wrap_min_contacts <= 17:
+            raise ValueError("wrap_min_contacts must be an integer from 1 to 17.")
+        if not 0.0 <= self.wrap_min_enclosure <= 1.0:
+            raise ValueError("wrap_min_enclosure must be in [0, 1].")
         if self.success_duration < 0 or self.support_loss_duration <= 0:
             raise ValueError("Success duration must be nonnegative; support-loss duration must be positive.")
         if not self.success_support_gap <= self.progress_support_gap < self.support_loss_distance:
@@ -664,6 +671,18 @@ class TaskState:
         self.clearance_quality = zeros(n)
         self.previous_clearance_quality = zeros(n)
         self.blocker_overlap = zeros(n)
+        # Enclosure, progress and unwrapped motion share one contact history.
+        self.enclosure_step = None
+        self.enclosure_value = None
+        self.wrap_step = step
+        self.wrap_qualified = zeros(n, kind=torch.bool)
+        self.wrap_active = zeros(n, kind=torch.bool)
+        self.wrap_factor = zeros(n)
+        self.unwrapped_step = step
+        self.unwrapped_anchor_xy = zeros(n, 2)
+        self.unwrapped_peak_cost = zeros(n)
+        self.unwrapped_episode_cost = zeros(n)
+        self.unwrapped_delta = zeros(n)
 
     def pack_observation(self, ids=slice(None)):
         """Use the same object/space layout for policy, critic, partial reset and terminal rows."""
@@ -708,6 +727,7 @@ class TaskState:
         center = batch.center[rows].gather(1, role.long().argmax(-1)[:, None, None].expand(-1, 1, 3)).squeeze(1)
         self.blocker_center[ids] = torch.where(role.sum(-1, keepdim=True) == 1, center, math.nan)
         self.previous_blocker_center[ids] = self.blocker_center[ids]
+        self.unwrapped_anchor_xy[ids] = self.blocker_center[ids, :2]
         self.initial_target_pose[ids] = 0
         if self.bindings is not None and hasattr(self.bindings, "objects"):
             target_slots = self.target[ids].long().argmax(-1)
@@ -768,10 +788,13 @@ class TaskState:
                      "support_loss_count", "tilt_angle", "completion_valid", "raw_goal",
                      "raw_goal_seen", "unsupported_goal_seen", "goal_failure_seen",
                      "success", "failure", "failure_reasons", "clearance_quality",
-                     "previous_clearance_quality", "blocker_overlap"):
+                     "previous_clearance_quality", "blocker_overlap", "wrap_qualified", "wrap_active",
+                     "wrap_factor", "unwrapped_peak_cost", "unwrapped_episode_cost", "unwrapped_delta"):
             value = getattr(self, name)
             if value is not None:
                 value[ids] = 0
+        # Reset may change poses without advancing the control counter.
+        self.enclosure_step = None
         # One batched geometry query for reset rows only. The initial reference
         # stays fixed until those environments start another episode.
         initial_overlap = _blocker_access_overlap(batch.corners[rows], role, access_region[rows])

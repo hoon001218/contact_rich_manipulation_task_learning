@@ -871,10 +871,10 @@ class RelocationRewardTests(unittest.TestCase):
         term = next(node.value for node in definition.body if isinstance(node, ast.Assign)
                     and node.targets[0].id == 'blocker_relocation')
         fields = {keyword.arg: keyword.value for keyword in term.keywords}
-        self.assertEqual(ast.unparse(fields['func']), 'mdp.blocker_relocation_distance_improvement')
+        self.assertEqual(ast.unparse(fields['func']), 'mdp.blocker_relocation_wrap_improvement')
         self.assertGreater(ast.literal_eval(fields['weight']), 0.)
         params = eval(compile(ast.Expression(fields['params']), str(source), 'eval'), {'math': math})
-        self.assertEqual(params, {'reference_speed': 4., 'threshold': .01})
+        self.assertEqual(params, {'reference_speed': 4.})
         names = {node.targets[0].id for node in definition.body if isinstance(node, ast.Assign)}
         self.assertNotIn('blocker_relocation_regression', names)
 
@@ -1419,8 +1419,8 @@ class RewardTests(unittest.TestCase):
             self.assertLess(terms[name][1], 0.)
         # Research weights/decays are experiment parameters. Check the public
         # function wiring and cost signs without freezing one experiment's values.
-        for name, fn in (('clearance', 'clearance_contact_improvement'), ('blocker_distance', 'blocker_distance'),
-                         ('blocker_relocation', 'blocker_relocation_distance_improvement'),
+        for name, fn in (('clearance', 'clearance_wrap_improvement'), ('blocker_distance', 'blocker_distance'),
+                         ('blocker_relocation', 'blocker_relocation_wrap_improvement'),
                          ('blocker_contact_hold', 'BlockerContactHold'),
                          ('object_stability', 'object_stability')):
             self.assertEqual(terms[name][0], fn)

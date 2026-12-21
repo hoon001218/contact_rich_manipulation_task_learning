@@ -37,21 +37,39 @@ F/T 측정과 OSC 명령은 센서 좌표계를 유지한다.
 
 ## Blocker 접촉 보상 (2026-12-21)
 
-[기본 설정](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L221)은
+[기본 설정](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L234)은
 `blocker_pad_weights=None`, `weight_progress_by_pad=False`로 손바닥과 손가락의 17개 패드를 균등하게 평가한다.
 Contact hold(3)는 Blocker에 새로 닿은 패드당 0.5점, 직전 제어 시점에도 닿은 패드당 1점을 준다.
-Clearance(30)와 Relocation(42)은 양의 개선량에 현재 접촉한 패드 개수를 곱한다.
+기본 Symmetric의 Clearance(30)와 Relocation(42)은 직전과 현재 제어 시점 모두에서 다음 두 조건을 충족한 구간의 양의 개선량에 현재 접촉한 패드 수를 곱한다.
+
+- Blocker와 직접 접촉한 패드가 3개 이상이다. 손끝마다 1개로 세며 두 시점의 패드 조합은 달라도 된다.
+- 가중치를 곱하기 전 Enclosure가 0.30 이상이다.
+
+한 시점이라도 조건을 놓치면 해당 구간의 진행 보상은 0이다. 다시 조건을 만족하면 그 시점부터 다음 시점까지의 개선량을 평가한다.
+예를 들어 매 시점 Enclosure가 0.35이고 접촉 수가 2 → 3 → 4개라면 마지막 구간의 양의 개선량에만 4를 곱한다.
+[공통 기준](contact_manipulation_symmetric/mdp/events.py#L112)은 `env.mdp.wrap_min_contacts=3`, `env.mdp.wrap_min_enclosure=0.30`으로 조정한다.
+접촉력의 기준은 `env.mdp.tactile_threshold`이며 기본값 0.01 N을 초과해야 한다.
+기존 접촉 기준으로 복원하려면 [RewardsCfg](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L115)에서 두 진행 보상 선언을 각각 바로 위 주석에 보관한 선언으로 교체하고 `blocker_unwrapped_motion.weight`를 0으로 둔다.
 환경 초기화 시 설정을 읽으므로 이미 실행 중인 학습에는 변경이 반영되지 않는다.
+
+### 감싸기 전과 접촉이 풀린 뒤의 이동 비용
+
+[`blocker_unwrapped_motion`](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L139)은 위 조건을 충족하지 못한 구간에서 Blocker 중심의 XY 최대 변위가 10 mm를 넘으면 초과량의 제곱에 비례해 감점한다.
+기준점은 리셋 위치에서 시작하고, 조건을 충족한 구간마다 그 끝 위치로 옮긴다. 최대 변위가 30 mm면 누적 0.0075점, 이후 50 mm까지 밀리면 추가 0.0225점을 감점한다.
+정지하거나 기존 최대 변위 안에서 움직이면 추가 비용이 없다. 재파지해도 이미 사용한 한도는 유지한다. 에피소드 전체 감점은 기본 가중치에서 최대 0.09점이다.
+
+진행 보상의 조건을 유지하고 [이동 비용](../../docs/enclosure_20261221/wrap_motion_cost.md)만 끄려면 학습 명령 끝에 `env.rewards.blocker_unwrapped_motion.weight=0.0`을 붙인다.
 
 ## Blocker 감싸기 보상 (2026-12-21)
 
-[`blocker_enclosure`](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L126)의 기본 가중치는 3.0이다.
+[`blocker_enclosure`](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L129)의 기본 가중치는 3.0이다.
 손끝을 포함한 17개 패드의 현재 표면 기준점으로 볼록껍질을 만들고, 그 부피 중 현재 Blocker OBB가 차지하는 비율을 매 제어 스텝에 보상한다.
 큰 상자의 중심이 손 밖에 있어도 들어온 부분만큼 점수를 받는다. 접촉 신호는 요구하지 않으며 손이 물체에서 완전히 떨어져 두 부피가 겹치지 않으면 0점이다.
 손 부피가 작아져도 비율이 오를 수 있으므로 실제 안쪽 패드 접촉과 주변 물체 변위를 함께 평가한다.
 
-비교 실험에서는 학습 명령 끝에 `env.rewards.blocker_enclosure.weight=0.0`을 추가하면 이 항의 계산을 건너뛴다.
-기존 패드 점수와 진행 보상은 유지된다. [점유율 검증](../../docs/enclosure_20261221/README.md)
+학습 명령 끝에 `env.rewards.blocker_enclosure.weight=0.0`을 추가하면 독립적인 감싸기 보상만 꺼진다.
+진행 보상 또는 감싸기 전 이동 비용이 활성화되어 있으면 조건 판정에 필요한 점유율을 제어 스텝마다 한 번 계산해 공유한다.
+[점유율 검증](../../docs/enclosure_20261221/README.md)
 
 ## 물체와 초기 빈 공간을 함께 관측하는 A안
 

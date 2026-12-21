@@ -1,0 +1,213 @@
+"""CPU tests for wrap-gated progress and the complementary motion cost."""
+
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import torch
+
+from test_mdp import fixture, native_reward_compute, rewards, task
+from contact_manipulation_symmetric import mdp
+
+
+class WrapProgressTests(unittest.TestCase):
+    def setUp(self):
+        state, batch, reset = fixture(3)
+        self.state, self.batch, self.reset = state, batch, reset
+        # A 5 mm step clears 10% of the original 50 mm overlap and closes
+        # 5/80 of the relocation reference distance at 50 Hz.
+        state.dt = .02
+        batch.center[:, 1, 0] += .08
+        batch.corners[:, 1, :, 0] += .08
+        state.reset(torch.arange(3), batch, **reset, step=0)
+        polygon = batch.center.new_tensor([[.3, -.1], [.4, -.1], [.4, .1], [.3, .1]])
+        state.relocation_regions = polygon[None, None].expand(3, 1, -1, -1)
+        state.relocation_vertex_counts = torch.full((3, 1), 4, dtype=torch.long)
+        state.relocation_valid = torch.ones((3, 1), dtype=torch.bool)
+
+        ids = torch.arange(3)
+        self.force = batch.center.new_zeros(3, 17, 3)
+        self.force[:, [4, 7, 10], 0] = .02  # three fingertips only
+        sensor = SimpleNamespace(_blocker_id=ids, blocker_force_w=self.force)
+        self.valid = torch.ones((3, 17), dtype=torch.bool)
+        self.env = SimpleNamespace(
+            cfg=SimpleNamespace(independent_scene_resets=True, weight_progress_by_pad=False),
+            task_scene_data=SimpleNamespace(blocker_id=ids), scene={"tactile_contact": sensor},
+            _blocker_progress_contact_binding=(sensor, torch.arange(17)), _contact_mdp=state,
+            common_step_counter=0, step_dt=state.dt,
+            task_sensor_reader=lambda: SimpleNamespace(tactile_valid=self.valid),
+        )
+        self.fill = batch.center.new_full((3,), .30)
+        points = torch.zeros((3, 17, 3))
+        self.enterContext(patch.object(rewards, "tactile_pad_frames", return_value=(points, points)))
+        self.enterContext(patch.object(rewards, "_current_blocker_obb", return_value=(None, None, None)))
+        self.geometry = self.enterContext(patch.object(
+            rewards, "blocker_enclosure_quality", side_effect=lambda *_: self.fill.clone()))
+
+    def advance(self, dx=.005):
+        self.batch.center[:, 1, 0] += dx
+        self.batch.corners[:, 1, :, 0] += dx[:, None] if isinstance(dx, torch.Tensor) else dx
+        self.env.common_step_counter += 1
+        self.state.advance(self.batch, self.env.common_step_counter)
+
+    def check_progress(self, factors):
+        factor = self.fill.new_tensor(factors)
+        for fn, unit in ((mdp.blocker_relocation_wrap_improvement, .005 / .08),
+                         (mdp.clearance_wrap_improvement, .1),
+                         (mdp.blocker_relocation_wrap_improvement, .005 / .08)):
+            torch.testing.assert_close(fn(self.env), factor * unit)
+
+    def test_thresholds_first_contact_regrasp_and_no_backpay(self):
+        self.fill[1] = .29999
+        self.force[2, 10, 0] = .01
+        self.advance()
+        self.check_progress([0, 0, 0])
+        self.fill.fill_(.30)
+        self.force[:, 10, 0] = .02
+        self.force[0, 4, 0] = 0
+        self.force[0, [13, 16], 0] = .02  # changed contacts and current multiplier
+        self.advance()
+        self.check_progress([4, 0, 0])
+        self.fill[0] = .29999
+        self.valid[1, 10] = False
+        self.advance()
+        self.check_progress([0, 0, 3])
+        self.fill.fill_(.30)
+        self.valid.fill_(True)
+        self.advance()
+        self.check_progress([0, 0, 3])
+        self.advance()
+        self.check_progress([4, 3, 3])
+        self.advance(-.005)
+        self.check_progress([0, 0, 0])
+        self.assertEqual(self.geometry.call_count, 6)
+
+    def test_partial_reset_and_skipped_step_break_continuity(self):
+        self.advance()
+        mdp.clearance_wrap_improvement(self.env)
+        self.state.reset(torch.tensor([1]), self.batch, **self.reset, step=1)
+        self.advance()
+        self.check_progress([3, 0, 3])
+        self.advance()  # neither progress term enabled
+        mdp.blocker_enclosure(self.env)
+        self.advance()
+        self.check_progress([0, 0, 0])
+        self.advance()
+        # Rebased clearance on row 1 now has 45 mm of initial overlap.
+        torch.testing.assert_close(mdp.clearance_wrap_improvement(self.env),
+                                   self.fill.new_tensor([.3, 3 * .005 / .045, .3]))
+
+    def test_manager_shares_geometry_independently_of_order_and_weights(self):
+        terms = [
+            SimpleNamespace(func=mdp.blocker_enclosure, weight=3., params={}),
+            SimpleNamespace(func=mdp.clearance_wrap_improvement, weight=30., params={}),
+            SimpleNamespace(func=mdp.blocker_relocation_wrap_improvement, weight=42., params={}),
+        ]
+        names = ["blocker_enclosure", "clearance", "blocker_relocation"]
+        manager = SimpleNamespace(_env=self.env, _term_names=names, _term_cfgs=terms,
+                                  _reward_buf=torch.zeros_like(self.fill), _step_reward=self.fill.new_zeros(3, 3),
+                                  _episode_sums={name: torch.zeros_like(self.fill) for name in names})
+        compute = native_reward_compute()
+        for i, expected in enumerate((.30 * 3., .30 * 3. + .1 * 3 * 30 + .0625 * 3 * 42,
+                                      .0625 * 3 * 42), start=1):
+            if i == 3:
+                terms[0].weight = terms[1].weight = 0.
+            self.advance()
+            torch.testing.assert_close(compute(manager, .02), torch.full_like(self.fill, expected * .02))
+            self.assertEqual(self.geometry.call_count, i)
+
+    def test_weighted_credit_does_not_change_required_number_of_pads(self):
+        self.env.cfg.weight_progress_by_pad = True
+        self.env._blocker_pad_weights = torch.full((17,), 2.)
+        self.force[1, 4, 0] = 0.
+        self.force[2, 7, 0] = torch.nan
+        self.advance()
+        self.check_progress([0, 0, 0])
+        self.advance()
+        self.check_progress([6, 0, 0])
+
+    def motion_cost(self):
+        return mdp.blocker_unwrapped_motion(self.env) * self.env.step_dt
+
+    def test_peak_only_no_contact_backtracking_or_repeated_reads(self):
+        self.force.zero_()
+        for dx, cost in ((.010, 0.), (.010, .001875), (0., 0.), (-.015, 0.),
+                         (.015, 0.), (.010, .005625), (.020, .0225), (.050, .06), (.01, 0.)):
+            self.advance(dx)
+            expected = torch.full_like(self.fill, cost)
+            torch.testing.assert_close(self.motion_cost(), expected)
+            torch.testing.assert_close(self.motion_cost(), expected)
+        torch.testing.assert_close(self.state.unwrapped_episode_cost, torch.full_like(self.fill, .09))
+
+    def test_xy_radius_and_invalid_samples(self):
+        self.fill.zero_()
+        self.batch.center[:, 1, 1] += .04
+        self.batch.center[:, 1, 2] += .10
+        self.advance(.03)
+        self.state.blocker_center[1, 0] = torch.nan
+        self.state.blocker_center[2, 1] = torch.inf
+        torch.testing.assert_close(self.motion_cost(), self.fill.new_tensor([.03, 0., 0.]))
+        self.advance(0.)
+        torch.testing.assert_close(self.motion_cost(), self.fill.new_tensor([0., .03, .03]))
+
+    def test_gate_rebases_without_progress_and_regrasp_keeps_budget(self):
+        self.env.cfg.weight_progress_by_pad = True
+        self.env._blocker_pad_weights = torch.zeros(17)
+        # The first qualifying endpoint alone cannot exempt the incoming 50 mm.
+        self.advance(.05)
+        torch.testing.assert_close(self.motion_cost(), torch.full_like(self.fill, .03))
+        for additional in (.03, .03, 0.):
+            self.advance(-.05)
+            torch.testing.assert_close(mdp.clearance_wrap_improvement(self.env), torch.zeros_like(self.fill))
+            torch.testing.assert_close(self.motion_cost(), torch.zeros_like(self.fill))
+            self.fill.fill_(.299)
+            self.advance(.01)
+            torch.testing.assert_close(self.motion_cost(), torch.zeros_like(self.fill))
+            self.fill.fill_(.30)
+            self.advance(.04)
+            torch.testing.assert_close(self.motion_cost(), torch.full_like(self.fill, additional))
+
+    def test_motion_partial_reset_isolates_anchor_peak_and_budget(self):
+        self.force.zero_()
+        self.advance(.05)
+        self.motion_cost()
+        self.batch.center[1, 1, 0] = -.2
+        self.state.reset(torch.tensor([1]), self.batch, **self.reset, step=1)
+        torch.testing.assert_close(self.motion_cost(), self.fill.new_tensor([.03, 0., .03]))
+        self.advance(.010)
+        torch.testing.assert_close(self.motion_cost(), self.fill.new_tensor([.016875, 0., .016875]))
+        self.advance(.040)
+        torch.testing.assert_close(self.motion_cost(), self.fill.new_tensor([.043125, .03, .043125]))
+
+    def test_native_motion_cost_independent_of_steps_and_reward_order(self):
+        names = ["blocker_unwrapped_motion", "clearance", "blocker_relocation"]
+        terms = [SimpleNamespace(func=fn, weight=w, params={}) for fn, w in (
+            (mdp.blocker_unwrapped_motion, -1.), (mdp.clearance_wrap_improvement, 30.),
+            (mdp.blocker_relocation_wrap_improvement, 42.))]
+        manager = SimpleNamespace(_env=self.env, _term_names=names, _term_cfgs=terms,
+                                  _reward_buf=torch.zeros_like(self.fill), _step_reward=self.fill.new_zeros(3, 3),
+                                  _episode_sums={name: torch.zeros_like(self.fill) for name in names})
+        self.force.zero_()
+        compute = native_reward_compute()
+        for i in range(10):
+            self.advance(self.fill.new_tensor([.05 if i == 0 else 0., .005, .025 if i < 2 else 0.]))
+            compute(manager, self.env.step_dt)
+            self.assertEqual(self.geometry.call_count, i + 1)
+        torch.testing.assert_close(manager._episode_sums[names[0]], torch.full_like(self.fill, -.03))
+
+    def test_motion_parameters(self):
+        for key, value in (("free_distance", -1.), ("distance_scale", 0.),
+                           ("cost_scale", float("nan")), ("max_cost", float("inf"))):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                mdp.blocker_unwrapped_motion(self.env, **{key: value})
+
+    def test_invalid_cutoffs(self):
+        for field, values in (("wrap_min_enclosure", (-.1, 1.1, float("nan"))),
+                              ("wrap_min_contacts", (0, 18, 2.5, True))):
+            for val in values:
+                with self.subTest(field=field, val=val), self.assertRaises(ValueError):
+                    task.MdpCfg(**{field: val})
+
+
+if __name__ == "__main__":
+    unittest.main()
