@@ -265,7 +265,7 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     # Set env.scene_frame=eef for the previous F/T sensor-relative observations.
     scene_frame: str = "base"
     # One current sample includes the last accepted 12D action. Use 2 for previous runs.
-    robot_history_steps: int = 1
+    robot_history_steps: int = 2
     # Append five base-frame fingertip pad poses to each robot sample.
     # Set env.observe_fingertip_poses=False to reproduce the original 66D samples.
     observe_fingertip_poses: bool = True
