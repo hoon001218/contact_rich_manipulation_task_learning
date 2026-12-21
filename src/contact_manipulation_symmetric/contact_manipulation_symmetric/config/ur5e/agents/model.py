@@ -106,7 +106,9 @@ class ModelCfg:
     history_steps: int = 2
     action_dim: int = 12  # Sensor-frame arm wrench(6), hand joint position(6).
     node_features: int = 10
-    step_features: int = 66  # Robot/sensor state(54), current action(12).
+    # Legacy checkpoints default to robot/sensors (54) + action (12).
+    # The current preset appends five base-frame fingertip poses (5 x 7).
+    step_features: int = 66
     node_dim: int = 64
     graph_layers: int = 2
     latent_dim: int = 128
@@ -144,8 +146,8 @@ class ModelCfg:
             raise ValueError("observation_layout must use fixed_roles_v1 with target/blocker slots 0/1.")
         if self.node_features != 10:
             raise ValueError("Initial geometry must contain position(3), quaternion(4), and size(3).")
-        if self.step_features != 66:
-            raise ValueError("A history sample must contain 66 physical observation values; mask channels are not observations.")
+        if self.step_features not in (66, 101):
+            raise ValueError("A history sample must contain 66 physical observation values or 101 with fingertip poses.")
 
     @property
     def observation_dim(self) -> int:
@@ -332,7 +334,7 @@ class ContactManipulationEncoder(nn.Module):
         _, values = self._split(observation)
         if history is not None:
             if history.shape != (*leading, self.cfg.history_steps * self.cfg.step_features):
-                raise ValueError("Normalized history must preserve the two 66D samples.")
+                raise ValueError(f"Normalized history must preserve the two {self.cfg.step_features}D samples.")
             values = history.reshape(-1, self.cfg.history_steps, self.cfg.step_features)
         tactile_valid = masks.tactile_valid.reshape(-1, self.cfg.history_steps, 17)
         values = torch.cat((values[..., :37],
@@ -367,7 +369,7 @@ class ContactManipulationEncoder(nn.Module):
                                        masks.space_valid.reshape(-1, self.cfg.max_spaces))
         else:
             scene = self.scene_encoder(*graph_inputs)
-        # Keep both 66D samples in order; there is no learned history encoder.
+        # Preserve both samples in current/previous order.
         values = self.history_input(observation, masks=masks, history=history).reshape(scene.shape[0], -1)
         return torch.cat((scene, values), dim=-1).reshape(*leading, self.cfg.scene_dim + values.shape[-1])
 
@@ -377,7 +379,7 @@ class _NativeContactModel(MLPModel):
 
     As in RSL-RL's CNNModel, geometry is encoded separately from normalized 1D
     features. Masks use the raw public observation. Optional native running
-    normalization applies to the 132D robot history, never to graph geometry
+    normalization applies only to the robot history, never to graph geometry
     or role/padding selection. The default keeps normalization disabled.
     """
 

@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 
 import torch
 
-from ....mdp.observations import SI_200_8_RANGES, SI_200_8_RESOLUTION
+from ....mdp.observations import ROBOT_SAMPLE_DIM, SI_200_8_RANGES, SI_200_8_RESOLUTION
 # Keep old actor import paths usable without retaining a custom PPO algorithm.
 from .model import ACTION_CONTRACT, CRITIC_OBSERVATION_CONTRACT, ModelCfg, NativeContactActor
 
@@ -137,8 +137,9 @@ def _check_critic_before_load(checkpoint, critic, *, inference):
         raise ValueError("Checkpoint critic weight layout differs from this critic; start a new training run.")
 
 
-def validate_resume_spaces(checkpoint, max_spaces, *, scene_readout=None, scene_frame=None):
-    """Check scene dimensions and coordinates before constructing the environment."""
+def validate_resume_spaces(checkpoint, max_spaces, *, scene_readout=None, scene_frame=None,
+                           observe_fingertip_poses=None):
+    """Check scene settings and history width before constructing the environment."""
     saved = _actor_contract(checkpoint)["model_cfg"]
     if saved["max_spaces"] != max_spaces:
         raise ValueError(
@@ -154,6 +155,13 @@ def validate_resume_spaces(checkpoint, max_spaces, *, scene_readout=None, scene_
         raise ValueError(
             f"Resume checkpoint requires env.scene_frame={saved['scene_frame']}, configured {scene_frame}. "
             "Use the saved setting to resume or start a new run to change coordinates."
+        )
+    saved_fingertips = saved["step_features"] != ROBOT_SAMPLE_DIM
+    if observe_fingertip_poses is not None and saved_fingertips != observe_fingertip_poses:
+        raise ValueError(
+            f"Resume checkpoint requires env.observe_fingertip_poses={saved_fingertips}, "
+            f"configured {observe_fingertip_poses}. Use the saved setting to resume or start a new run "
+            "to change the observation width."
         )
 
 
@@ -173,6 +181,9 @@ def prepare_inference_checkpoint(agent_cfg, path, *, env_cfg=None):
     scene_frame = contract["model_cfg"]["scene_frame"]
     if critic.get("model_cfg", {}).get("scene_frame", "eef") != scene_frame:
         raise ValueError("Checkpoint actor and critic use different scene frames.")
+    step_features = contract["model_cfg"]["step_features"]
+    if critic.get("model_cfg", {}).get("step_features", ROBOT_SAMPLE_DIM) != step_features:
+        raise ValueError("Checkpoint actor and critic use different robot history widths.")
     agent_cfg.actor.model_cfg = deepcopy(contract["model_cfg"])
     for name in _MODEL_SETTINGS:
         if name not in contract["actor_model"]:
@@ -181,6 +192,7 @@ def prepare_inference_checkpoint(agent_cfg, path, *, env_cfg=None):
     if env_cfg is not None:
         env_cfg.max_spaces = max_spaces
         env_cfg.scene_frame = scene_frame
+        env_cfg.observe_fingertip_poses = step_features != ROBOT_SAMPLE_DIM
     if critic["class_name"] == "MLPModel":
         # Configclass serialization uses instance fields. Remove graph-specific
         # kwargs rather than passing them into the old native MLP constructor.

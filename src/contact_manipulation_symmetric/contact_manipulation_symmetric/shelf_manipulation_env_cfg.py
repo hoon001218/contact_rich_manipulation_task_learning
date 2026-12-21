@@ -48,11 +48,11 @@ class ActionsCfg:
 
 @configclass
 class ObservationsCfg:
-    """Identical 286D observations for A, or 232D with object-only geometry."""
+    """Identical 356D observations by default, or 302D with object-only geometry."""
 
     @configclass
     class PolicyCfg(ObservationGroupCfg):
-        """Ordered terms: objects + optional spaces, current 66D, previous 66D."""
+        """Objects and optional spaces, then current and previous 101D samples (legacy 66D)."""
 
         initial_scene = ObservationTermCfg(func=mdp.initial_scene_geometry)
         current = ObservationTermCfg(func=mdp.current_robot_sample)
@@ -272,6 +272,9 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     # Experiment A: both object OBBs and free spaces use robot-base coordinates.
     # Set env.scene_frame=eef for the previous F/T sensor-relative observations.
     scene_frame: str = "base"
+    # Append five base-frame fingertip pad poses to both robot samples.
+    # Set env.observe_fingertip_poses=False to reproduce the original 66D samples.
+    observe_fingertip_poses: bool = True
     # 10 observed OBBs + 6 initial spaces. Set to 0 for the object-only graph.
     max_spaces: int = 6
     # Staggered fixed-view surface queries; 0 restores reset-only Actor vision.
@@ -309,7 +312,7 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
             raise ValueError("max_spaces must be 0 (objects only) or 6 (object-space graph).")
         for name in ("transition_cuda_graph", "support_cuda_graph", "robot_start_cuda_graph", "dynamic_parking",
                      "relocation_include_front_corridors", "access_region_to_back_wall", "independent_scene_resets",
-                     "record_task_diagnostics", "weight_progress_by_pad"):
+                     "record_task_diagnostics", "weight_progress_by_pad", "observe_fingertip_poses"):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a boolean.")
         if self.relocation_include_front_corridors and self.spawn_rules.generation_mode != "sequential":

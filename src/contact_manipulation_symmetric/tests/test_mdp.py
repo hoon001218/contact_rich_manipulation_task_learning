@@ -4387,7 +4387,8 @@ class CudaGraphSwitchTests(unittest.TestCase):
         definition = next(node for node in ast.parse(source.read_text()).body
                           if isinstance(node, ast.ClassDef) and node.name == 'ShelfManipulationEnvCfg')
         names = ('transition_cuda_graph', 'support_cuda_graph', 'robot_start_cuda_graph',
-                 'independent_scene_resets', 'dynamic_parking', 'record_task_diagnostics', 'weight_progress_by_pad')
+                 'independent_scene_resets', 'dynamic_parking', 'record_task_diagnostics', 'weight_progress_by_pad',
+                 'observe_fingertip_poses')
         defaults = {node.target.id: ast.literal_eval(node.value) for node in definition.body
                     if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
                     and node.target.id in names}
@@ -5043,6 +5044,72 @@ class StateTests(unittest.TestCase):
 
 
 class NativeAdapterTests(unittest.TestCase):
+    def test_fingertips_preserve_pad_order_and_use_base_xyz_xyzw(self):
+        # Translated and rotated robot bases, shuffled link IDs and opposite signs
+        # exercise both the frame conversion and the quaternion output convention.
+        rng = np.random.default_rng(32)
+        base = Rotation.random(3, random_state=rng)
+        links = Rotation.random(3 * 9, random_state=rng)
+        xyz = rng.normal(size=(3, 9, 3))
+        origin = rng.normal(size=(3, 3))
+        offsets = rng.normal(scale=.01, size=(5, 3))
+        ids = [7, 1, 5, 3, 8]
+        q = torch.from_numpy(links.as_quat()[:, [3, 0, 1, 2]].reshape(3, 9, 4))
+        inv = torch.from_numpy(base.inv().as_quat()[:, [3, 0, 1, 2]])
+        result = obs.fingertip_poses_b(torch.from_numpy(xyz), -q, torch.from_numpy(origin), inv,
+                                      torch.tensor(ids), torch.from_numpy(offsets)).reshape(3, 5, 7)
+        for i in range(3):
+            pads = links[np.array(ids) + 9 * i]
+            expected = base[i].inv().apply(xyz[i, ids] + pads.apply(offsets) - origin[i])
+            expected_q = (base[i].inv() * pads).as_quat(canonical=True)
+            np.testing.assert_allclose(result[i], np.c_[expected, expected_q], atol=1.e-12)
+
+    def test_fingertip_history_reset_rollout_and_terminal_rows(self):
+        for frame, spaces in (("base", 6), ("eef", 0)):
+            with self.subTest(frame=frame):
+                env, action, _ = native_fixture()
+                env.cfg.observe_fingertip_poses = True
+                env.cfg.scene_frame, env.cfg.max_spaces = frame, spaces
+                if spaces:
+                    env.task_scene_data.spaces_b = torch.zeros(3, spaces, 9)
+                data = env.scene["robot"].data
+                # Add five distinct pad frames to the synthetic robot.
+                pads = data.root_pos_w[:, None] + torch.arange(15).reshape(1, 5, 3) * .01
+                data.body_link_pos_w = torch.cat((data.body_link_pos_w, pads), 1)
+                data.body_link_quat_w = torch.cat((data.body_link_quat_w, -identity(3, 5).float()), 1)
+                offsets = torch.arange(15).reshape(5, 3) * .001
+                width = 100 + 9 * spaces
+                self.assertEqual(obs.policy_observation(env).shape, (3, width + 202))
+                with patch.object(task, "_bind_fingertips", return_value=(torch.arange(4, 9), offsets)):
+                    task.reset_task(env)
+                first = obs.current_robot_sample(env).clone()
+                self.assertEqual(first.shape, (3, 101))
+                self.assertEqual(obs.previous_robot_sample(env).count_nonzero(), 0)
+                self.assertEqual(first[:, 54:66].count_nonzero(), 0)
+                tips = first[:, 66:].reshape(3, 5, 7)
+                torch.testing.assert_close(tips[..., :3], pads - data.root_pos_w[:, None] + offsets)
+                torch.testing.assert_close(tips[..., 3:], identity(3, 5).float().roll(-1, -1))
+                torch.testing.assert_close(first[:, 27:31], identity(3).float())
+
+                data.body_link_pos_w[:, 4:, 0] += .012
+                action.normalized_actions[:, 0] = .4
+                env.common_step_counter += 1
+                terminal = obs.policy_observation(env).clone()
+                torch.testing.assert_close(obs.critic_observation(env), terminal)
+                torch.testing.assert_close(obs.previous_robot_sample(env), first)
+                now = obs.current_robot_sample(env)
+                torch.testing.assert_close(now[:, 66::7], tips[..., 0] + .012)
+                torch.testing.assert_close(now[:, 54:66], action.normalized_actions)
+                torch.testing.assert_close(terminal[:, width:width + 101], now)
+
+                ids = torch.tensor([2, 0])
+                data.body_link_pos_w[ids, 4:, 2] += .023
+                task.reset_task(env, ids)
+                torch.testing.assert_close(env.extras["terminal_observation"], terminal)
+                torch.testing.assert_close(obs.policy_observation(env)[1], terminal[1])
+                self.assertEqual(obs.previous_robot_sample(env)[ids].count_nonzero(), 0)
+                torch.testing.assert_close(obs.current_robot_sample(env)[ids, 68::7], tips[ids, :, 2] + .023)
+
     def test_blocker_center_reuses_corrected_local_geometry_and_partial_reset_updates_only_selected_rows(self):
         env, _, _ = native_fixture(3)
         source = env.task_scene_data

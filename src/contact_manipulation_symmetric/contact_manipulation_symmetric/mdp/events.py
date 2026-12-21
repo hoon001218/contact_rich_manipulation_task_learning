@@ -41,11 +41,11 @@ from ..placement.sampling import (  # noqa: F401
     _sequential_maxrects_cut_all, _sequential_fitting_yaw_intervals, _sequential_patches,
 )
 from .observations import (
-    SI_200_8_RANGES, SI_200_8_RESOLUTION, ROBOT_SAMPLE_DIM, calibrate_wrench,
+    SI_200_8_RANGES, SI_200_8_RESOLUTION, ROBOT_SAMPLE_DIM, FINGERTIP_POSE_DIM, calibrate_wrench, fingertip_poses_b,
     dynamic_sample, geometry_in_eef_frame, spaces_in_eef_frame, pack_policy_observation, prepare_initial_geometry,
     quat_apply, quat_conjugate, quat_mul, self_motion_wrench, action_input_limits,
 )
-from .rewards import clearance_quality, object_motion_cost, singularity_margin
+from .rewards import _tactile_pad_geometry_binding, clearance_quality, object_motion_cost, singularity_margin
 from .curriculums import background_object_count, scene_sampling_parameters
 from .terminations import (
     FAILURE_REASON_NAMES, configured_termination_names, object_drop_condition, object_support_validity,
@@ -146,7 +146,7 @@ class TransitionBatch:
     sensor_range_exceeded: torch.Tensor  # N,6; before clipping
     shelf_pose: torch.Tensor           # N,7; world link pose, wxyz
     state_valid: torch.Tensor          # N; robot and sensor finite/ready
-    sample: torch.Tensor               # N,66; current robot/sensor/action observation
+    sample: torch.Tensor               # N,66 or N,101 with the five fingertip poses
     tcp_pose_b: torch.Tensor            # N,7; measured EEF in robot base
 
 
@@ -553,7 +553,7 @@ class TaskState:
 
     def __init__(self, num_envs, device, cfg, dt, *, dtype=torch.float32, step=0, termination_cfg=None,
                  active_capacity=None, actor_vision_update_interval=0, support_cuda_graph=True, max_spaces=0,
-                 record_task_diagnostics=False, scene_frame="eef"):
+                 record_task_diagnostics=False, scene_frame="eef", observe_fingertip_poses=False):
         cfg.__post_init__()
         if scene_frame not in ("base", "eef"):
             raise ValueError("scene_frame must be 'base' or 'eef'.")
@@ -596,7 +596,8 @@ class TaskState:
         self.critic_geometry_valid = zeros(n, observed, kind=torch.bool)
         self.critic_source_indices = torch.full((n, observed), -1, dtype=torch.long, device=device)
         self.tcp_pose_b = zeros(n, 7)
-        self.history = zeros(n, 2, ROBOT_SAMPLE_DIM)
+        self.observe_fingertip_poses = observe_fingertip_poses
+        self.history = zeros(n, 2, ROBOT_SAMPLE_DIM + (FINGERTIP_POSE_DIM if observe_fingertip_poses else 0))
         self.active = zeros(n, o, kind=torch.bool)
         self.target = zeros(n, o, kind=torch.bool)
         self.blocker = zeros(n, o, kind=torch.bool)
@@ -757,7 +758,7 @@ class TaskState:
         # The reset state has no completed action/contact sample in this episode.
         self.history[ids, 0, 31:37] = 0
         self.history[ids, 0, 37:54] = -1
-        self.history[ids, 0, 54:] = 0
+        self.history[ids, 0, 54:ROBOT_SAMPLE_DIM] = 0
         for name in ("previous_wrench", "elapsed_time", "stable_count", "tilt_count",
                      "support_loss_count", "tilt_angle", "completion_valid", "raw_goal",
                      "raw_goal_seen", "unsupported_goal_seen", "goal_failure_seen",
@@ -1229,6 +1230,7 @@ def _ensure_state(env):
                                      record_task_diagnostics=getattr(env.cfg, "record_task_diagnostics", False),
                                      active_capacity=_active_object_capacity(env),
                                      scene_frame=getattr(env.cfg, "scene_frame", "eef"),
+                                     observe_fingertip_poses=getattr(env.cfg, "observe_fingertip_poses", False),
                                      max_spaces=getattr(env.cfg, "max_spaces", 0),
                                      actor_vision_update_interval=getattr(env.cfg, "actor_vision_update_interval", 0),
                                      support_cuda_graph=getattr(env.cfg, "support_cuda_graph", True))
@@ -1241,6 +1243,15 @@ def _active_object_capacity(env):
     """Physical slots include unobserved objects used by rewards and failures."""
     rules = getattr(env, 'spawn_rules', getattr(env.cfg, 'spawn_rules', None))
     return rules.max_objects if rules is not None else env.cfg.mdp.max_objects
+
+
+def _bind_fingertips(env):
+    """Select five existing pad frames and surface offsets once, outside graph capture."""
+    from ..config.ur5e.scene import FINGERTIP_BODY_NAMES, TACTILE_BODY_NAMES
+
+    _, indices, offsets = _tactile_pad_geometry_binding(env)
+    slots = torch.tensor([TACTILE_BODY_NAMES.index(name) for name in FINGERTIP_BODY_NAMES], device=env.device)
+    return indices.index_select(0, slots), offsets.index_select(0, slots)
 
 
 def _bind_scene(env, state, scene):
@@ -1286,6 +1297,7 @@ def _bind_scene(env, state, scene):
     state.bindings = SimpleNamespace(
         robot=robot, objects=env.scene["object_collection"], shelf=env.scene["shelf"],
         joint_ids=joint_ids, tcp_id=tcp_ids[0],
+        fingertips=_bind_fingertips(env) if state.observe_fingertip_poses else None,
         sensor_id=names.index(scene.sensor_body_name), object_com_local=object_com_local,
         payload_ids=payload_ids, payload_mass=payload_mass, payload_inertia=payload_inertia,
         payload_com_local=payload_com_local, gravity=torch.tensor(env.sim.cfg.gravity, device=env.device),
@@ -1448,6 +1460,19 @@ def _validate_reset_data(env, scene, ids):
     return active_ids, active, target, blocker, observed, valid, matches
 
 
+def _robot_poses_b(b, position, rotation, root_position, root_rotation):
+    """Use identical measured frames for initial and completed control steps."""
+    inverse_root = quat_conjugate(root_rotation)
+    tcp_position = quat_apply(inverse_root, position[:, b.tcp_id] - root_position)
+    tcp_rotation = quat_mul(inverse_root, rotation[:, b.tcp_id])
+    tcp_rotation = torch.where(tcp_rotation[:, :1] < 0, -tcp_rotation, tcp_rotation)
+    tcp_pose = torch.cat((tcp_position, tcp_rotation), -1)
+    tips = None
+    if b.fingertips is not None:
+        tips = fingertip_poses_b(position, rotation, root_position, inverse_root, *b.fingertips)
+    return tcp_pose, tips
+
+
 @torch.no_grad()
 def _transition_tensors(env, state, rows, values):
     """Pure tensor transform after native physics/sensor acquisition."""
@@ -1487,11 +1512,7 @@ def _transition_tensors(env, state, rows, values):
     )
     compensation_valid = torch.isfinite(self_load).all(-1)
     observation_wrench = torch.where((wrench_valid & compensation_valid)[:, None], measured - self_load, 0.0)
-    inverse_root = quat_conjugate(root_rotation[rows])
-    position = quat_apply(inverse_root, body_position[:, b.tcp_id] - root_position[rows])
-    orientation = quat_mul(inverse_root, body_rotation[:, b.tcp_id])
-    orientation = torch.where(orientation[:, :1] < 0, -orientation, orientation)
-    tcp_pose = torch.cat((position, orientation), -1)
+    tcp_pose, tips = _robot_poses_b(b, body_position, body_rotation, root_position[rows], root_rotation[rows])
     joint_pos = joint_position[rows].index_select(1, b.joint_ids)
     joint_vel = joint_velocity[rows].index_select(1, b.joint_ids)
     tactile_valid = tactile_valid_all[rows] & torch.isfinite(tactile_force).all(-1)
@@ -1501,6 +1522,7 @@ def _transition_tensors(env, state, rows, values):
         torch.linalg.vector_norm(tactile_force, dim=-1) > state.cfg.tactile_threshold,
         tactile_valid, torch.nan_to_num(accepted_actions, nan=0.0, posinf=1.0, neginf=-1.0), joint_position_scale=state.cfg.joint_position_scale,
         joint_velocity_scale=state.cfg.joint_velocity_scale, wrench_ranges=b.ranges,
+        fingertip_poses=tips,
     )
     valid = (torch.isfinite(sample).all(-1) & torch.isfinite(raw_wrench).all(-1)
              & wrench_valid & compensation_valid & torch.isfinite(actions[rows]).all(-1)
@@ -1560,15 +1582,13 @@ def _read_reset_snapshot(env, state, ids):
     center, corners, rotation = object_geometry(
         pose, b.local_center[ids], b.local_corners[ids], b.upright[ids])
     position, orientation = data.body_link_pos_w[ids], data.body_link_quat_w[ids]
-    inverse_root = quat_conjugate(data.root_quat_w[ids])
-    tcp_position = quat_apply(inverse_root, position[:, b.tcp_id] - data.root_pos_w[ids])
-    tcp_rotation = quat_mul(inverse_root, orientation[:, b.tcp_id])
-    tcp_rotation = torch.where(tcp_rotation[:, :1] < 0, -tcp_rotation, tcp_rotation)
-    tcp_pose = torch.cat((tcp_position, tcp_rotation), -1)
+    tcp_pose, tips = _robot_poses_b(b, position, orientation, data.root_pos_w[ids], data.root_quat_w[ids])
     joints = data.joint_pos[ids].index_select(1, b.joint_ids) / state.cfg.joint_position_scale
     velocity = data.joint_vel[ids].index_select(1, b.joint_ids) / state.cfg.joint_velocity_scale
-    sample = torch.cat((joints, velocity, tcp_pose,
-                        joints.new_zeros((ids.numel(), ROBOT_SAMPLE_DIM - 31))), -1)
+    fields = (joints, velocity, tcp_pose, joints.new_zeros((ids.numel(), ROBOT_SAMPLE_DIM - 31)))
+    if tips is not None:
+        fields += (tips,)
+    sample = torch.cat(fields, -1)
     # reset_scene writes zero object velocities before this snapshot. Reuse that
     # known reset state instead of requesting an extra PhysX velocity buffer.
     return SimpleNamespace(center=center, corners=corners, rotation=rotation,
@@ -1655,12 +1675,15 @@ def reset_task(env, env_ids=None):
         getattr(b, name)[ids] = getattr(prepared, name)
     initial = _read_reset_snapshot(env, state, ids)
     shelf_ok = torch.isfinite(initial.shelf_pose).all() & (initial.shelf_pose[:, 3:].norm(dim=-1) > 1.e-8).all()
-    robot_ok = torch.isfinite(initial.sample[:, :31]).all() & (initial.tcp_pose_b[:, 3:7].norm(dim=-1) > 1.e-8).all()
+    robot_ok = torch.isfinite(initial.sample).all() & (initial.tcp_pose_b[:, 3:7].norm(dim=-1) > 1.e-8).all()
+    if state.observe_fingertip_poses:
+        tips = initial.sample[:, ROBOT_SAMPLE_DIM:].unflatten(-1, (5, 7))
+        robot_ok &= (tips[..., 3:].norm(dim=-1) > 1.e-8).all()
     shelf_valid, robot_valid = torch.stack((shelf_ok, robot_ok)).tolist()
     if not shelf_valid:
         raise ValueError("Reset shelf pose must be finite with a valid quaternion.")
     if not robot_valid:
-        raise ValueError("Reset robot joint/EEF measurements must be finite with a valid quaternion.")
+        raise ValueError("Reset robot measurements must be finite with valid EEF and fingertip quaternions.")
     expand = lambda value: value.expand(ids.numel(), *value.shape[1:])
     manager = getattr(env, "termination_manager", None)
     if state.ready and runtime is not None and manager is not None:

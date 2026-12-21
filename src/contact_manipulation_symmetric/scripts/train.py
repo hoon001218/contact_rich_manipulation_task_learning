@@ -68,6 +68,7 @@ from contact_manipulation_symmetric.mdp.curriculums import (
     object_count_range, prepare_scene_layout, scene_object_count_curriculum,
 )
 from contact_manipulation_symmetric.mdp.events import SensorMonitoringLogger, TensorboardSensorMonitor
+from contact_manipulation_symmetric.mdp.observations import FINGERTIP_POSE_DIM, ROBOT_SAMPLE_DIM
 
 torch.backends.cuda.matmul.allow_tf32 = True
 torch.backends.cudnn.allow_tf32 = True
@@ -111,13 +112,17 @@ def sync_time_penalty_curriculum(env, env_cfg, *, completed_iterations=0, num_st
     manager.compute()
 
 
-def configure_scene_graph(agent_cfg, *, max_spaces, space_attention, scene_frame):
-    """Synchronize the two independent graph encoders before saving the run config."""
+def configure_scene_graph(agent_cfg, *, max_spaces, space_attention, scene_frame, observe_fingertip_poses=True):
+    """Synchronize both encoders with the environment before saving the run config."""
     if scene_frame not in ("base", "eef"):
         raise ValueError("env.scene_frame must be 'base' or 'eef'.")
+    if not isinstance(observe_fingertip_poses, bool):
+        raise ValueError("env.observe_fingertip_poses must be a boolean.")
+    step_features = ROBOT_SAMPLE_DIM + (FINGERTIP_POSE_DIM if observe_fingertip_poses else 0)
     for model in (agent_cfg.actor, agent_cfg.critic):
         model.model_cfg["max_spaces"] = max_spaces
         model.model_cfg["scene_frame"] = scene_frame
+        model.model_cfg["step_features"] = step_features
         if space_attention:
             model.model_cfg["scene_readout"] = "space_attention"
     readout = agent_cfg.actor.model_cfg["scene_readout"]
@@ -128,13 +133,15 @@ def configure_scene_graph(agent_cfg, *, max_spaces, space_attention, scene_frame
     return readout
 
 
-def checkpoint_completed_iterations(path, *, max_spaces=None, scene_readout=None, scene_frame=None):
+def checkpoint_completed_iterations(path, *, max_spaces=None, scene_readout=None, scene_frame=None,
+                                    observe_fingertip_poses=None):
     """Read the native clock before the initial reset, without allocating on GPU."""
     if path is None:
         return 0
     checkpoint = torch.load(path, map_location="cpu", weights_only=False)
     if max_spaces is not None:
-        validate_resume_spaces(checkpoint, max_spaces, scene_readout=scene_readout, scene_frame=scene_frame)
+        validate_resume_spaces(checkpoint, max_spaces, scene_readout=scene_readout, scene_frame=scene_frame,
+                               observe_fingertip_poses=observe_fingertip_poses)
     iteration = checkpoint.get("iter")
     if isinstance(iteration, bool) or not isinstance(iteration, int) or iteration < 0:
         raise ValueError("Resume checkpoint must contain a nonnegative native 'iter' integer.")
@@ -202,11 +209,13 @@ def main(env_cfg, agent_cfg):
                    if agent_cfg.resume else None)
     readout = configure_scene_graph(
         agent_cfg, max_spaces=env_cfg.max_spaces, space_attention=args_cli.space_attention, scene_frame=env_cfg.scene_frame,
+        observe_fingertip_poses=env_cfg.observe_fingertip_poses,
     )
     print(f"[INFO] Actor and critic scene readout: {readout}, space slots: {env_cfg.max_spaces}, "
-          f"scene frame: {env_cfg.scene_frame}", flush=True)
+          f"scene frame: {env_cfg.scene_frame}, fingertip poses: {env_cfg.observe_fingertip_poses}", flush=True)
     resume_completed = checkpoint_completed_iterations(
         resume_path, max_spaces=env_cfg.max_spaces, scene_readout=readout, scene_frame=env_cfg.scene_frame,
+        observe_fingertip_poses=env_cfg.observe_fingertip_poses,
     )
     prepare_scene_layout(env_cfg, agent_cfg, completed_iterations=resume_completed, training=True)
     if env_cfg.independent_scene_resets and resume_completed:

@@ -60,6 +60,9 @@ def observation(cfg: ModelCfg, batch: int = 3) -> torch.Tensor:
     history = torch.randn(batch, cfg.history_steps, cfg.step_features)
     history[..., 27:31] = torch.nn.functional.normalize(history[..., 27:31], dim=-1)
     history[..., 37:54] = torch.randint(0, 2, (batch, cfg.history_steps, 17)).float()
+    if cfg.step_features == 101:
+        tips = history[..., 66:].view(batch, cfg.history_steps, 5, 7)
+        tips[..., 3:] = torch.nn.functional.normalize(tips[..., 3:], dim=-1)
     if cfg.history_steps > 1:
         history[-1, 1:] = 0
     if cfg.max_spaces:
@@ -670,6 +673,7 @@ class SmallVectorEnv:
     def __init__(self, model_cfg, num_envs=2, critic_cfg=None):
         self.num_envs = num_envs
         self.num_actions = model_cfg.action_dim
+        self.history_width = model_cfg.history_steps * model_cfg.step_features
         self.device = "cpu"
         self.cfg = SimpleNamespace()
         self.max_episode_length = 2
@@ -682,7 +686,8 @@ class SmallVectorEnv:
         self.steps = 0
 
     def get_observations(self):
-        critic = torch.cat((self.critic_current[:, :-132], self.current[:, -132:]), dim=-1)
+        width = self.history_width
+        critic = torch.cat((self.critic_current[:, :-width], self.current[:, -width:]), dim=-1)
         return TensorDict({"policy": self.current.clone(), "critic": critic}, batch_size=[self.num_envs])
 
     def step(self, actions):
@@ -874,7 +879,7 @@ class NativeLearningTests(unittest.TestCase):
                        if isinstance(node, ast.AnnAssign) and node.target.id == "model_cfg")
         self.assertEqual(readout.func.id, "ModelCfg")
         self.assertEqual({keyword.arg: ast.literal_eval(keyword.value) for keyword in readout.keywords},
-                         {"scene_readout": "attention", "max_spaces": 6, "scene_frame": "base"})
+                         {"scene_readout": "attention", "max_spaces": 6, "scene_frame": "base", "step_features": 101})
         # Scene features keep their ReLU contract; only the native heads use ELU.
         self.assertEqual(actor["hidden_dims"], [256, 128])
         self.assertEqual(actor["activation"], "elu")
@@ -1300,10 +1305,11 @@ class NativeLearningTests(unittest.TestCase):
                 agent = SimpleNamespace(obs_groups=deepcopy(current["obs_groups"]),
                                         actor=SimpleNamespace(**deepcopy(current["actor"])),
                                         critic=SimpleNamespace(**deepcopy(current["critic"])))
-                env_cfg = SimpleNamespace(max_spaces=6, scene_frame="base")
+                env_cfg = SimpleNamespace(max_spaces=6, scene_frame="base", observe_fingertip_poses=True)
                 checkpoint = prepare_inference_checkpoint(agent, path, env_cfg=env_cfg)
                 self.assertEqual(env_cfg.max_spaces, 0)
                 self.assertEqual(env_cfg.scene_frame, "eef")
+                self.assertIs(env_cfg.observe_fingertip_poses, False)
                 with self.assertRaisesRegex(ValueError, "env.scene_frame=eef"):
                     validate_resume_spaces(checkpoint, 0, scene_frame="base")
                 self.assertEqual(agent.actor.model_cfg["max_spaces"], 0)
@@ -1345,15 +1351,31 @@ class NativeLearningTests(unittest.TestCase):
             self.assertTrue(torch.isfinite(new).all())
             self.assertFalse(torch.equal(old, new))
 
+    def test_both_heads_receive_current_and_previous_fingertips_during_ppo(self):
+        cfg = ModelCfg(max_spaces=6, scene_readout="attention", scene_frame="base", step_features=101)
+        algorithm, env = make_algorithm(runner_config(cfg))
+        obs = env.get_observations()
+        self.assertEqual(obs["policy"].shape, (2, 356))
+        for model in (algorithm.actor, algorithm.critic):
+            self.assertEqual(model.mlp[0].in_features, 330)
+            history = model.get_latent(obs)[..., -202:].reshape(2, 2, 101)
+            torch.testing.assert_close(history, obs["policy"][:, -202:].reshape(2, 2, 101))
+            self.assertEqual(history[-1, 1].count_nonzero(), 0)
+            self.assertTrue(history[0, :, 66:].count_nonzero(dim=-1).eq(35).all())
+        collect(algorithm, env)
+        algorithm.update()
+
     def test_space_checkpoint_syncs_observations_before_playback_and_checks_resume(self):
         for readout in ("attention", "space_attention"):
-            with self.subTest(readout=readout):
-                self._check_space_checkpoint(readout)
+            for step_features in (66, 101):
+                with self.subTest(readout=readout, step_features=step_features):
+                    self._check_space_checkpoint(readout, step_features)
 
-    def _check_space_checkpoint(self, readout):
-        model_cfg = ModelCfg(max_spaces=6, scene_readout=readout, scene_frame="base")
+    def _check_space_checkpoint(self, readout, step_features):
+        model_cfg = ModelCfg(max_spaces=6, scene_readout=readout, scene_frame="base", step_features=step_features)
         env = SmallVectorEnv(model_cfg)
-        self.assertEqual(env.initial.shape[-1], 286)
+        fingertips = step_features == 101
+        self.assertEqual(env.initial.shape[-1], 356 if fingertips else 286)
         with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
             source = OnPolicyRunner(env, runner_config(model_cfg), log_dir=None, device="cpu")
             saved = deepcopy(source.alg.save())
@@ -1363,13 +1385,17 @@ class NativeLearningTests(unittest.TestCase):
             current = runner_config(ModelCfg(scene_readout="attention"))
             agent = SimpleNamespace(actor=SimpleNamespace(**current["actor"]),
                                     critic=SimpleNamespace(**current["critic"]))
-            env_cfg = SimpleNamespace(max_spaces=0, scene_frame="eef")
+            env_cfg = SimpleNamespace(max_spaces=0, scene_frame="eef", observe_fingertip_poses=not fingertips)
             checkpoint = prepare_inference_checkpoint(agent, path, env_cfg=env_cfg)
             self.assertEqual(env_cfg.max_spaces, 6)
             self.assertEqual(env_cfg.scene_frame, "base")
+            self.assertIs(env_cfg.observe_fingertip_poses, fingertips)
             self.assertEqual(agent.actor.model_cfg, asdict(model_cfg))
             self.assertEqual(agent.critic.model_cfg, asdict(model_cfg))
-            validate_resume_spaces(checkpoint, 6, scene_readout=readout, scene_frame="base")
+            validate_resume_spaces(checkpoint, 6, scene_readout=readout, scene_frame="base",
+                                   observe_fingertip_poses=fingertips)
+            with self.assertRaisesRegex(ValueError, f"env.observe_fingertip_poses={fingertips}"):
+                validate_resume_spaces(checkpoint, 6, observe_fingertip_poses=not fingertips)
             with self.assertRaisesRegex(ValueError, "env.scene_frame=base"):
                 validate_resume_spaces(checkpoint, 6, scene_readout=readout, scene_frame="eef")
             other = "attention" if readout == "space_attention" else "space_attention"
@@ -1387,7 +1413,12 @@ class NativeLearningTests(unittest.TestCase):
                         obs = env.get_observations()
                         torch.testing.assert_close(getattr(restored.alg, role)(obs),
                                                    getattr(source.alg, role)(obs), rtol=0, atol=0)
-            saved["critic_state_dict"]["_extra_state"]["model_cfg"]["scene_frame"] = "eef"
+            critic_cfg = saved["critic_state_dict"]["_extra_state"]["model_cfg"]
+            critic_cfg["step_features"] = 66 if fingertips else 101
+            torch.save(saved, path)
+            with self.assertRaisesRegex(ValueError, "history widths"):
+                prepare_inference_checkpoint(agent, path, env_cfg=env_cfg)
+            critic_cfg.update(step_features=step_features, scene_frame="eef")
             torch.save(saved, path)
             with self.assertRaisesRegex(ValueError, "scene frames"):
                 prepare_inference_checkpoint(agent, path, env_cfg=env_cfg)

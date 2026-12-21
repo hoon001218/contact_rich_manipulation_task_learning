@@ -83,6 +83,7 @@ def load_configs():
         scene_readout: str = "full"
         max_spaces: int = 0
         scene_frame: str = "eef"
+        step_features: int = 66
 
     @configclass
     class TermCfg:
@@ -148,6 +149,9 @@ class ExperimentConfigurationTests(unittest.TestCase):
         runner = self.baseline_runner()
         self.assertEqual(cfg.max_spaces, 6)
         self.assertEqual(cfg.scene_frame, "base")
+        self.assertIs(cfg.observe_fingertip_poses, True)
+        self.assertEqual(runner.actor.model_cfg["step_features"], 101)
+        self.assertEqual(runner.critic.model_cfg["step_features"], 101)
         self.assertEqual(runner.actor.model_cfg["scene_frame"], cfg.scene_frame)
         self.assertEqual(runner.critic.model_cfg["scene_frame"], cfg.scene_frame)
         self.assertEqual(runner.actor.model_cfg["max_spaces"], cfg.max_spaces)
@@ -281,7 +285,7 @@ class ExperimentConfigurationTests(unittest.TestCase):
         tree = ast.parse(path.read_text())
         tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef)
                      and node.name == "configure_scene_graph"]
-        scope = {}
+        scope = {"ROBOT_SAMPLE_DIM": 66, "FINGERTIP_POSE_DIM": 35}
         exec(compile(tree, str(path), "exec"), scope)
         configure = scope["configure_scene_graph"]
         runner = self.baseline_runner()
@@ -297,10 +301,18 @@ class ExperimentConfigurationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "scene_frame"):
             configure(self.baseline_runner(), max_spaces=6, space_attention=False, scene_frame="world")
         runner = self.baseline_runner()
-        self.assertEqual(configure(runner, max_spaces=0, space_attention=False, scene_frame="eef"), "attention")
+        self.assertEqual(configure(runner, max_spaces=0, space_attention=False, scene_frame="eef",
+                                   observe_fingertip_poses=False), "attention")
         for model in (runner.actor, runner.critic):
             self.assertEqual(model.model_cfg["scene_frame"], "eef")
             self.assertEqual(model.model_cfg["max_spaces"], 0)
+            self.assertEqual(model.model_cfg["step_features"], 66)
+        configure(runner, max_spaces=0, space_attention=False, scene_frame="eef", observe_fingertip_poses=True)
+        for model in (runner.actor, runner.critic):
+            self.assertEqual(model.model_cfg["scene_frame"], "eef")
+            self.assertEqual(model.model_cfg["step_features"], 101)
+        with self.assertRaisesRegex(ValueError, "observe_fingertip_poses"):
+            configure(runner, max_spaces=0, space_attention=False, scene_frame="base", observe_fingertip_poses="False")
 
     def test_registration_uses_deferred_native_entry_points(self):
         registrations = []

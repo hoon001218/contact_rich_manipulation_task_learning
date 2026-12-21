@@ -1,10 +1,20 @@
 # Contact Manipulation Symmetric
 
+## 손끝 5개 자세와 이력 (2026-12-21)
+
+새 학습은 [`observe_fingertip_poses=True`](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py)를 사용한다.
+Actor와 Critic에 장면 154D, 현재 101D, 직전 101D 순서로 총 356D가 들어간다.
+각 스텝의 기존 66개 값 뒤에 엄지·검지·중지·약지·소지 순으로 손끝 자세 35개 값을 붙인다.
+
+- 각 손끝은 로봇 Base 기준 `(x, y, z, qx, qy, qz, qw)`다. 위치는 접촉 보상과 같은 손끝 패드 표면 대표점(m), 회전은 해당 패드 링크의 방향이다. `qw`가 음수면 부호를 뒤집는다. 기존 EEF와 OBB의 쿼터니언은 WXYZ를 유지한다.
+- 손끝은 `env.scene_frame=eef`여도 Base 기준이다. 정책 주기 20 ms마다 이력을 갱신한다. 리셋한 환경의 현재값은 초기 자세로 채우고 직전값은 모두 0으로 둔다.
+- 기존 66D 이력으로 학습하거나 이전 모델을 재개하려면 `env.observe_fingertip_poses=False`를 붙인다. 다른 설정도 저장 당시와 맞춰야 한다. 손끝 입력을 새로 켜려면 처음부터 학습한다. 두 재생 스크립트는 체크포인트의 입력 크기를 자동으로 복원한다.
+
 ## 장면 좌표계 실험 A (2026-12-21)
 
 새 학습의 기본값은 [`scene_frame="base"`](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py)다.
 Actor와 Critic 모두 관측한 물체 OBB와 초기 빈 공간을 로봇 Base 좌표계로 받는다.
-기본 비전 설정에서는 손목을 움직여도 같은 에피소드의 장면 154D가 유지되고 로봇 이력 132D는 계속 갱신된다.
+기본 비전 설정에서는 손목을 움직여도 같은 에피소드의 장면 154D가 유지되고 로봇 이력 202D는 계속 갱신된다.
 F/T 측정과 OSC 명령은 센서 좌표계를 유지한다. 패드별 보상은 아래 실험 B 설정을 그대로 사용한다.
 
 저장소 루트에서 새 학습을 시작한다. 환경 수는 서버 사양에 맞춰 지정할 수 있다.
@@ -35,9 +45,9 @@ Clearance(30)와 Relocation(42)은 양의 개선량에 현재 접촉한 패드�
 
 | 학습 설정 | 그래프 | 관측 차원 | 장면 출력 |
 |---|---|---:|---:|
-| `env.max_spaces=6` (기본) | 물체 10슬롯 + 초기 공간 최대 6개 | 286 | 128 |
-| `env.max_spaces=0` | 기존 물체 10슬롯 | 232 | 128 |
-| `--space_attention` | 물체 10슬롯 + 초기 공간 최대 6개, 공간 전용 query 추가 | 286 | 192 |
+| `env.max_spaces=6` (기본) | 물체 10슬롯 + 초기 공간 최대 6개 | 356 | 128 |
+| `env.max_spaces=0` | 기존 물체 10슬롯 | 302 | 128 |
+| `--space_attention` | 물체 10슬롯 + 초기 공간 최대 6개, 공간 전용 query 추가 | 356 | 192 |
 
 저장소 루트에서 첫 번째 명령으로 A안을 학습한다. 두 번째 명령으로 공간 검출과 공간 관련 연산을 끄고 기존 물체 전용 GNN을 학습한다. 다른 학습 설정은 같다.
 
@@ -52,7 +62,7 @@ Clearance(30)와 Relocation(42)은 양의 개선량에 현재 접촉한 패드�
 - 관측된 Blocker의 바닥 면적 이상인 조각 중 넓은 순으로 6개까지 사용한다. 면적이 같으면 Blocker 중심과 사각형 사이의 거리가 짧은 쪽을 우선한다. 생성기의 예약 영역과 보상용 영역은 입력하지 않는다.
 - 공간마다 중심과 가로·깊이 방향의 반쪽 변 벡터를 물체와 같은 좌표계의 3D 값 3개로 표현한다. 비어 있는 슬롯은 메시지와 attention에서 제외한다.
 - `env.initial_vision.space_backend=auto`가 기본이다. CUDA 학습에서는 초기 깊이 영상의 빈 공간 검출부터 직사각형 분할과 노드 선정까지 GPU로 처리한다. 이전 CPU 계산은 `env.initial_vision.space_backend=cpu`로 선택한다. [정확도 및 처리 시간 비교](../../docs/independent_resets_20261215/gpu_space/README.md)
-- [통합 GNN](contact_manipulation_symmetric/config/ur5e/agents/space_graph.py)은 두 층 모두에서 물체 간, 물체와 공간 간, 공간 간 메시지를 교환한다. Target과 Blocker에서 만든 두 query가 전체 유효 노드를 읽는다. 128D 장면 출력에 로봇 이력 132D를 합친 MLP 입력은 260D다.
+- [통합 GNN](contact_manipulation_symmetric/config/ur5e/agents/space_graph.py)은 두 층 모두에서 물체 간, 물체와 공간 간, 공간 간 메시지를 교환한다. Target과 Blocker에서 만든 두 query가 전체 유효 노드를 읽는다. 128D 장면 출력에 로봇 이력 202D를 합친 MLP 입력은 330D다.
 
 ### 빈 공간 전용 Attention 실험
 
@@ -60,7 +70,7 @@ Clearance(30)와 Relocation(42)은 양의 개선량에 현재 접촉한 패드�
 ./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --headless --num_envs 1024 --max_iterations 90000 --space_attention
 ```
 
-Actor와 Critic은 각각 기존 128D 출력에 64D를 추가한다. 두 층의 메시지 교환을 마친 Target과 Blocker의 특징을 연결해 세 번째 query를 만든다. 별도로 학습하는 key와 value에는 같은 GNN의 유효 공간 노드만 사용한다. 물체가 많아도 이 경로에서는 공간끼리만 가중치를 나눈다. 공간이 하나면 그 공간의 value를 그대로 전달하고, 하나도 없으면 64D가 모두 0이다. 장면 192D와 로봇 이력 132D를 합친 MLP 입력은 324D다.
+Actor와 Critic은 각각 기존 128D 출력에 64D를 추가한다. 두 층의 메시지 교환을 마친 Target과 Blocker의 특징을 연결해 세 번째 query를 만든다. 별도로 학습하는 key와 value에는 같은 GNN의 유효 공간 노드만 사용한다. 물체가 많아도 이 경로에서는 공간끼리만 가중치를 나눈다. 공간이 하나면 그 공간의 value를 그대로 전달하고, 하나도 없으면 64D가 모두 0이다. 장면 192D와 로봇 이력 202D를 합친 MLP 입력은 394D다.
 
 이 실험은 `env.max_spaces=6`을 사용한다. 재개할 때도 `--space_attention`을 붙인다. 기본 128D 모델을 새로 학습하려면 옵션을 생략한다. 재생 시에는 별도 옵션이 필요 없다.
 
@@ -250,7 +260,7 @@ Terminal 보상과 다른 설정은 이번 변경에 포함하지 않는다.
 전달하며, 실제 6축 load-cell을 이용한 OSC 내부 오차 보정은 아직 구현하지 않았다.
 
 `src/contact_manipulation`의 현재 구현을 독립 복사한 GNN 비교 프로젝트다.
-**Actor와 Critic이 동일한 286D 관측값을 입력받는다.** 물체 전용 설정에서는 232D다. 두 모델의
+**Actor와 Critic이 동일한 356D 관측값을 입력받는다.** 물체 전용 설정에서는 302D다. 두 모델의
 GNN·attention·MLP 가중치는 독립적이며, Critic의 출력은 value1D다.
 기존 `contact_manipulation_parallel`은 별도의 MLP 실험이다.
 
@@ -260,8 +270,8 @@ GNN·attention·MLP 가중치는 독립적이며, Critic의 출력은 value1D다
 |---|---|---|
 | Actor 물체100D | 보이는 표면에서 추정한 OBB | 동일 |
 | Critic 물체100D | 최초 인식 ID의 현재 GT OBB | **Actor와 같은 OBB·가시성·padding** |
-| 현재·직전 이력132D | 로봇·F/T·tactile·적용 action | 동일 |
-| Actor/Critic 입력 | 각각232D, 기하 값이 다름 | 각각 286D 또는 232D, 전체 값이 같음 |
+| 현재·직전 이력 | 로봇·F/T·tactile·적용 action 132D | 손끝 자세 70D를 더한 202D |
+| Actor/Critic 입력 | 각각232D, 기하 값이 다름 | 각각 356D 또는 302D, 전체 값이 같음 |
 | 최종 Actor/Critic MLP 은닉층 | ReLU | **ELU** (2026-11-07 비교 설정) |
 | Critic observation contract | `tracked_initial_objects_v1` | `actor_observation_v1` |
 | Task ID | `Isaac-Contact-Manipulation-UR5e-v0` | `Isaac-Contact-Manipulation-Symmetric-UR5e-v0` |
@@ -287,7 +297,7 @@ Asset과 Isaac Lab checkout은 저장소의 공통 경로를 사용하고, 초�
 |---|---|
 | 모델 | 독립 Actor/Critic, GNN2층·64D(ReLU), role attention, MLP256→128(ELU) |
 | Action | sensor-frame wrench6 + Hand6 =12D |
-| Observation | 물체 100 + 공간 54 + 현재 66 + 직전 66 = 286D, 공간을 끄면 232D |
+| Observation | 물체 100 + 공간 54 + 현재 101 + 직전 101 = 356D, 공간을 끄면 302D |
 | 물리·OSC / 정책 | 100 Hz / 50 Hz (`dt=0.01`, `decimation=2`) |
 | PhysX 접촉 순서 | `solve_articulation_contact_last=True` |
 | 기본 렌더링 | 정책 스텝마다 1회, 시뮬레이션 시간 기준 50 Hz (`render_interval=decimation`) |
@@ -596,7 +606,7 @@ CurriculumManager를 사용하고, 센서 모니터는 native logger의 기록 �
 Checkpoint helper는 관측 계약을 검사한 뒤 공식 runner의 load를 호출한다.
 
 RolloutStorage는 한 개이며 `policy`, `critic`을 각각 저장한다. 두 tensor의 값은 같고,
-shape은 `[36, num_envs, 286]`이며 물체 전용 설정에서는 마지막 차원이 232다. Actor/Critic의 encoder·attention·MLP 파라미터는 공유하지 않는다.
+shape은 `[36, num_envs, 356]`이며 물체 전용 설정에서는 마지막 차원이 302다. Actor/Critic의 encoder·attention·MLP 파라미터는 공유하지 않는다.
 
 ## 실행
 

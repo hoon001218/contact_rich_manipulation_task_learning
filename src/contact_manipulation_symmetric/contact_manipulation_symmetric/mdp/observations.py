@@ -4,8 +4,8 @@ Actor camera geometry is held in robot-base coordinates between scheduled ray
 updates. The optional EEF representation follows the measured F/T sensor pose.
 Slots 0/1 are target/blocker. History
 contains the current and previous sample, newest first. The critic receives exactly
-the same cached visible geometry and history as the actor. All quaternions use
-``(w, x, y, z)``. Quaternion operations use Isaac Lab tensor utilities.
+the same cached visible geometry and history as the actor. Quaternion math and
+the original EEF/OBB fields use WXYZ. Only the appended fingertip poses use XYZW.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ SI_200_8_RANGES = (200.0, 200.0, 360.0, 8.0, 8.0, 8.0)
 SI_200_8_RESOLUTION = (0.1, 0.1, 0.1, 0.005, 0.005, 0.005)
 ACTION_DIM = 12  # Sensor-frame wrench 6, then independent hand positions 6.
 ROBOT_SAMPLE_DIM = 54 + ACTION_DIM
+FINGERTIP_POSE_DIM = 5 * 7
 
 
 def wrench_action_limits(scale):
@@ -64,6 +65,15 @@ def quat_apply(quaternion: torch.Tensor, vector: torch.Tensor) -> torch.Tensor:
 
 def quat_mul(left: torch.Tensor, right: torch.Tensor) -> torch.Tensor:
     return _lab_quat_mul(*torch.broadcast_tensors(left, right))
+
+
+def fingertip_poses_b(body_position, body_rotation, root_position, inverse_root, tip_ids, offsets):
+    """Five measured pad surface frames in robot base, thumb to little, XYZ + XYZW."""
+    position = body_position.index_select(1, tip_ids)
+    rotation = body_rotation.index_select(1, tip_ids)
+    q = quat_unique(quat_mul(inverse_root[:, None], rotation))
+    p = quat_apply(inverse_root[:, None], position - root_position[:, None]) + quat_apply(q, offsets)
+    return torch.cat((p, q[..., 1:], q[..., :1]), dim=-1).flatten(1)
 
 
 def select_initial_geometry_indices(
@@ -180,8 +190,9 @@ def pack_policy_observation(
     """Pack objects and optional spaces in one common frame, then newest-first robot history."""
     if geometry.ndim != 3 or geometry.shape[-1] != 10:
         raise ValueError("Geometry must have shape [N, M, 10].")
-    if history.shape != (geometry.shape[0], 2, ROBOT_SAMPLE_DIM):
-        raise ValueError("History must contain current and previous samples with shape [N, 2, 66].")
+    if (history.ndim != 3 or history.shape[:2] != (geometry.shape[0], 2)
+            or history.shape[-1] not in (ROBOT_SAMPLE_DIM, ROBOT_SAMPLE_DIM + FINGERTIP_POSE_DIM)):
+        raise ValueError("History must contain current and previous samples with shape [N, 2, 66 or 101].")
     parts = [geometry.flatten(1)]
     if spaces is not None:
         if spaces.shape != (geometry.shape[0], 6, 9):
@@ -226,8 +237,9 @@ def dynamic_sample(
     joint_position_scale: float = math.pi,
     joint_velocity_scale: float = 2.0,
     wrench_ranges: torch.Tensor | None = None,
+    fingertip_poses: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Assemble one 66D robot/sensor/action sample with no device-to-host reads.
+    """Assemble the original 66 values and optional 35 fingertip values on-device.
 
     The 12 independent joints are arm 6 then hand 6; mimic joints are excluded.
     F/T remains in the physical sensor frame, after distal self-load removal.
@@ -253,8 +265,11 @@ def dynamic_sample(
         wrench_ranges = measured_wrench.new_tensor(SI_200_8_RANGES)
     normalized_wrench = (measured_wrench / wrench_ranges).clamp(-5.0, 5.0)
     tactile = torch.where(tactile_valid, tactile_contacts.to(joint_pos.dtype), -1.0)
-    return torch.cat((joint_pos / joint_position_scale, joint_vel / joint_velocity_scale,
-                      tcp_pose_b, normalized_wrench, tactile, previous_action), dim=-1)
+    fields = (joint_pos / joint_position_scale, joint_vel / joint_velocity_scale,
+              tcp_pose_b, normalized_wrench, tactile, previous_action)
+    if fingertip_poses is not None:
+        fields += (fingertip_poses,)
+    return torch.cat(fields, dim=-1)
 
 
 def calibrate_wrench(
@@ -292,7 +307,8 @@ def policy_observation(env, *, refresh_vision=True) -> torch.Tensor:
 
 def initial_scene_geometry(env) -> torch.Tensor:
     """Observed OBBs and optional initial spaces in the configured scene frame."""
-    return policy_observation(env)[:, :-2 * ROBOT_SAMPLE_DIM]
+    observation = policy_observation(env)
+    return observation[:, :-2 * env._contact_mdp.history.shape[-1]]
 
 
 def critic_observation(env) -> torch.Tensor:
@@ -307,9 +323,12 @@ def critic_scene_geometry(env) -> torch.Tensor:
 
 def current_robot_sample(env) -> torch.Tensor:
     """Current robot, SI-200-8 F/T reaction, tactile and action measurements."""
-    return policy_observation(env, refresh_vision=False)[:, -2 * ROBOT_SAMPLE_DIM:-ROBOT_SAMPLE_DIM]
+    observation = policy_observation(env, refresh_vision=False)
+    width = env._contact_mdp.history.shape[-1]
+    return observation[:, -2 * width:-width]
 
 
 def previous_robot_sample(env) -> torch.Tensor:
     """Previous completed sample, zeroed for rows beginning a new episode."""
-    return policy_observation(env, refresh_vision=False)[:, -ROBOT_SAMPLE_DIM:]
+    observation = policy_observation(env, refresh_vision=False)
+    return observation[:, -env._contact_mdp.history.shape[-1]:]

@@ -11,8 +11,8 @@ from .model import CRITIC_OBSERVATION_CONTRACT, ModelCfg
 @configclass
 class ContactActorCfg(RslRlMLPModelCfg):
     class_name: str = "contact_manipulation_symmetric.config.ur5e.agents.model:NativeContactActor"
-    # train.py synchronizes both graph encoders with env.max_spaces and env.scene_frame.
-    model_cfg: dict = asdict(ModelCfg(scene_readout="attention", max_spaces=6, scene_frame="base"))  # 128D
+    # train.py synchronizes the graph and history widths with the environment.
+    model_cfg: dict = asdict(ModelCfg(scene_readout="attention", max_spaces=6, scene_frame="base", step_features=101))
     # model_cfg: dict = asdict(ModelCfg(scene_readout="full"))  # Preserved 320D baseline.
     hidden_dims = [256, 128]
     # Native actor/critic MLP heads follow the examples; scene GNN stays ReLU.

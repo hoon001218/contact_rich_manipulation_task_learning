@@ -154,7 +154,8 @@ def main(env_cfg, agent_cfg):
         raise FileNotFoundError(f"Checkpoint not found: {checkpoint}")
     saved_checkpoint = prepare_inference_checkpoint(agent_cfg, checkpoint, env_cfg=env_cfg)
     prepare_playback_layout(env_cfg, agent_cfg, saved_checkpoint)
-    print(f"[INFO] Scene frame: {env_cfg.scene_frame}, layout: {env_cfg.scene_layout_mode}, warm-up: {env_cfg.layout_warmup}, "
+    print(f"[INFO] Scene frame: {env_cfg.scene_frame}, fingertip poses: {env_cfg.observe_fingertip_poses}, "
+          f"layout: {env_cfg.scene_layout_mode}, warm-up: {env_cfg.layout_warmup}, "
           f"count ramp progress: {env_cfg.layout_background_progress:.3f}", flush=True)
 
     out_dir = args_cli.output_dir or (checkpoint.parent / "videos/multiview" / f"{checkpoint.stem}-{time.time_ns()}")
@@ -218,6 +219,7 @@ def main(env_cfg, agent_cfg):
         metadata = {
             "checkpoint": str(checkpoint), "iteration": runner.current_learning_iteration,
             "scene_frame": env_cfg.scene_frame,
+            "observe_fingertip_poses": env_cfg.observe_fingertip_poses,
             "scene_layout_mode": env_cfg.scene_layout_mode,
             "independent_scene_resets": env_cfg.independent_scene_resets,
             "dynamic_parking": env_cfg.dynamic_parking,

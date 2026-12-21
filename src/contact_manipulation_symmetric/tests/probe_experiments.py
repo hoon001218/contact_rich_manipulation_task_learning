@@ -71,7 +71,8 @@ def run(report):
             sample = runtime.shared_sample
             assert runtime.scene_generation == generation
             torch.testing.assert_close(observations["policy"], observations["critic"], rtol=0, atol=0)
-            assert observations["policy"].shape == (args.num_envs, 232 + 9 * cfg.max_spaces)
+            step_features = 101 if cfg.observe_fingertip_poses else 66
+            assert observations["policy"].shape == (args.num_envs, 100 + 9 * cfg.max_spaces + 2 * step_features)
             original = state.access_region.new_tensor(sample.access_region)
             if cfg.access_region_to_back_wall:
                 torch.testing.assert_close(state.access_region[:, 0], state.workspace_bounds[:, 0])
