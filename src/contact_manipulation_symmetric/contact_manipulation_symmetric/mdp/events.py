@@ -1656,6 +1656,16 @@ def reset_task(env, env_ids=None):
     env.task_sensor_reader. This event commits initial observations and resets
     episode accumulators; it does not invent placement, vision, or sensor values.
     """
+    start = getattr(env.cfg, "reset_index_trace_from_step", -1)
+    if start >= 0 and env.common_step_counter >= start:
+        from .reset_diagnostics import trace_reset_indices
+
+        with trace_reset_indices(env, env_ids):
+            return _reset_task(env, env_ids)
+    return _reset_task(env, env_ids)
+
+
+def _reset_task(env, env_ids):
     scene = getattr(env, "task_scene_data", None)
     if not isinstance(scene, SceneBatch) or not callable(getattr(env, "task_sensor_reader", None)):
         raise RuntimeError("Scene reset must supply SceneBatch and task_sensor_reader before reset_task.")
@@ -8042,6 +8052,10 @@ def _build_episode_batch(env, runtime, ids, *, scene_generation=None):
             raise ValueError("A shared scene template must be prepared in one environment.")
         counts = [scene_generation]
     seeds = [_episode_seed(int(env.cfg.seed), index, count) for index, count in zip(selected, counts)]
+    trace_start = getattr(env.cfg, "reset_index_trace_from_step", -1)
+    if independent and trace_start >= 0 and env.common_step_counter >= trace_start:
+        # Keep the existing host snapshot so a CUDA fault cannot destroy the evidence.
+        runtime.reset_trace_snapshot = (env.common_step_counter, selected, seeds)
     streams = [] if sequential else [random.Random(seed) for seed in seeds]
     roles = []
     if sequential:

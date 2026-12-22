@@ -30,8 +30,10 @@ EXPERIMENTS = {
 
 def execute_classes(path, namespace, names=None):
     tree = ast.parse(path.read_text())
-    classes = [node for node in tree.body if isinstance(node, ast.ClassDef)
-               and (names is None or node.name in names)]
+    classes = [node for node in tree.body
+               if (isinstance(node, ast.ClassDef) and (names is None or node.name in names))
+               or (isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+                   and node.targets[0].id == "USE_SERVER_WRAP")]
     exec(compile(ast.Module(body=classes, type_ignores=[]), str(path), "exec"), namespace)
 
 
@@ -144,7 +146,9 @@ def load_configs():
 class ExperimentConfigurationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.baseline_env, cls.baseline_runner, cls.variants, cls.mdp = load_configs()
+        with patch.dict(os.environ):
+            os.environ.pop("CONTACT_MANIPULATION_SERVER_WRAP", None)
+            cls.baseline_env, cls.baseline_runner, cls.variants, cls.mdp = load_configs()
 
     def test_balanced_sparse_start_is_the_training_default(self):
         cfg = self.baseline_env()
@@ -152,7 +156,7 @@ class ExperimentConfigurationTests(unittest.TestCase):
         self.assertEqual(cfg.max_spaces, 6)
         self.assertEqual(cfg.scene_frame, "base")
         self.assertIs(cfg.observe_fingertip_poses, True)
-        self.assertEqual(cfg.robot_history_steps, 2)
+        self.assertEqual(cfg.robot_history_steps, 1)
         # The training entry point synchronizes the models with this environment.
         self.load_configure_scene_graph()(runner, max_spaces=cfg.max_spaces, space_attention=False,
                                           scene_frame=cfg.scene_frame, observe_fingertip_poses=cfg.observe_fingertip_poses,
@@ -228,19 +232,39 @@ class ExperimentConfigurationTests(unittest.TestCase):
         self.assertEqual((cfg.rewards.blocker_contact_hold.weight, cfg.rewards.clearance.weight,
                           cfg.rewards.blocker_relocation.weight), (3., 30., 42.))
 
+    def test_local_contact_and_server_wrap_settings(self):
+        with patch.dict(os.environ, CONTACT_MANIPULATION_SERVER_WRAP="1"):
+            server_env, server_runner, _, server_mdp = load_configs()
+        for wrap, env_type, runner_type, mdp in (
+            (True, server_env, server_runner, server_mdp),
+            (False, self.baseline_env, self.baseline_runner, self.mdp),
+        ):
+            with self.subTest(wrap=wrap):
+                cfg, runner = env_type(), runner_type()
+                rewards = cfg.rewards
+                self.assertEqual(cfg.robot_history_steps, 2 if wrap else 1)
+                self.load_configure_scene_graph()(runner, max_spaces=cfg.max_spaces, space_attention=False,
+                                                  scene_frame=cfg.scene_frame, robot_history_steps=cfg.robot_history_steps)
+                for model in (runner.actor, runner.critic):
+                    self.assertEqual(model.model_cfg["history_steps"], cfg.robot_history_steps)
+                self.assertIs(rewards.clearance.func, mdp.clearance_wrap_improvement if wrap
+                              else mdp.clearance_contact_improvement)
+                self.assertIs(rewards.blocker_relocation.func, mdp.blocker_relocation_wrap_improvement if wrap
+                              else mdp.blocker_relocation_distance_improvement)
+                self.assertEqual((rewards.clearance.weight, rewards.blocker_relocation.weight), (30., 42.))
+                self.assertEqual(rewards.blocker_relocation.params, {"reference_speed": 4.} if wrap else
+                                 {"reference_speed": 4., "threshold": .01})
+                self.assertEqual(rewards.blocker_enclosure.weight, 3. if wrap else 0.)
+                motion = rewards.blocker_unwrapped_motion
+                self.assertIs(motion.func, mdp.blocker_unwrapped_motion)
+                self.assertEqual(motion.weight, -1. if wrap else 0.)
+                self.assertEqual(motion.params, dict(free_distance=.010, distance_scale=.040,
+                                                     cost_scale=.03, max_cost=.09))
+
     def test_variants_change_only_their_declared_baseline_fields(self):
         baseline = freeze(self.baseline_env())
         self.assertTrue(baseline["access_region_to_back_wall"])
         self.assertTrue(baseline["relocation_include_front_corridors"])
-        relocation = baseline["rewards"]["blocker_relocation"]
-        self.assertIs(baseline["rewards"]["clearance"]["func"], self.mdp.clearance_wrap_improvement)
-        self.assertIs(relocation["func"], self.mdp.blocker_relocation_wrap_improvement)
-        self.assertEqual(relocation["params"], {"reference_speed": 4.0})
-        motion = baseline["rewards"]["blocker_unwrapped_motion"]
-        self.assertIs(motion["func"], self.mdp.blocker_unwrapped_motion)
-        self.assertEqual(motion["weight"], -1.0)
-        self.assertEqual(motion["params"], dict(free_distance=.010, distance_scale=.040,
-                                                cost_scale=.03, max_cost=.09))
         self.assertNotIn("clearance_regression", baseline["rewards"])
         self.assertNotIn("blocker_relocation_regression", baseline["rewards"])
         # Research weights may be tuned independently; variants below must

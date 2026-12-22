@@ -1,6 +1,6 @@
 # 연구와 Isaac Lab 개발 맥락
 
-최종 갱신일 **2026-12-21, Asia/Seoul**.
+최종 갱신일 **2026-12-22, Asia/Seoul**.
 
 밀집 선반에서 Target 접근 공간을 확보하는 비파지 재배치 연구의 목적, 설계가
 바뀐 이유, 현재 구현과 검증 결과, 미결 질문을 유지한다. 새 대화와 개발 작업은
@@ -9,6 +9,28 @@
 연구 기준은 Notion의 [연구 맥락 — 생각의 흐름과 현재 설계](https://app.notion.com/p/3f34968094ee81ca8eb6feb1f700e0f9)
 이다. 해당 페이지의 연구 기준일은 2026-10-08이며, 2026-10-09에 다시 확인했다.
 이 문서는 그 맥락과 이후 이 저장소에서의 개발을 통합한다.
+
+## 2026-12-22 로컬 학습 중 CUDA 인덱스 오류
+
+2,048환경, history 1, 현재 접촉 기준의 세 런을 비교했다. 시각은 한국 기준이다.
+
+| 로컬 런 | 시드 | 마지막 TensorBoard step | 확인한 사건 |
+|---|---:|---:|---|
+| 2026-12-21_18-51-41 | 1123 | 262 | 167을 지나 진행했다. |
+| 2026-12-21_21-08-56 | 1439 | 167 | 22:01:32 PID 1200945, Xid 69, PhysX Narrowphase 719 |
+| 2026-12-21_23-45-44 | 9605 | 167 | 00:36:08 PID 1244530, Xid 43, PyTorch IndexKernel 범위 초과와 PhysX device-side assert |
+
+두 장애는 각각 168개 rollout이 기록된 뒤 발생했다. 한 rollout은 36 control step이다. 오류가 난 정확한 step은 기록되지 않았다. 세 런의 기록된 스칼라는 모두 유한했다. 최신 런의 Enclosure와 감싸기 전 이동 비용은 0이었다. [NVIDIA Xid 분류](https://docs.nvidia.com/deploy/xid-errors/latest/analyzing-xid-catalog.html)에 따라 43과 69를 구별한다. 하드웨어 결함이나 공통 원인은 미확정이다.
+
+오류를 보고한 [initial_target_pose 대입](../src/contact_manipulation_symmetric/contact_manipulation_symmetric/mdp/events.py#L731) 전에 reset_task는 환경 ID 범위와 중복을 확인하고 자세 유효성을 CPU로 읽는다. [CUDA 비동기 실행](https://docs.pytorch.org/docs/stable/notes/cuda.html#asynchronous-execution)으로 인해 앞선 인덱스 연산의 실패도 가능하다. CPU 합성 환경 2,048행에 대한 부분 리셋 6,100회, 총 728,047행에서는 재현하지 못했다. 물리 및 학습을 생략한 인덱스 경로 검사다.
+
+다음 진단 시 [reset_index_trace_from_step](../src/contact_manipulation_symmetric/README.md#리셋-인덱스-오류-진단)을 사용한다. 기본값 −1은 비활성이다. CPU 회귀 검사 744개 통과, 24개 생략. [마지막 체크포인트](../logs/rsl_rl/contact_manipulation_symmetric/2026-12-21_23-45-44/model_150.pt)의 CRC와 텐서 532개의 유한성을 확인하고 CPU에서 actor, critic과 optimizer를 복원했다. 로컬 학습은 재개하지 않았다.
+
+## 2026-12-21 로컬 학습 기본값 복원과 서버 실험 전환
+
+사용자가 지정한 로컬 `2026-12-21_21-08-56` 기준으로 [기본값](../src/contact_manipulation_symmetric/contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L26)을 복원했다. 현재 로봇 상태와 직전 명령을 포함한 history 1, Base 좌표계, 손끝 5개 자세, 공간 노드 6개를 사용한다. Clearance 30과 Relocation 42는 현재 접촉 수를 사용한다. Enclosure와 미충족 이동 비용은 가중치 0으로 건너뛴다. 감싸기 판정도 실행하지 않는다.
+
+[실행 명령](../src/contact_manipulation_symmetric/README.md)에서 이전 환경 수와 시드는 `--num_envs 2048 --seed 1439`로 지정한다. 시드와 환경 수의 CLI 기본값은 유지했다. 명령 앞에 `CONTACT_MANIPULATION_SERVER_WRAP=1`을 붙이면 서버 실험 `45063fe`의 history 2, Enclosure 3, 진행 보상 B 조건, 이동 비용 −1을 복원한다. 원본 로컬 YAML의 12개 보상과 관측 설정, 로컬·서버 커밋의 설정을 CPU에서 대조했다. 회귀 검사 741개 통과, 24개 건너뜀. 학습은 실행하지 않았다.
 
 ## 2026-12-21 B 미충족 구간의 이동 비용 적용
 

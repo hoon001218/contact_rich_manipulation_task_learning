@@ -2,6 +2,7 @@
 
 from dataclasses import MISSING
 import math
+import os
 
 import isaaclab.sim as sim_utils
 from isaaclab.assets import ArticulationCfg, AssetBaseCfg, RigidObjectCfg, RigidObjectCollectionCfg
@@ -18,6 +19,11 @@ from .config.object_pool import MAX_ACTIVE_OBJECTS, MIN_ACTIVE_OBJECTS
 from .mdp.events import MdpCfg, SpawnRules, RobotStartRules
 from .mdp.sensors import BlockerContactHold, InitialVisionCfg
 from .mdp.materials import SceneFrictionRandomization
+
+
+# Default to the 2026-12-21 local run. Set CONTACT_MANIPULATION_SERVER_WRAP=1
+# before launch for the two-sample server experiment (45063fe).
+USE_SERVER_WRAP = os.environ.get("CONTACT_MANIPULATION_SERVER_WRAP", "0") == "1"
 
 
 @configclass
@@ -112,11 +118,8 @@ class CurriculumCfg:
 class RewardsCfg:
     """Raw task scores/costs, integrated by the native RewardManager."""
 
-    # B: both ends of the progress interval must meet mdp.wrap_min_contacts
-    # and mdp.wrap_min_enclosure. For the old baseline restore both commented
-    # terms and set blocker_unwrapped_motion.weight to zero.
-    # clearance = RewardTermCfg(func=mdp.clearance_contact_improvement, weight=30.0)
-    clearance = RewardTermCfg(func=mdp.clearance_wrap_improvement, weight=30.0)
+    # Local progress uses the current number of contacting Blocker pads.
+    clearance = RewardTermCfg(func=mdp.clearance_contact_improvement, weight=30.0)
     blocker_distance = RewardTermCfg(
         func=mdp.blocker_distance, weight=5.0, params={"decay": 10.0},
     )
@@ -126,20 +129,25 @@ class RewardsCfg:
                 "exclude_fingertips": True},
     )
     # Fraction of the current 17-pad hull occupied by the Blocker, including partial wraps.
-    blocker_enclosure = RewardTermCfg(func=mdp.blocker_enclosure, weight=3.0)
-    # blocker_relocation = RewardTermCfg(
-    #     func=mdp.blocker_relocation_distance_improvement, weight=42.0,
-    #     params={"reference_speed": 4.0, "threshold": 0.01},
-    # )
+    blocker_enclosure = RewardTermCfg(func=mdp.blocker_enclosure, weight=0.0)
     blocker_relocation = RewardTermCfg(
-        func=mdp.blocker_relocation_wrap_improvement, weight=42.0,
-        params={"reference_speed": 4.0},
+        func=mdp.blocker_relocation_distance_improvement, weight=42.0,
+        params={"reference_speed": 4.0, "threshold": 0.01},
     )
     # Allow 10 mm of settling per unwrapped segment, cap the whole episode.
     blocker_unwrapped_motion = RewardTermCfg(
-        func=mdp.blocker_unwrapped_motion, weight=-1.0,
+        func=mdp.blocker_unwrapped_motion, weight=0.0,
         params={"free_distance": 0.010, "distance_scale": 0.040, "cost_scale": 0.03, "max_cost": 0.09},
     )
+    if USE_SERVER_WRAP:
+        # Both interval endpoints must qualify for progress. The gate reads
+        # the same tactile threshold from MdpCfg for clearance and relocation.
+        clearance.func = mdp.clearance_wrap_improvement
+        blocker_relocation.func = mdp.blocker_relocation_wrap_improvement
+        blocker_relocation.params = {"reference_speed": 4.0}
+        blocker_enclosure.weight = 3.0
+        blocker_unwrapped_motion.weight = -1.0
+
     blocker_contact_hold = RewardTermCfg(func=BlockerContactHold, weight=3.0)
     shelf_collision = RewardTermCfg(
         func=mdp.shelf_collision, weight=-0.5,
@@ -277,7 +285,7 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     # Set env.scene_frame=eef for the previous F/T sensor-relative observations.
     scene_frame: str = "base"
     # One current sample includes the last accepted 12D action. Use 2 for previous runs.
-    robot_history_steps: int = 2
+    robot_history_steps: int = 2 if USE_SERVER_WRAP else 1
     # Append five base-frame fingertip pad poses to each robot sample.
     # Set env.observe_fingertip_poses=False to reproduce the original 66D samples.
     observe_fingertip_poses: bool = True
@@ -293,6 +301,8 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     # bypassing only cached CUDA graph capture/replay in the selected stage.
     transition_cuda_graph: bool = True
     support_cuda_graph: bool = True
+    # Opt-in debugging for reset_task indexing. Measured in control steps since launch.
+    reset_index_trace_from_step: int = -1
     # Multiview telemetry can opt into legacy failure diagnostics independently of termination.
     record_task_diagnostics: bool = False
     robot_start_cuda_graph: bool = True
