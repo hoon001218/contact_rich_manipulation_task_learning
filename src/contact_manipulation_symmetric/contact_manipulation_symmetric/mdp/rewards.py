@@ -372,11 +372,12 @@ def _wrap_state(env):
         enclosed = blocker_enclosure(env) >= cfg.wrap_min_enclosure
         motion_qualified = enclosed & (count >= cfg.wrap_min_contacts)
         progress_qualified = motion_qualified
-        if cfg.wrap_progress_requires_thumb:
-            # Canonical pad 0 is the palm. It earns credit but cannot satisfy either group.
-            thumb = contacts[:, 1:5].any(dim=1)
+        if cfg.wrap_progress_requires_thumb or cfg.wrap_progress_thumb_or_palm:
+            # Pad 0 (palm) may substitute for pads 1:5 (thumb) in C only.
+            first_pad = 0 if cfg.wrap_progress_thumb_or_palm else 1
+            thumb_or_palm = contacts[:, first_pad:5].any(dim=1)
             finger = contacts[:, 5:17].any(dim=1)
-            progress_qualified = enclosed & thumb & finger
+            progress_qualified = enclosed & thumb_or_palm & finger
         if state.wrap_step == step - 1:
             # Optional legacy weighting affects the multiplier only, never the gate.
             credit = ((contacts * _blocker_pad_weights(env)).sum(-1).to(dtype)

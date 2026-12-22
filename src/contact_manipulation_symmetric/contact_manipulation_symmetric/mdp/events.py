@@ -109,10 +109,11 @@ class MdpCfg:
     joint_position_scale: float = math.pi
     joint_velocity_scale: float = 2.0
     tactile_threshold: float = 0.01
-    # Motion cost always uses the pad count. Progress can require thumb + finger instead.
+    # Motion cost always uses the pad count. Progress can require specific pad groups.
     wrap_min_contacts: int = 3
     wrap_min_enclosure: float = 0.30
     wrap_progress_requires_thumb: bool = False
+    wrap_progress_thumb_or_palm: bool = False
     shelf_translation_tolerance: float = 0.01
     shelf_rotation_tolerance: float = math.radians(2.0)
 
@@ -125,6 +126,10 @@ class MdpCfg:
             raise ValueError("wrap_min_enclosure must be in [0, 1].")
         if not isinstance(self.wrap_progress_requires_thumb, bool):
             raise ValueError("wrap_progress_requires_thumb must be a boolean.")
+        if not isinstance(self.wrap_progress_thumb_or_palm, bool):
+            raise ValueError("wrap_progress_thumb_or_palm must be a boolean.")
+        if self.wrap_progress_requires_thumb and self.wrap_progress_thumb_or_palm:
+            raise ValueError("wrap_progress_requires_thumb and wrap_progress_thumb_or_palm are mutually exclusive.")
         if self.success_duration < 0 or self.support_loss_duration <= 0:
             raise ValueError("Success duration must be nonnegative; support-loss duration must be positive.")
         if not self.success_support_gap <= self.progress_support_gap < self.support_loss_distance:

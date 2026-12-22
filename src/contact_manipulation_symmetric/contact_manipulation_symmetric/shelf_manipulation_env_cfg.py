@@ -21,10 +21,10 @@ from .mdp.sensors import BlockerContactHold, InitialVisionCfg
 from .mdp.materials import SceneFrictionRandomization
 
 
-# Experiment B by default. Optional overrides: 0 = contact only, 1 = pad-count gate.
-SERVER_WRAP_MODE = os.environ.get("CONTACT_MANIPULATION_SERVER_WRAP", "thumb")
-if SERVER_WRAP_MODE not in ("0", "1", "thumb"):
-    raise ValueError("CONTACT_MANIPULATION_SERVER_WRAP must be 0, 1 or thumb.")
+# C allows the palm in place of the thumb. Use "thumb" for experiment B.
+SERVER_WRAP_MODE = os.environ.get("CONTACT_MANIPULATION_SERVER_WRAP", "thumb_or_palm")
+if SERVER_WRAP_MODE not in ("0", "1", "thumb", "thumb_or_palm"):
+    raise ValueError("CONTACT_MANIPULATION_SERVER_WRAP must be 0, 1, thumb or thumb_or_palm.")
 USE_SERVER_WRAP = SERVER_WRAP_MODE != "0"
 
 
@@ -275,7 +275,10 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     # Runtime sampling bounds only. Never resize the physical pool/observation.
     spawn_object_count_range: tuple[int, int] | None = None
     initial_scene_index: int = 0  # First layout index for the configured seed.
-    mdp: MdpCfg = MdpCfg(wrap_progress_requires_thumb=SERVER_WRAP_MODE == "thumb")
+    mdp: MdpCfg = MdpCfg(
+        wrap_progress_requires_thumb=SERVER_WRAP_MODE == "thumb",
+        wrap_progress_thumb_or_palm=SERVER_WRAP_MODE == "thumb_or_palm",
+    )
     # Generate layouts at reset without a scene bank.
     spawn_rules: SpawnRules = SpawnRules(
         generation_mode="sequential", min_objects=MIN_ACTIVE_OBJECTS, max_objects=MAX_ACTIVE_OBJECTS,
@@ -286,7 +289,7 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     # Experiment A: both object OBBs and free spaces use robot-base coordinates.
     # Set env.scene_frame=eef for the previous F/T sensor-relative observations.
     scene_frame: str = "base"
-    # Each sample includes the last accepted 12D action. Both wrap modes use two samples.
+    # Each sample includes the last accepted 12D action. All wrap modes use two samples.
     robot_history_steps: int = 2 if USE_SERVER_WRAP else 1
     # Append five base-frame fingertip pad poses to each robot sample.
     # Set env.observe_fingertip_poses=False to reproduce the original 66D samples.

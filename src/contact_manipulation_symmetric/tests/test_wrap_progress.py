@@ -181,6 +181,41 @@ class WrapProgressTests(unittest.TestCase):
         self.advance()
         self.check_progress([3, 3, 3])
 
+    def test_thumb_or_palm_requires_a_finger_and_preserves_motion_gate(self):
+        self.state.cfg.wrap_progress_thumb_or_palm = True
+        self.force.zero_()
+        self.force[0, [0, 5], 0] = .02        # palm + index
+        self.force[1, [0, 1, 4], 0] = .02     # palm + thumb only
+        self.force[2, [5, 7, 16], 0] = .02    # fingers only
+        self.advance()
+        self.check_progress([0, 0, 0])
+        self.advance()
+        self.check_progress([2, 0, 0])
+        self.advance()
+        # Only the two-pad grasp exceeds the 10 mm free displacement.
+        torch.testing.assert_close(self.motion_cost(), self.fill.new_tensor([.03 * (.005 / .04)**2, 0., 0.]))
+        self.check_progress([2, 0, 0])
+
+    def test_thumb_or_palm_support_can_switch_between_valid_endpoints(self):
+        self.state.cfg.wrap_progress_thumb_or_palm = True
+        self.force.zero_()
+        self.force[:, [4, 16], 0] = .02
+        self.advance()
+        self.check_progress([0, 0, 0])
+        self.force[:, 4, 0] = 0.
+        self.force[:, [0, 5], 0] = .02
+        self.valid[1, 0] = False
+        self.fill[2] = .29999
+        self.advance()
+        self.check_progress([3, 0, 0])
+        self.valid.fill_(True)
+        self.fill.fill_(.30)
+        self.force[:, 1, 0] = .02
+        self.advance()
+        self.check_progress([4, 0, 0])
+        self.advance()
+        self.check_progress([4, 4, 4])
+
     def test_peak_only_no_contact_backtracking_or_repeated_reads(self):
         self.force.zero_()
         for dx, cost in ((.010, 0.), (.010, .001875), (0., 0.), (-.015, 0.),
@@ -256,10 +291,15 @@ class WrapProgressTests(unittest.TestCase):
     def test_invalid_cutoffs(self):
         for field, values in (("wrap_min_enclosure", (-.1, 1.1, float("nan"))),
                               ("wrap_progress_requires_thumb", (0, 1, "false")),
+                              ("wrap_progress_thumb_or_palm", (0, 1, "false")),
                               ("wrap_min_contacts", (0, 18, 2.5, True))):
             for val in values:
                 with self.subTest(field=field, val=val), self.assertRaises(ValueError):
                     task.MdpCfg(**{field: val})
+
+    def test_conflicting_thumb_gates_are_rejected(self):
+        with self.assertRaises(ValueError):
+            task.MdpCfg(wrap_progress_requires_thumb=True, wrap_progress_thumb_or_palm=True)
 
 
 if __name__ == "__main__":

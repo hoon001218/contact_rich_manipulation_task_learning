@@ -18,23 +18,24 @@
 
 ## 로컬과 서버의 실험 설정 전환
 
-[기본 설정](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L24)은 엄지 접촉 B안이다. 평소 학습 명령으로 실행한다. 이전 설정을 복원할 때만 `CONTACT_MANIPULATION_SERVER_WRAP`을 지정한다.
+[기본 설정](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L24)은 엄지 또는 손바닥을 허용하는 C안이다. 평소 학습 명령으로 실행한다. 이전 설정을 복원할 때만 `CONTACT_MANIPULATION_SERVER_WRAP`을 지정한다.
 
-| 항목 | 이전 로컬 `0` | 기존 서버 `1` | 기본값 · 엄지 접촉 B안 `thumb` |
-|---|---|---|---|
-| 로봇 관측 | 현재 한 시점, 직전 명령 포함 | 현재와 직전 두 시점 | 현재와 직전 두 시점 |
-| Actor와 Critic 각각의 입력 | 255D | 356D | 356D |
-| Clearance 30 · Relocation 42 지급 조건 | 현재 접촉 | 3개 이상 패드 접촉과 Enclosure ≥ 0.30 | 엄지와 다른 손가락 동시 접촉과 Enclosure ≥ 0.30 |
-| Enclosure | 0 | 3 | 3 |
-| 감싸기 전 이동 비용 | 0 | −1 | −1 |
+| 모드 | Clearance 30 · Relocation 42 접촉 조건 | 최소 Enclosure | Actor·Critic 각각의 입력 | Enclosure 가중치 | 이동 비용 가중치 |
+|---|---|---|---|---|---|
+| **기본 C안** `thumb_or_palm` | (엄지 또는 손바닥) + 검지~소지 중 하나 이상 | 0.30 | 2시점 356D | 3 | −1 |
+| B안 `thumb` | 엄지 + 검지~소지 중 하나 이상 | 0.30 | 2시점 356D | 3 | −1 |
+| 기존 서버 `1` | 패드 3개 이상 | 0.30 | 2시점 356D | 3 | −1 |
+| 이전 로컬 `0` | 현재 접촉 | 없음 | 1시점 255D | 0 | 0 |
 
-B안으로 학습하거나 재개할 때 추가 옵션은 필요 없다. 학습 결과의 `params/env.yaml`에서 `mdp.wrap_progress_requires_thumb`가 `true`인지 확인할 수 있다.
+C안으로 학습하거나 재개할 때 추가 옵션은 필요 없다. 학습 결과의 `params/env.yaml`에서 `mdp.wrap_progress_thumb_or_palm`이 `true`이고 `mdp.wrap_progress_requires_thumb`가 `false`인지 확인할 수 있다.
 
 ```bash
 ./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --headless --num_envs 2048
 ```
 
-이전 로컬 기록 `2026-12-21_21-08-56`과 같은 관측, 보상, 환경 수와 시드로 학습하려면 다음 명령을 사용한다. 시드를 생략하면 기존처럼 무작위로 선택한다.
+엄지 접촉을 필수로 하는 B안을 재개할 때는 기존 학습 명령 앞에 `CONTACT_MANIPULATION_SERVER_WRAP=thumb`을 붙인다. B안과 C안의 학습을 비교하려면 두 실행에서 환경 수와 `--seed`를 동일하게 지정한다. 시드를 생략하면 무작위로 선택한다.
+
+이전 로컬 기록 `2026-12-21_21-08-56`과 같은 관측, 보상, 환경 수와 시드로 학습하려면 다음 명령을 사용한다.
 
 ```bash
 CONTACT_MANIPULATION_SERVER_WRAP=0 ./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --headless --num_envs 2048 --seed 1439
@@ -61,7 +62,7 @@ CONTACT_MANIPULATION_SERVER_WRAP=0 ./IsaacLab/isaaclab.sh -p src/contact_manipul
 
 ## 현재 로봇 상태와 직전 행동 (2026-12-21)
 
-기본 B안은 [`robot_history_steps=2`, `observe_fingertip_poses=True`](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py)를 사용한다.
+기본 C안은 [`robot_history_steps=2`, `observe_fingertip_poses=True`](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py)를 사용한다.
 Actor와 Critic 모두 장면 154D와 현재·직전 로봇 관측 101D씩을 합쳐 356D를 받는다. 아래 표는 한 시점의 로봇 관측을 나타낸다.
 
 | 로봇 관측 내 인덱스 | 내용 | 차원 |
@@ -100,19 +101,20 @@ F/T 측정과 OSC 명령은 센서 좌표계를 유지한다.
 `blocker_pad_weights=None`, `weight_progress_by_pad=False`로 손바닥과 손가락의 17개 패드를 균등하게 평가한다.
 Contact hold(3)는 Blocker에 새로 닿은 패드당 0.5점, 직전 제어 시점에도 닿은 패드당 1점을 준다.
 이전 로컬 설정은 Clearance(30)와 Relocation(42)의 양의 개선량에 현재 접촉한 패드 수를 곱한다. 손끝 한 개로도 진행 보상을 받을 수 있다.
-두 서버 모드는 직전과 현재 제어 시점 모두에서 가중치 적용 전 Enclosure가 0.30 이상이고 다음 접촉 조건을 만족한 구간에만 같은 계산을 적용한다.
+나머지 세 모드는 직전과 현재 제어 시점 모두에서 가중치 적용 전 Enclosure가 0.30 이상이고 다음 접촉 조건을 만족한 구간에만 같은 계산을 적용한다.
 
 - 기존 서버 `1`은 Blocker에 직접 닿은 패드가 3개 이상이어야 한다.
 - B안 `thumb`은 엄지 패드 4개 중 하나 이상과 검지~소지 패드 12개 중 하나 이상이 같은 시점에 Blocker에 직접 닿아야 한다. 엄지와 검지 두 패드만으로도 통과한다. 손바닥은 어느 손가락도 대신할 수 없지만 통과 후 보상 배율에는 포함된다.
+- C안 `thumb_or_palm`은 B안의 엄지 접촉을 손바닥 접촉으로 대체할 수 있다. 직전 시점에 엄지와 검지, 현재 시점에 손바닥과 중지가 닿아도 통과한다. 손바닥과 엄지만 닿거나 검지~소지만 닿으면 통과하지 못한다.
 
 두 시점의 패드 조합은 달라도 된다. 한 시점이라도 조건을 놓치면 해당 구간의 진행 보상은 0이다. 다시 조건을 만족하면 그 시점부터 다음 시점까지의 개선량을 평가한다.
-[공통 기준](contact_manipulation_symmetric/mdp/events.py#L112) 중 `env.mdp.wrap_min_enclosure=0.30`은 두 모드 모두에 적용한다. `env.mdp.wrap_min_contacts=3`은 기존 서버의 진행 보상과 두 서버 모드의 이동 비용에 적용한다.
+[공통 기준](contact_manipulation_symmetric/mdp/events.py#L112) 중 `env.mdp.wrap_min_enclosure=0.30`은 세 모드 모두에 적용한다. `env.mdp.wrap_min_contacts=3`은 기존 서버의 진행 보상과 세 모드의 이동 비용에 적용한다.
 접촉력의 기준은 `env.mdp.tactile_threshold`이며 기본값 0.01 N을 초과해야 한다.
 환경 초기화 시 설정을 읽으므로 이미 실행 중인 학습에는 변경이 반영되지 않는다.
 
 ### 감싸기 전과 접촉이 풀린 뒤의 이동 비용
 
-두 서버 모드에서 [`blocker_unwrapped_motion`](contact_manipulation_symmetric/mdp/rewards.py#L397) 비용을 면제하고 기준점을 옮기는 조건은 동일하다. 직전과 현재 시점 모두 3개 이상 패드가 Blocker에 접촉하고 Enclosure가 0.30 이상이어야 한다. 따라서 B안에서 엄지와 검지 두 패드만으로 진행 보상을 받으면서도 이동 비용이 발생할 수 있다. 반대로 엄지 없이 세 패드가 접촉하면 이동 비용만 면제될 수 있다.
+기존 서버와 B·C안에서 [`blocker_unwrapped_motion`](contact_manipulation_symmetric/mdp/rewards.py#L398) 비용을 면제하고 기준점을 옮기는 조건은 동일하다. 직전과 현재 시점 모두 3개 이상 패드가 Blocker에 접촉하고 Enclosure가 0.30 이상이어야 한다. 따라서 C안에서 손바닥과 검지 두 패드만으로 진행 보상을 받으면서도 이동 비용이 발생할 수 있다. 반대로 검지·중지·약지만 접촉하면 이동 비용만 면제될 수 있다.
 조건 미충족 구간에서는 Blocker 중심의 XY 최대 변위가 10 mm를 넘으면 초과량의 제곱에 비례해 감점한다.
 기준점은 리셋 위치에서 시작하고, 조건을 충족한 구간마다 그 끝 위치로 옮긴다. 최대 변위가 30 mm면 누적 0.0075점, 이후 50 mm까지 밀리면 추가 0.0225점을 감점한다.
 정지하거나 기존 최대 변위 안에서 움직이면 추가 비용이 없다. 재파지해도 이미 사용한 한도는 유지한다. 에피소드 전체 감점은 기본 가중치에서 최대 0.09점이다.

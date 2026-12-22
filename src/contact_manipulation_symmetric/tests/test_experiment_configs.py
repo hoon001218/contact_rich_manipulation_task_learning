@@ -159,7 +159,8 @@ class ExperimentConfigurationTests(unittest.TestCase):
         self.assertEqual(cfg.scene_frame, "base")
         self.assertIs(cfg.observe_fingertip_poses, True)
         self.assertEqual(cfg.robot_history_steps, 2)
-        self.assertIs(cfg.mdp.wrap_progress_requires_thumb, True)
+        self.assertIs(cfg.mdp.wrap_progress_requires_thumb, False)
+        self.assertIs(cfg.mdp.wrap_progress_thumb_or_palm, True)
         # The training entry point synchronizes the models with this environment.
         self.load_configure_scene_graph()(runner, max_spaces=cfg.max_spaces, space_attention=False,
                                           scene_frame=cfg.scene_frame, observe_fingertip_poses=cfg.observe_fingertip_poses,
@@ -242,7 +243,10 @@ class ExperimentConfigurationTests(unittest.TestCase):
             server_env, server_runner, _, server_mdp = load_configs()
         with patch.dict(os.environ, CONTACT_MANIPULATION_SERVER_WRAP="thumb"):
             thumb_env, thumb_runner, _, thumb_mdp = load_configs()
+        with patch.dict(os.environ, CONTACT_MANIPULATION_SERVER_WRAP="thumb_or_palm"):
+            palm_env, palm_runner, _, palm_mdp = load_configs()
         for mode, env_type, runner_type, mdp in (
+            ("thumb_or_palm", palm_env, palm_runner, palm_mdp),
             ("thumb", thumb_env, thumb_runner, thumb_mdp),
             ("1", server_env, server_runner, server_mdp),
             ("0", local_env, local_runner, local_mdp),
@@ -252,7 +256,8 @@ class ExperimentConfigurationTests(unittest.TestCase):
                 wrap = mode != "0"
                 cfg, runner = env_type(), runner_type()
                 rewards = cfg.rewards
-                self.assertIs(cfg.mdp.wrap_progress_requires_thumb, mode in (None, "thumb"))
+                self.assertIs(cfg.mdp.wrap_progress_requires_thumb, mode == "thumb")
+                self.assertIs(cfg.mdp.wrap_progress_thumb_or_palm, mode in (None, "thumb_or_palm"))
                 self.assertEqual(cfg.robot_history_steps, 2 if wrap else 1)
                 self.load_configure_scene_graph()(runner, max_spaces=cfg.max_spaces, space_attention=False,
                                                   scene_frame=cfg.scene_frame, robot_history_steps=cfg.robot_history_steps)
