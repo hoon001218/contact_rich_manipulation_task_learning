@@ -109,9 +109,10 @@ class MdpCfg:
     joint_position_scale: float = math.pi
     joint_velocity_scale: float = 2.0
     tactile_threshold: float = 0.01
-    # Shared by the two wrap-gated progress rewards. All 17 pads count independently.
+    # Motion cost always uses the pad count. Progress can require thumb + finger instead.
     wrap_min_contacts: int = 3
     wrap_min_enclosure: float = 0.30
+    wrap_progress_requires_thumb: bool = False
     shelf_translation_tolerance: float = 0.01
     shelf_rotation_tolerance: float = math.radians(2.0)
 
@@ -122,6 +123,8 @@ class MdpCfg:
             raise ValueError("wrap_min_contacts must be an integer from 1 to 17.")
         if not 0.0 <= self.wrap_min_enclosure <= 1.0:
             raise ValueError("wrap_min_enclosure must be in [0, 1].")
+        if not isinstance(self.wrap_progress_requires_thumb, bool):
+            raise ValueError("wrap_progress_requires_thumb must be a boolean.")
         if self.success_duration < 0 or self.support_loss_duration <= 0:
             raise ValueError("Success duration must be nonnegative; support-loss duration must be positive.")
         if not self.success_support_gap <= self.progress_support_gap < self.support_loss_distance:
@@ -671,12 +674,13 @@ class TaskState:
         self.clearance_quality = zeros(n)
         self.previous_clearance_quality = zeros(n)
         self.blocker_overlap = zeros(n)
-        # Enclosure, progress and unwrapped motion share one contact history.
+        # Both gates use the same sensor sample but can qualify different intervals.
         self.enclosure_step = None
         self.enclosure_value = None
         self.wrap_step = step
         self.wrap_qualified = zeros(n, kind=torch.bool)
         self.wrap_active = zeros(n, kind=torch.bool)
+        self.progress_wrap_qualified = zeros(n, kind=torch.bool)
         self.wrap_factor = zeros(n)
         self.unwrapped_step = step
         self.unwrapped_anchor_xy = zeros(n, 2)
@@ -789,7 +793,8 @@ class TaskState:
                      "raw_goal_seen", "unsupported_goal_seen", "goal_failure_seen",
                      "success", "failure", "failure_reasons", "clearance_quality",
                      "previous_clearance_quality", "blocker_overlap", "wrap_qualified", "wrap_active",
-                     "wrap_factor", "unwrapped_peak_cost", "unwrapped_episode_cost", "unwrapped_delta"):
+                     "progress_wrap_qualified", "wrap_factor", "unwrapped_peak_cost", "unwrapped_episode_cost",
+                     "unwrapped_delta"):
             value = getattr(self, name)
             if value is not None:
                 value[ids] = 0

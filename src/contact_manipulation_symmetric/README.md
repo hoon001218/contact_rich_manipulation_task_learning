@@ -18,20 +18,26 @@
 
 ## 로컬과 서버의 실험 설정 전환
 
-기본값은 로컬 `2026-12-21_21-08-56`의 관측과 접촉 보상이다. [설정 전환](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L26)은 실행 시 한 번 읽는다.
+[기본 설정](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L24)은 엄지 접촉 B안이다. 평소 학습 명령으로 실행한다. 이전 설정을 복원할 때만 `CONTACT_MANIPULATION_SERVER_WRAP`을 지정한다.
 
-| 항목 | 로컬 기본 설정 | 서버 `CONTACT_MANIPULATION_SERVER_WRAP=1` |
-|---|---|---|
-| 로봇 관측 | 현재 한 시점, 직전 명령 포함 | 현재와 직전 두 시점 |
-| Actor와 Critic 각각의 입력 | 255D | 356D |
-| Clearance 30 · Relocation 42 | 현재 접촉 수로 진행 보상 계산 | 두 시점 모두 감싸기 조건 충족 시 지급 |
-| Enclosure | 0 | 3 |
-| 감싸기 전 이동 비용 | 0 | −1 |
+| 항목 | 이전 로컬 `0` | 기존 서버 `1` | 기본값 · 엄지 접촉 B안 `thumb` |
+|---|---|---|---|
+| 로봇 관측 | 현재 한 시점, 직전 명령 포함 | 현재와 직전 두 시점 | 현재와 직전 두 시점 |
+| Actor와 Critic 각각의 입력 | 255D | 356D | 356D |
+| Clearance 30 · Relocation 42 지급 조건 | 현재 접촉 | 3개 이상 패드 접촉과 Enclosure ≥ 0.30 | 엄지와 다른 손가락 동시 접촉과 Enclosure ≥ 0.30 |
+| Enclosure | 0 | 3 | 3 |
+| 감싸기 전 이동 비용 | 0 | −1 | −1 |
 
-로컬 기록과 같은 환경 수와 시드를 지정해 처음부터 학습하려면 다음 명령을 사용한다. 시드를 생략하면 기존처럼 무작위로 선택한다.
+B안으로 학습하거나 재개할 때 추가 옵션은 필요 없다. 학습 결과의 `params/env.yaml`에서 `mdp.wrap_progress_requires_thumb`가 `true`인지 확인할 수 있다.
 
 ```bash
-./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --headless --num_envs 2048 --seed 1439
+./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --headless --num_envs 2048
+```
+
+이전 로컬 기록 `2026-12-21_21-08-56`과 같은 관측, 보상, 환경 수와 시드로 학습하려면 다음 명령을 사용한다. 시드를 생략하면 기존처럼 무작위로 선택한다.
+
+```bash
+CONTACT_MANIPULATION_SERVER_WRAP=0 ./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --headless --num_envs 2048 --seed 1439
 ```
 
 서버 실험 `45063fe`의 감싸기 조건, 이동 비용 및 관측 이력을 한 번에 복원하려면 명령 앞에 환경 변수를 붙인다. 해당 프로세스에서만 적용된다.
@@ -45,7 +51,7 @@ CONTACT_MANIPULATION_SERVER_WRAP=1 ./IsaacLab/isaaclab.sh -p src/contact_manipul
 학습 명령에 `env.reset_index_trace_from_step=5800`을 붙이면 이번 프로세스의 제어 스텝 5,800부터 [리셋 진단](contact_manipulation_symmetric/mdp/reset_diagnostics.py)을 켠다. 기본값 −1이면 끈다. 체크포인트에서 재개할 때 즉시 진단하려면 0을 지정한다. 학습 iteration과 별도로 세는 값이다.
 
 ```bash
-./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py \
+CONTACT_MANIPULATION_SERVER_WRAP=0 ./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py \
   --headless --num_envs 2048 --seed 9605 \
   --resume --load_run 2026-12-21_23-45-44 --checkpoint model_150.pt \
   env.reset_index_trace_from_step=0
@@ -55,8 +61,8 @@ CONTACT_MANIPULATION_SERVER_WRAP=1 ./IsaacLab/isaaclab.sh -p src/contact_manipul
 
 ## 현재 로봇 상태와 직전 행동 (2026-12-21)
 
-새 학습은 [`robot_history_steps=1`, `observe_fingertip_poses=True`](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py)를 사용한다.
-Actor와 Critic 모두 장면 154D와 로봇 관측 101D를 합쳐 255D를 받는다. 로봇 관측에는 현재 측정값과 직전에 적용한 명령 한 개가 들어간다.
+기본 B안은 [`robot_history_steps=2`, `observe_fingertip_poses=True`](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py)를 사용한다.
+Actor와 Critic 모두 장면 154D와 현재·직전 로봇 관측 101D씩을 합쳐 356D를 받는다. 아래 표는 한 시점의 로봇 관측을 나타낸다.
 
 | 로봇 관측 내 인덱스 | 내용 | 차원 |
 |---|---|---:|
@@ -69,7 +75,7 @@ Actor와 Critic 모두 장면 154D와 로봇 관측 101D를 합쳐 255D를 받�
 
 - 각 손끝은 로봇 Base 기준 `(x, y, z, qx, qy, qz, qw)`다. 위치는 접촉 보상과 같은 손끝 패드 표면 대표점(m), 회전은 해당 패드 링크의 방향이다. `qw`가 음수면 부호를 뒤집는다. 기존 EEF와 OBB의 쿼터니언은 WXYZ를 유지한다.
 - 손끝은 `env.scene_frame=eef`여도 Base 기준이다. 정책 주기 20 ms마다 새 측정값을 넣는다. 리셋한 환경은 초기 자세를 관측하고 직전 명령은 0으로 둔다.
-- 서버의 356D 실험을 재개하려면 `env.robot_history_steps=2`를 붙인다. 손끝을 추가하기 전의 두 스텝 모델은 `env.robot_history_steps=2 env.observe_fingertip_poses=False`를 사용한다. 다른 설정도 저장 당시와 맞춘다. 관측 크기를 바꿀 때는 새 학습을 시작한다. 두 재생 스크립트는 저장된 관측 크기를 자동으로 복원한다.
+- 이전 로컬 255D 실험을 재개하려면 명령 앞에 `CONTACT_MANIPULATION_SERVER_WRAP=0`을 붙인다. 손끝을 추가하기 전의 두 스텝 모델은 `env.robot_history_steps=2 env.observe_fingertip_poses=False`를 사용한다. 다른 설정도 저장 당시와 맞춘다. 관측 크기를 바꿀 때는 새 학습을 시작한다. 두 재생 스크립트는 저장된 관측 크기를 자동으로 복원한다.
 
 ## 장면 좌표계 실험 A (2026-12-21)
 
@@ -90,24 +96,24 @@ F/T 측정과 OSC 명령은 센서 좌표계를 유지한다.
 
 ## Blocker 접촉 보상 (2026-12-21)
 
-[기본 설정](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L242)은
+[기본 설정](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L243)은
 `blocker_pad_weights=None`, `weight_progress_by_pad=False`로 손바닥과 손가락의 17개 패드를 균등하게 평가한다.
 Contact hold(3)는 Blocker에 새로 닿은 패드당 0.5점, 직전 제어 시점에도 닿은 패드당 1점을 준다.
-로컬 기본 설정은 Clearance(30)와 Relocation(42)의 양의 개선량에 현재 접촉한 패드 수를 곱한다. 손끝 한 개로도 진행 보상을 받을 수 있다.
-서버 실험은 직전과 현재 제어 시점 모두에서 다음 두 조건을 충족한 구간에만 같은 계산을 적용한다.
+이전 로컬 설정은 Clearance(30)와 Relocation(42)의 양의 개선량에 현재 접촉한 패드 수를 곱한다. 손끝 한 개로도 진행 보상을 받을 수 있다.
+두 서버 모드는 직전과 현재 제어 시점 모두에서 가중치 적용 전 Enclosure가 0.30 이상이고 다음 접촉 조건을 만족한 구간에만 같은 계산을 적용한다.
 
-- Blocker와 직접 접촉한 패드가 3개 이상이다. 손끝마다 1개로 세며 두 시점의 패드 조합은 달라도 된다.
-- 가중치를 곱하기 전 Enclosure가 0.30 이상이다.
+- 기존 서버 `1`은 Blocker에 직접 닿은 패드가 3개 이상이어야 한다.
+- B안 `thumb`은 엄지 패드 4개 중 하나 이상과 검지~소지 패드 12개 중 하나 이상이 같은 시점에 Blocker에 직접 닿아야 한다. 엄지와 검지 두 패드만으로도 통과한다. 손바닥은 어느 손가락도 대신할 수 없지만 통과 후 보상 배율에는 포함된다.
 
-한 시점이라도 조건을 놓치면 해당 구간의 진행 보상은 0이다. 다시 조건을 만족하면 그 시점부터 다음 시점까지의 개선량을 평가한다.
-예를 들어 매 시점 Enclosure가 0.35이고 접촉 수가 2 → 3 → 4개라면 마지막 구간의 양의 개선량에만 4를 곱한다.
-[공통 기준](contact_manipulation_symmetric/mdp/events.py#L112)은 `env.mdp.wrap_min_contacts=3`, `env.mdp.wrap_min_enclosure=0.30`으로 조정한다.
+두 시점의 패드 조합은 달라도 된다. 한 시점이라도 조건을 놓치면 해당 구간의 진행 보상은 0이다. 다시 조건을 만족하면 그 시점부터 다음 시점까지의 개선량을 평가한다.
+[공통 기준](contact_manipulation_symmetric/mdp/events.py#L112) 중 `env.mdp.wrap_min_enclosure=0.30`은 두 모드 모두에 적용한다. `env.mdp.wrap_min_contacts=3`은 기존 서버의 진행 보상과 두 서버 모드의 이동 비용에 적용한다.
 접촉력의 기준은 `env.mdp.tactile_threshold`이며 기본값 0.01 N을 초과해야 한다.
 환경 초기화 시 설정을 읽으므로 이미 실행 중인 학습에는 변경이 반영되지 않는다.
 
 ### 감싸기 전과 접촉이 풀린 뒤의 이동 비용
 
-서버 실험의 [`blocker_unwrapped_motion`](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L138)은 위 조건을 충족하지 못한 구간에서 Blocker 중심의 XY 최대 변위가 10 mm를 넘으면 초과량의 제곱에 비례해 감점한다.
+두 서버 모드에서 [`blocker_unwrapped_motion`](contact_manipulation_symmetric/mdp/rewards.py#L397) 비용을 면제하고 기준점을 옮기는 조건은 동일하다. 직전과 현재 시점 모두 3개 이상 패드가 Blocker에 접촉하고 Enclosure가 0.30 이상이어야 한다. 따라서 B안에서 엄지와 검지 두 패드만으로 진행 보상을 받으면서도 이동 비용이 발생할 수 있다. 반대로 엄지 없이 세 패드가 접촉하면 이동 비용만 면제될 수 있다.
+조건 미충족 구간에서는 Blocker 중심의 XY 최대 변위가 10 mm를 넘으면 초과량의 제곱에 비례해 감점한다.
 기준점은 리셋 위치에서 시작하고, 조건을 충족한 구간마다 그 끝 위치로 옮긴다. 최대 변위가 30 mm면 누적 0.0075점, 이후 50 mm까지 밀리면 추가 0.0225점을 감점한다.
 정지하거나 기존 최대 변위 안에서 움직이면 추가 비용이 없다. 재파지해도 이미 사용한 한도는 유지한다. 에피소드 전체 감점은 기본 가중치에서 최대 0.09점이다.
 
@@ -115,13 +121,13 @@ Contact hold(3)는 Blocker에 새로 닿은 패드당 0.5점, 직전 제어 시�
 
 ## Blocker 감싸기 보상 (2026-12-21)
 
-[`blocker_enclosure`](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L132)의 가중치는 로컬 0, 서버 실험 3.0이다.
+[`blocker_enclosure`](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L134)의 가중치는 로컬 0, 서버 실험 3.0이다.
 손끝을 포함한 17개 패드의 현재 표면 기준점으로 볼록껍질을 만들고, 그 부피 중 현재 Blocker OBB가 차지하는 비율을 매 제어 스텝에 보상한다.
 큰 상자의 중심이 손 밖에 있어도 들어온 부분만큼 점수를 받는다. 접촉 신호는 요구하지 않으며 손이 물체에서 완전히 떨어져 두 부피가 겹치지 않으면 0점이다.
 손 부피가 작아져도 비율이 오를 수 있으므로 실제 안쪽 패드 접촉과 주변 물체 변위를 함께 평가한다.
 
 학습 명령 끝에 `env.rewards.blocker_enclosure.weight=0.0`을 추가하면 독립적인 감싸기 보상만 꺼진다.
-서버 실험은 감싸기 조건 판정에 필요한 점유율을 제어 스텝마다 한 번 계산해 공유한다. 로컬 기본 설정에서는 이 계산을 건너뛴다.
+서버 실험은 감싸기 조건 판정에 필요한 점유율을 제어 스텝마다 한 번 계산해 공유한다. 이전 로컬 설정에서는 이 계산을 건너뛴다.
 [점유율 검증](../../docs/enclosure_20261221/README.md)
 
 ## 물체와 초기 빈 공간을 함께 관측하는 A안
@@ -345,7 +351,7 @@ Terminal 보상과 다른 설정은 이번 변경에 포함하지 않는다.
 전달하며, 실제 6축 load-cell을 이용한 OSC 내부 오차 보정은 아직 구현하지 않았다.
 
 `src/contact_manipulation`의 현재 구현을 독립 복사한 GNN 비교 프로젝트다.
-**Actor와 Critic이 동일한 255D 관측값을 입력받는다.** 물체 전용 설정에서는 201D다. 두 모델의
+**Actor와 Critic이 동일한 356D 관측값을 입력받는다.** 물체 전용 설정에서는 302D다. 두 모델의
 GNN·attention·MLP 가중치는 독립적이며, Critic의 출력은 value1D다.
 기존 `contact_manipulation_parallel`은 별도의 MLP 실험이다.
 
@@ -355,8 +361,8 @@ GNN·attention·MLP 가중치는 독립적이며, Critic의 출력은 value1D다
 |---|---|---|
 | Actor 물체100D | 보이는 표면에서 추정한 OBB | 동일 |
 | Critic 물체100D | 최초 인식 ID의 현재 GT OBB | **Actor와 같은 OBB·가시성·padding** |
-| 로봇 관측 | 현재·직전 로봇·F/T·tactile·적용 action 132D | 현재 상태 89D와 직전 action 12D |
-| Actor/Critic 입력 | 각각232D, 기하 값이 다름 | 각각 255D 또는 201D, 전체 값이 같음 |
+| 로봇 관측 | 현재·직전 로봇·F/T·tactile·적용 action 132D | 현재와 직전 각각 상태 89D와 action 12D |
+| Actor/Critic 입력 | 각각232D, 기하 값이 다름 | 각각 356D 또는 302D, 전체 값이 같음 |
 | 최종 Actor/Critic MLP 은닉층 | ReLU | **ELU** (2026-11-07 비교 설정) |
 | Critic observation contract | `tracked_initial_objects_v1` | `actor_observation_v1` |
 | Task ID | `Isaac-Contact-Manipulation-UR5e-v0` | `Isaac-Contact-Manipulation-Symmetric-UR5e-v0` |
@@ -382,7 +388,7 @@ Asset과 Isaac Lab checkout은 저장소의 공통 경로를 사용하고, 초�
 |---|---|
 | 모델 | 독립 Actor/Critic, GNN2층·64D(ReLU), role attention, MLP256→128(ELU) |
 | Action | sensor-frame wrench6 + Hand6 =12D |
-| Observation | 물체 100 + 공간 54 + 현재 상태 89 + 직전 action 12 = 255D, 공간을 끄면 201D |
+| Observation | 물체 100 + 공간 54 + 로봇 관측 101 × 2 = 356D, 공간을 끄면 302D |
 | 물리·OSC / 정책 | 100 Hz / 50 Hz (`dt=0.01`, `decimation=2`) |
 | PhysX 접촉 순서 | `solve_articulation_contact_last=True` |
 | 기본 렌더링 | 정책 스텝마다 1회, 시뮬레이션 시간 기준 50 Hz (`render_interval=decimation`) |

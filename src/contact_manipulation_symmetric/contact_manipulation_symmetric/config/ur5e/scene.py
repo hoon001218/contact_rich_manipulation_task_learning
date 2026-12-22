@@ -30,7 +30,7 @@ from isaaclab.utils import configclass
 
 from ..object_pool import MAX_ACTIVE_OBJECTS, OBJECT_COPIES_PER_ASSET, YCB_CONTACT_OFFSET_M
 
-NUCLEUS_ROOT = os.environ.get("CONTACT_MANIPULATION_NUCLEUS_ROOT", "omniverse://192.168.0.13").rstrip("/")
+NUCLEUS_ROOT = os.environ.get("CONTACT_MANIPULATION_NUCLEUS_ROOT", "omniverse://192.168.50.186").rstrip("/")
 SHELF_USD = "Library/Shelf/Arena/Collected_speedrack_shape/speedrack_shape.usd"
 DEFAULT_SHELF_USD_PATH = f"{NUCLEUS_ROOT}/{SHELF_USD}"
 SHELF_POSITION = (-0.7, 0.0, 0.0)

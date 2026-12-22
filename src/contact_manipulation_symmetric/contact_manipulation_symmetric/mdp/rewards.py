@@ -303,8 +303,8 @@ def _blocker_pad_weights(env):
     return weights
 
 
-def _current_blocker_contact_count(env, threshold, *, weighted=False):
-    """Sum valid Blocker pad credits, including full credit for new contacts.
+def _current_blocker_contacts(env, threshold):
+    """Return the canonical Blocker-only contact mask and native force dtype.
 
     Pair-filtered native forces exclude shelf/other-object contacts. Reuse the
     sensor's per-environment force cache independently of the contact-hold
@@ -339,9 +339,15 @@ def _current_blocker_contact_count(env, threshold, *, weighted=False):
     force = sensor.blocker_force_w.index_select(1, binding[1])
     current = (env.task_sensor_reader().tactile_valid & torch.isfinite(force).all(-1)
                & (torch.linalg.vector_norm(force, dim=-1) > threshold))
+    return current, force.dtype
+
+
+def _current_blocker_contact_count(env, threshold, *, weighted=False):
+    """Sum valid Blocker pad credits, including full credit for new contacts."""
+    current, dtype = _current_blocker_contacts(env, threshold)
     if weighted:
-        return (current * _blocker_pad_weights(env)).sum(-1).to(force.dtype)
-    return current.sum(-1).to(force.dtype)
+        return (current * _blocker_pad_weights(env)).sum(-1).to(dtype)
+    return current.sum(-1).to(dtype)
 
 
 def _progress_contact_factor(env, threshold):
@@ -350,7 +356,7 @@ def _progress_contact_factor(env, threshold):
 
 
 def _wrap_state(env):
-    """Share the two-endpoint wrap decision independently of progress or pad weights.
+    """Compute the motion and progress gates once for each control interval.
 
     Any wrap term may run first or alone. A gap in evaluation breaks
     continuity. A partial reset clears only the affected rows in TaskState.
@@ -361,19 +367,28 @@ def _wrap_state(env):
     step = state.last_step
     if state.wrap_step != step:
         cfg = state.cfg
-        count = _current_blocker_contact_count(env, cfg.tactile_threshold)
-        enclosure = blocker_enclosure(env)
-        qualified = (count >= cfg.wrap_min_contacts) & (enclosure >= cfg.wrap_min_enclosure)
+        contacts, dtype = _current_blocker_contacts(env, cfg.tactile_threshold)
+        count = contacts.sum(-1).to(dtype)
+        enclosed = blocker_enclosure(env) >= cfg.wrap_min_enclosure
+        motion_qualified = enclosed & (count >= cfg.wrap_min_contacts)
+        progress_qualified = motion_qualified
+        if cfg.wrap_progress_requires_thumb:
+            # Canonical pad 0 is the palm. It earns credit but cannot satisfy either group.
+            thumb = contacts[:, 1:5].any(dim=1)
+            finger = contacts[:, 5:17].any(dim=1)
+            progress_qualified = enclosed & thumb & finger
         if state.wrap_step == step - 1:
             # Optional legacy weighting affects the multiplier only, never the gate.
-            credit = (_progress_contact_factor(env, cfg.tactile_threshold)
+            credit = ((contacts * _blocker_pad_weights(env)).sum(-1).to(dtype)
                       if getattr(env.cfg, "weight_progress_by_pad", False) else count)
-            state.wrap_active.copy_(state.wrap_qualified & qualified)
-            state.wrap_factor.copy_(torch.where(state.wrap_active, credit, 0.0))
+            state.wrap_active.copy_(state.wrap_qualified & motion_qualified)
+            progress_active = state.progress_wrap_qualified & progress_qualified
+            state.wrap_factor.copy_(torch.where(progress_active, credit, 0.0))
         else:
             state.wrap_active.zero_()
             state.wrap_factor.zero_()
-        state.wrap_qualified.copy_(qualified)
+        state.wrap_qualified.copy_(motion_qualified)
+        state.progress_wrap_qualified.copy_(progress_qualified)
         state.wrap_step = step
     return state
 

@@ -21,9 +21,11 @@ from .mdp.sensors import BlockerContactHold, InitialVisionCfg
 from .mdp.materials import SceneFrictionRandomization
 
 
-# Default to the 2026-12-21 local run. Set CONTACT_MANIPULATION_SERVER_WRAP=1
-# before launch for the two-sample server experiment (45063fe).
-USE_SERVER_WRAP = os.environ.get("CONTACT_MANIPULATION_SERVER_WRAP", "0") == "1"
+# Experiment B by default. Optional overrides: 0 = contact only, 1 = pad-count gate.
+SERVER_WRAP_MODE = os.environ.get("CONTACT_MANIPULATION_SERVER_WRAP", "thumb")
+if SERVER_WRAP_MODE not in ("0", "1", "thumb"):
+    raise ValueError("CONTACT_MANIPULATION_SERVER_WRAP must be 0, 1 or thumb.")
+USE_SERVER_WRAP = SERVER_WRAP_MODE != "0"
 
 
 @configclass
@@ -273,7 +275,7 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     # Runtime sampling bounds only. Never resize the physical pool/observation.
     spawn_object_count_range: tuple[int, int] | None = None
     initial_scene_index: int = 0  # First layout index for the configured seed.
-    mdp: MdpCfg = MdpCfg()
+    mdp: MdpCfg = MdpCfg(wrap_progress_requires_thumb=SERVER_WRAP_MODE == "thumb")
     # Generate layouts at reset without a scene bank.
     spawn_rules: SpawnRules = SpawnRules(
         generation_mode="sequential", min_objects=MIN_ACTIVE_OBJECTS, max_objects=MAX_ACTIVE_OBJECTS,
@@ -284,7 +286,7 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     # Experiment A: both object OBBs and free spaces use robot-base coordinates.
     # Set env.scene_frame=eef for the previous F/T sensor-relative observations.
     scene_frame: str = "base"
-    # One current sample includes the last accepted 12D action. Use 2 for previous runs.
+    # Each sample includes the last accepted 12D action. Both wrap modes use two samples.
     robot_history_steps: int = 2 if USE_SERVER_WRAP else 1
     # Append five base-frame fingertip pad poses to each robot sample.
     # Set env.observe_fingertip_poses=False to reproduce the original 66D samples.

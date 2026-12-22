@@ -33,7 +33,9 @@ def execute_classes(path, namespace, names=None):
     classes = [node for node in tree.body
                if (isinstance(node, ast.ClassDef) and (names is None or node.name in names))
                or (isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
-                   and node.targets[0].id == "USE_SERVER_WRAP")]
+                   and node.targets[0].id in {"SERVER_WRAP_MODE", "USE_SERVER_WRAP"})
+               or (isinstance(node, ast.If) and isinstance(node.test, ast.Compare)
+                   and isinstance(node.test.left, ast.Name) and node.test.left.id == "SERVER_WRAP_MODE")]
     exec(compile(ast.Module(body=classes, type_ignores=[]), str(path), "exec"), namespace)
 
 
@@ -156,7 +158,8 @@ class ExperimentConfigurationTests(unittest.TestCase):
         self.assertEqual(cfg.max_spaces, 6)
         self.assertEqual(cfg.scene_frame, "base")
         self.assertIs(cfg.observe_fingertip_poses, True)
-        self.assertEqual(cfg.robot_history_steps, 1)
+        self.assertEqual(cfg.robot_history_steps, 2)
+        self.assertIs(cfg.mdp.wrap_progress_requires_thumb, True)
         # The training entry point synchronizes the models with this environment.
         self.load_configure_scene_graph()(runner, max_spaces=cfg.max_spaces, space_attention=False,
                                           scene_frame=cfg.scene_frame, observe_fingertip_poses=cfg.observe_fingertip_poses,
@@ -233,15 +236,23 @@ class ExperimentConfigurationTests(unittest.TestCase):
                           cfg.rewards.blocker_relocation.weight), (3., 30., 42.))
 
     def test_local_contact_and_server_wrap_settings(self):
+        with patch.dict(os.environ, CONTACT_MANIPULATION_SERVER_WRAP="0"):
+            local_env, local_runner, _, local_mdp = load_configs()
         with patch.dict(os.environ, CONTACT_MANIPULATION_SERVER_WRAP="1"):
             server_env, server_runner, _, server_mdp = load_configs()
-        for wrap, env_type, runner_type, mdp in (
-            (True, server_env, server_runner, server_mdp),
-            (False, self.baseline_env, self.baseline_runner, self.mdp),
+        with patch.dict(os.environ, CONTACT_MANIPULATION_SERVER_WRAP="thumb"):
+            thumb_env, thumb_runner, _, thumb_mdp = load_configs()
+        for mode, env_type, runner_type, mdp in (
+            ("thumb", thumb_env, thumb_runner, thumb_mdp),
+            ("1", server_env, server_runner, server_mdp),
+            ("0", local_env, local_runner, local_mdp),
+            (None, self.baseline_env, self.baseline_runner, self.mdp),
         ):
-            with self.subTest(wrap=wrap):
+            with self.subTest(mode=mode):
+                wrap = mode != "0"
                 cfg, runner = env_type(), runner_type()
                 rewards = cfg.rewards
+                self.assertIs(cfg.mdp.wrap_progress_requires_thumb, mode in (None, "thumb"))
                 self.assertEqual(cfg.robot_history_steps, 2 if wrap else 1)
                 self.load_configure_scene_graph()(runner, max_spaces=cfg.max_spaces, space_attention=False,
                                                   scene_frame=cfg.scene_frame, robot_history_steps=cfg.robot_history_steps)
@@ -260,6 +271,11 @@ class ExperimentConfigurationTests(unittest.TestCase):
                 self.assertEqual(motion.weight, -1. if wrap else 0.)
                 self.assertEqual(motion.params, dict(free_distance=.010, distance_scale=.040,
                                                      cost_scale=.03, max_cost=.09))
+
+    def test_unknown_wrap_mode_fails_before_training(self):
+        with patch.dict(os.environ, CONTACT_MANIPULATION_SERVER_WRAP="thmb"):
+            with self.assertRaisesRegex(ValueError, "CONTACT_MANIPULATION_SERVER_WRAP"):
+                load_configs()
 
     def test_variants_change_only_their_declared_baseline_fields(self):
         baseline = freeze(self.baseline_env())

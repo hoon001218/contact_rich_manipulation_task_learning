@@ -129,6 +129,58 @@ class WrapProgressTests(unittest.TestCase):
     def motion_cost(self):
         return mdp.blocker_unwrapped_motion(self.env) * self.env.step_dt
 
+    def test_thumb_gate_replaces_count_for_progress_only(self):
+        self.state.cfg.wrap_progress_requires_thumb = True
+        self.force.zero_()
+        self.force[0, [1, 5], 0] = .02       # thumb + index, only two pads
+        self.force[1, [0, 5, 16], 0] = .02   # palm + fingers, no thumb
+        self.force[2, [0, 1, 4], 0] = .02    # palm + two thumb pads, no finger
+        self.advance()
+        self.check_progress([0, 0, 0])
+        self.advance()
+        torch.testing.assert_close(self.motion_cost(), torch.zeros_like(self.fill))
+        self.check_progress([2, 0, 0])
+        self.advance()
+        self.check_progress([2, 0, 0])
+        # At 15 mm only the two-pad grasp still pays the original motion cost.
+        torch.testing.assert_close(self.motion_cost(), self.fill.new_tensor([.03 * (.005 / .04)**2, 0., 0.]))
+        self.assertEqual(self.geometry.call_count, 3)
+
+    def test_thumb_gate_allows_pad_changes_and_counts_palm_in_credit(self):
+        self.state.cfg.wrap_progress_requires_thumb = True
+        self.force.zero_()
+        self.force[:, [1, 5], 0] = .02
+        self.advance()
+        self.motion_cost()  # may be evaluated before either progress term
+        self.force.zero_()
+        self.force[:, [0, 4, 16], 0] = .02  # palm + thumb tip + little fingertip
+        self.advance()
+        self.check_progress([3, 3, 3])
+        self.state.reset(torch.tensor([1]), self.batch, **self.reset, step=2)
+        self.advance()
+        self.check_progress([3, 0, 3])
+        self.advance()  # skipped evaluation prevents backpay
+        self.advance()
+        self.check_progress([0, 0, 0])
+
+    def test_thumb_gate_both_endpoints_require_valid_contacts_and_enclosure(self):
+        self.state.cfg.wrap_progress_requires_thumb = True
+        self.advance()
+        self.check_progress([0, 0, 0])
+        self.force[0, 4, 0] = .01  # exactly threshold
+        self.force[1, 7, 0] = torch.nan
+        self.valid[1, 10] = False
+        self.fill[2] = .29999
+        self.advance()
+        self.check_progress([0, 0, 0])
+        self.force[:, [4, 7], 0] = .02
+        self.valid.fill_(True)
+        self.fill.fill_(.30)
+        self.advance()
+        self.check_progress([0, 0, 0])
+        self.advance()
+        self.check_progress([3, 3, 3])
+
     def test_peak_only_no_contact_backtracking_or_repeated_reads(self):
         self.force.zero_()
         for dx, cost in ((.010, 0.), (.010, .001875), (0., 0.), (-.015, 0.),
@@ -203,6 +255,7 @@ class WrapProgressTests(unittest.TestCase):
 
     def test_invalid_cutoffs(self):
         for field, values in (("wrap_min_enclosure", (-.1, 1.1, float("nan"))),
+                              ("wrap_progress_requires_thumb", (0, 1, "false")),
                               ("wrap_min_contacts", (0, 18, 2.5, True))):
             for val in values:
                 with self.subTest(field=field, val=val), self.assertRaises(ValueError):
