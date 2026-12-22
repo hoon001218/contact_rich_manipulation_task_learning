@@ -24,6 +24,7 @@ import cli_args
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--task", default="Isaac-Contact-Manipulation-Symmetric-UR5e-v0")
 parser.add_argument("--agent", default="rsl_rl_cfg_entry_point")
+parser.add_argument("--local_asset", action="store_true", help="Load scene assets from the repository's USD directory.")
 parser.add_argument("--seed", type=int, default=None)
 parser.add_argument("--start-scene", type=int, help="First zero-based shared layout index to record for the seed.")
 length = parser.add_mutually_exclusive_group()
@@ -130,6 +131,9 @@ class TelemetryWriter:
 
 @hydra_task_config(args_cli.task, args_cli.agent)
 def main(env_cfg, agent_cfg):
+    if args_cli.local_asset:
+        from contact_manipulation_symmetric.config.ur5e.scene import use_local_assets
+        use_local_assets(env_cfg.scene)
     agent_cfg = cli_args.update_rsl_rl_cfg(agent_cfg, args_cli)
     agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, installed_version)
     # Each recording keeps one layout across retries for the full scene window.

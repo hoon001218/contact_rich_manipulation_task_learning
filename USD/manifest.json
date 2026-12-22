@@ -1,0 +1,340 @@
+{
+  "roots": [
+    "Library/Shelf/Arena/Collected_speedrack_shape/speedrack_shape.usd",
+    "Library/Shelf/Objects/Bottle_6/Bottle_6.usd",
+    "Library/Shelf/Objects/Can_6/Can_6.usd",
+    "Library/Shelf/Objects/Collected_Cup_1/Cup_1.usd",
+    "Library/Shelf/Objects/Collected_Cup_4/Cup_4.usd",
+    "Library/Shelf/Objects/Collected_Mug_2/Mug_2.usd",
+    "Library/Shelf/Objects/Collected_Mug_3/Mug_3.usd",
+    "NVIDIA/Assets/Isaac/5.0/Isaac/Robots/UniversalRobots/ur5e/ur5e.usd",
+    "NVIDIA/Assets/Isaac/5.1/Isaac/Environments/Grid/default_environment.usd",
+    "NVIDIA/Assets/Isaac/5.1/Isaac/Props/UIElements/frame_prim.usd",
+    "NVIDIA/Assets/Isaac/5.1/Isaac/Props/YCB/Axis_Aligned_Physics/003_cracker_box.usd",
+    "NVIDIA/Assets/Isaac/5.1/Isaac/Props/YCB/Axis_Aligned_Physics/004_sugar_box.usd",
+    "NVIDIA/Assets/Isaac/5.1/Isaac/Props/YCB/Axis_Aligned_Physics/005_tomato_soup_can.usd",
+    "NVIDIA/Assets/Isaac/5.1/Isaac/Props/YCB/Axis_Aligned_Physics/006_mustard_bottle.usd"
+  ],
+  "files": {
+    "Library/Shelf/Arena/Collected_speedrack_shape/NVIDIA/Materials/Base/Wall_Board/Paper.mdl": {
+      "sha256": "d0a2830c43858e0820fb2326ab39b3ba088be30843888388c1a9fb668ca93926",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Arena/Collected_speedrack_shape/NVIDIA/Materials/Base/Wall_Board/Paper.mdl"
+    },
+    "Library/Shelf/Arena/Collected_speedrack_shape/NVIDIA/Materials/Base/Wall_Board/Paper/Paper_BaseColor.png": {
+      "sha256": "6344cb9dea134d0363c7aa287ebc0b778d1c7627290e079da7be5b94f0c35369",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Arena/Collected_speedrack_shape/NVIDIA/Materials/Base/Wall_Board/Paper/Paper_BaseColor.png"
+    },
+    "Library/Shelf/Arena/Collected_speedrack_shape/NVIDIA/Materials/Base/Wall_Board/Paper/Paper_N.png": {
+      "sha256": "c888c2b8f8e7863682e76bf353f4b8cbda8f037950092b80bf9822660513ecf2",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Arena/Collected_speedrack_shape/NVIDIA/Materials/Base/Wall_Board/Paper/Paper_N.png"
+    },
+    "Library/Shelf/Arena/Collected_speedrack_shape/NVIDIA/Materials/Base/Wall_Board/Paper/Paper_ORM.png": {
+      "sha256": "a41a5b082c4f52352dba784aaf3fc40fced6028b20e831ffdbd783963219e0e9",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Arena/Collected_speedrack_shape/NVIDIA/Materials/Base/Wall_Board/Paper/Paper_ORM.png"
+    },
+    "Library/Shelf/Arena/Collected_speedrack_shape/NVIDIA/Materials/Base/Wood/Timber.mdl": {
+      "sha256": "30ace8165c601c1adf7ebf85fa6cc20ef037189291638d0eaec928345b58f0c9",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Arena/Collected_speedrack_shape/NVIDIA/Materials/Base/Wood/Timber.mdl"
+    },
+    "Library/Shelf/Arena/Collected_speedrack_shape/NVIDIA/Materials/Base/Wood/Timber/Timber_BaseColor.png": {
+      "sha256": "c430b009494b81365fe6935529b7db09fba2a92ab6674ef91b0f42af5cb8e712",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Arena/Collected_speedrack_shape/NVIDIA/Materials/Base/Wood/Timber/Timber_BaseColor.png"
+    },
+    "Library/Shelf/Arena/Collected_speedrack_shape/NVIDIA/Materials/Base/Wood/Timber/Timber_Normal.png": {
+      "sha256": "8ef962661cf514e49ed274600a328b028b69c66cf57929fca4afdea8dc1c3a0a",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Arena/Collected_speedrack_shape/NVIDIA/Materials/Base/Wood/Timber/Timber_Normal.png"
+    },
+    "Library/Shelf/Arena/Collected_speedrack_shape/NVIDIA/Materials/Base/Wood/Timber/Timber_ORM.png": {
+      "sha256": "9cbcad5dda2d5ca6ac8e3d642f94657aa60daa13cfcd7a5ac915ae077ebb50cf",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Arena/Collected_speedrack_shape/NVIDIA/Materials/Base/Wood/Timber/Timber_ORM.png"
+    },
+    "Library/Shelf/Arena/Collected_speedrack_shape/speedrack_shape.usd": {
+      "sha256": "f683c6416f1d7d30d221511e32fce734023cbdccfb5de1a5ba0e7f303ce9a49d",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Arena/Collected_speedrack_shape/speedrack_shape.usd"
+    },
+    "Library/Shelf/Objects/Bottle_6/Bottle_6.usd": {
+      "sha256": "77473b0f87859ade70994127dd9c3caa8e29254016dea9a9657bc950c5fbd792",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Bottle_6/Bottle_6.usd",
+      "source_sha256": "28dfbb4549bb026c8900221493f68863a11d6aa5c8e98dbb6510a8d135f4c8f9"
+    },
+    "Library/Shelf/Objects/Bottle_6/source/Bottle_6.usd": {
+      "sha256": "ac9d7074814fb9e4823e3476e08471fa25e51c04d74309577c6098d02d857a8e",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Bottle_6/home/irol/Downloads/shelf_usd/object/Collected_Bottle_6/Bottle_6.usd",
+      "source_sha256": "0705d29f3dc16853ae3ad95b8cffaa5290d05558a9b5f54ad9cb510fde71c68e"
+    },
+    "Library/Shelf/Objects/Bottle_6/source/Textures/alive.png": {
+      "sha256": "4a99b71fb529c823be54bc5de9b66b1663f57b9121fd19f596cfe97e6d25711b",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Bottle_6/home/irol/Downloads/shelf_usd/object/Collected_Bottle_6/Downloads/0121/alive/textures/alive.png"
+    },
+    "Library/Shelf/Objects/Can_6/Can_6.usd": {
+      "sha256": "ec6ce79ecb94957b159e8ac234cf85da064ce7d4f242919e5658ba590895061a",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Can_6/Can_6.usd",
+      "source_sha256": "f8dbd99cf6b44b8b330a6f7df6602ac071d8d8f5f5cdbf7d2aad419bb047ff2a"
+    },
+    "Library/Shelf/Objects/Can_6/source/Can_6.usd": {
+      "sha256": "6cb5485bdc5b8a0386c4b9cd71ac0407570a927ffcb19cd66a2ea5a7b79c5180",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Can_6/home/irol/Downloads/shelf_usd/object/Collected_Can_6/Can_6.usd",
+      "source_sha256": "04cdb1f9902c47fc9e78d3db728b0694ee52c7e81036c1bac24120427a615bcd"
+    },
+    "Library/Shelf/Objects/Can_6/source/Textures/coca_cola.png": {
+      "sha256": "d8316fdb8b1249bb1540a1323f630c44d1e6fe93ebaa0a5729d5dbb1f7a76c4e",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Can_6/home/irol/Downloads/shelf_usd/object/Collected_Can_6/Downloads/0121/coca_cola/textures/coca_cola.png"
+    },
+    "Library/Shelf/Objects/Collected_Cup_1/Cup_1.usd": {
+      "sha256": "f8523ea6f38dc66713f033e9dd8e23819a4388861a6c819684bfd039816fe1a9",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Collected_Cup_1/Cup_1.usd",
+      "source_sha256": "354b7beb422b25595953620ced47742e8c0e5800d96d2642c2620603928592b6"
+    },
+    "Library/Shelf/Objects/Collected_Cup_1/source/Cup_1.usd": {
+      "sha256": "20b1fdeb06876f6ba833c6ad2955c24d29d53abe2adab4c1b19312dc1ec3d654",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Collected_Cup_1/home/irol/Downloads/shelf_usd/object/Collected_Cup_1/Cup_1.usd",
+      "source_sha256": "8b9b8679bb7331179908a23b348dea68d5a0f2bbc41a9e40f630fd3924f73927"
+    },
+    "Library/Shelf/Objects/Collected_Cup_1/source/Materials/MI_Props.mdl": {
+      "sha256": "1252db1113992c8e4cf483bf553280465d1822d6026814ee277b2824e0fe7c44",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Collected_Cup_1/home/irol/Downloads/shelf_usd/object/Collected_Cup_1/omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/4.2/Isaac/Environments/Office/Materials/MI_Props.mdl"
+    },
+    "Library/Shelf/Objects/Collected_Cup_1/source/Materials/Textures/T_Bookcase_ao_r_m.png": {
+      "sha256": "0a57ab8013df3041924d7ccbd58f0f443360c100fd377e1079b824a684e8657e",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Collected_Cup_1/home/irol/Downloads/shelf_usd/object/Collected_Cup_1/omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/4.2/Isaac/Environments/Office/Materials/Textures/T_Bookcase_ao_r_m.png"
+    },
+    "Library/Shelf/Objects/Collected_Cup_1/source/Materials/Textures/T_Bookcase_bc.png": {
+      "sha256": "03b58eae66065bdd2b7f3ef375d0e696c545cb3e4bcaf4b8151083b20a4b4bd4",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Collected_Cup_1/home/irol/Downloads/shelf_usd/object/Collected_Cup_1/omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/4.2/Isaac/Environments/Office/Materials/Textures/T_Bookcase_bc.png"
+    },
+    "Library/Shelf/Objects/Collected_Cup_1/source/Materials/Textures/T_Bookcase_n.png": {
+      "sha256": "1673b324535abb9570f3a5427d0bd3ddc3177ab23189eb035622d73ab280bbca",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Collected_Cup_1/home/irol/Downloads/shelf_usd/object/Collected_Cup_1/omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/4.2/Isaac/Environments/Office/Materials/Textures/T_Bookcase_n.png"
+    },
+    "Library/Shelf/Objects/Collected_Cup_1/source/Materials/Textures/T_Props_ao_r_m.png": {
+      "sha256": "2df8728d804e3990e554a7648456f042488267ac05d222c599c06016f5271a54",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Collected_Cup_1/home/irol/Downloads/shelf_usd/object/Collected_Cup_1/omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/4.2/Isaac/Environments/Office/Materials/Textures/T_Props_ao_r_m.png"
+    },
+    "Library/Shelf/Objects/Collected_Cup_1/source/Materials/Textures/T_Props_bc.png": {
+      "sha256": "8ae67f9deba5b5b2000cb462a188d2dfd2ba8312cefff2d46ef7fb27b3f330cc",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Collected_Cup_1/home/irol/Downloads/shelf_usd/object/Collected_Cup_1/omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/4.2/Isaac/Environments/Office/Materials/Textures/T_Props_bc.png"
+    },
+    "Library/Shelf/Objects/Collected_Cup_1/source/Materials/Textures/T_Props_n.png": {
+      "sha256": "a0e16cfdb80910640dbc8ddacabbe37095cb2798453df5cc282ecfd9d095f63e",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Collected_Cup_1/home/irol/Downloads/shelf_usd/object/Collected_Cup_1/omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/4.2/Isaac/Environments/Office/Materials/Textures/T_Props_n.png"
+    },
+    "Library/Shelf/Objects/Collected_Cup_1/source/Props/SM_PencilCup.usd": {
+      "sha256": "255c681dc8481dbbe53ff0fa506ff60425cf4add4815248bfffe040a21b5f545",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Collected_Cup_1/home/irol/Downloads/shelf_usd/object/Collected_Cup_1/omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/4.2/Isaac/Environments/Office/Props/SM_PencilCup.usd"
+    },
+    "Library/Shelf/Objects/Collected_Cup_4/Cup_4.usd": {
+      "sha256": "5ac58fb8c29b083ad9ea8c9c2404ad198e055781dc06c22e9a2430ffe1ea4f7f",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Collected_Cup_4/Cup_4.usd",
+      "source_sha256": "3934476f1ce296915359d9c71b9d7df137ee28683e4c56d396a108241cf0087e"
+    },
+    "Library/Shelf/Objects/Collected_Cup_4/source/Cup_4.usd": {
+      "sha256": "76d47f2f5e2a7936adb0d1d47189259c8a4e0d5755c897a5ccf058beac50f920",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Collected_Cup_4/home/irol/Downloads/shelf_usd/object/Collected_Cup_4/Cup_4.usd"
+    },
+    "Library/Shelf/Objects/Collected_Mug_2/Mug_2.usd": {
+      "sha256": "b994e718df53fb932c503cd25e491129d8e9ce4205f1a950ad73e340b7d37321",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Collected_Mug_2/Mug_2.usd",
+      "source_sha256": "1bc38719ce8ec61304e3893ab042c05b2b69605f14f3ad86639e92d7ae432d95"
+    },
+    "Library/Shelf/Objects/Collected_Mug_2/source/Mug_2.usd": {
+      "sha256": "b354c51feb982409d2109d6784e5ebee904dcbc30ed48e5f9f8c7e875b3fc36d",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Collected_Mug_2/home/irol/Downloads/shelf_usd/object/Collected_Mug_2/Mug_2.usd",
+      "source_sha256": "cbb3c3c2cf6c195af834f7cd4ae3d4959e9d3b7c1ab3173f49054d688cd2f27e"
+    },
+    "Library/Shelf/Objects/Collected_Mug_2/source/Props/SM_Mug_B1.usd": {
+      "sha256": "81cca8cc8bb40d6735434c7a5f5cc76be4dade417b7f12f229938df1f1338468",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Collected_Mug_2/home/irol/Downloads/shelf_usd/object/Collected_Mug_2/omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/4.2/Isaac/Props/Mugs/SM_Mug_B1.usd"
+    },
+    "Library/Shelf/Objects/Collected_Mug_2/source/Props/texture/T_Mug_B1_Albedo.png": {
+      "sha256": "c694c2e9c0085bef2313f247f6b1bab61dd0f36aea83f676d34999abd5bccda2",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Collected_Mug_2/home/irol/Downloads/shelf_usd/object/Collected_Mug_2/omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/4.2/Isaac/Props/Mugs/texture/T_Mug_B1_Albedo.png"
+    },
+    "Library/Shelf/Objects/Collected_Mug_2/source/Props/texture/T_Mug_B1_Normal.png": {
+      "sha256": "4a3fb967842351e0766a0ddb2c23aa4d11b40bcc5ccae5fe874d0c1bb938df57",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Collected_Mug_2/home/irol/Downloads/shelf_usd/object/Collected_Mug_2/omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/4.2/Isaac/Props/Mugs/texture/T_Mug_B1_Normal.png"
+    },
+    "Library/Shelf/Objects/Collected_Mug_2/source/Props/texture/T_Mug_B1_ORM.png": {
+      "sha256": "3d3ffae0a2f0de6b86d5182dd0b788fdfc6a515361f59af1a1dc6e3721ce4caa",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Collected_Mug_2/home/irol/Downloads/shelf_usd/object/Collected_Mug_2/omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/4.2/Isaac/Props/Mugs/texture/T_Mug_B1_ORM.png"
+    },
+    "Library/Shelf/Objects/Collected_Mug_3/Mug_3.usd": {
+      "sha256": "2f841d6d9ea588ce23491e1434b092bd481db1ec6a850f8ed4139f05b1620fbf",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Collected_Mug_3/Mug_3.usd",
+      "source_sha256": "b7dc3ce9cf6a47d56a69dac9db5b3bdf742ba0661cced32822e6d34ddc41dbc4"
+    },
+    "Library/Shelf/Objects/Collected_Mug_3/source/Materials/MI_Props.mdl": {
+      "sha256": "1252db1113992c8e4cf483bf553280465d1822d6026814ee277b2824e0fe7c44",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Collected_Mug_3/home/irol/Downloads/shelf_usd/object/Collected_Mug_3/omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/4.2/Isaac/Environments/Office/Materials/MI_Props.mdl"
+    },
+    "Library/Shelf/Objects/Collected_Mug_3/source/Materials/Textures/T_Bookcase_ao_r_m.png": {
+      "sha256": "0a57ab8013df3041924d7ccbd58f0f443360c100fd377e1079b824a684e8657e",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Collected_Mug_3/home/irol/Downloads/shelf_usd/object/Collected_Mug_3/omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/4.2/Isaac/Environments/Office/Materials/Textures/T_Bookcase_ao_r_m.png"
+    },
+    "Library/Shelf/Objects/Collected_Mug_3/source/Materials/Textures/T_Bookcase_bc.png": {
+      "sha256": "03b58eae66065bdd2b7f3ef375d0e696c545cb3e4bcaf4b8151083b20a4b4bd4",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Collected_Mug_3/home/irol/Downloads/shelf_usd/object/Collected_Mug_3/omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/4.2/Isaac/Environments/Office/Materials/Textures/T_Bookcase_bc.png"
+    },
+    "Library/Shelf/Objects/Collected_Mug_3/source/Materials/Textures/T_Bookcase_n.png": {
+      "sha256": "1673b324535abb9570f3a5427d0bd3ddc3177ab23189eb035622d73ab280bbca",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Collected_Mug_3/home/irol/Downloads/shelf_usd/object/Collected_Mug_3/omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/4.2/Isaac/Environments/Office/Materials/Textures/T_Bookcase_n.png"
+    },
+    "Library/Shelf/Objects/Collected_Mug_3/source/Materials/Textures/T_PropsGlasses_ao_r_m.png": {
+      "sha256": "5e7e76a13e9e0bf6eb374052b90678fce96e20ccea7c9abe81a2d8443fb37c19",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Collected_Mug_3/home/irol/Downloads/shelf_usd/object/Collected_Mug_3/omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/4.2/Isaac/Environments/Office/Materials/Textures/T_PropsGlasses_ao_r_m.png"
+    },
+    "Library/Shelf/Objects/Collected_Mug_3/source/Materials/Textures/T_PropsGlasses_bc.png": {
+      "sha256": "43c11ca29af62e13fdb8a7cb0d8e7dfe3f2ab87db12965717677db359698bdc6",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Collected_Mug_3/home/irol/Downloads/shelf_usd/object/Collected_Mug_3/omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/4.2/Isaac/Environments/Office/Materials/Textures/T_PropsGlasses_bc.png"
+    },
+    "Library/Shelf/Objects/Collected_Mug_3/source/Materials/Textures/T_PropsGlasses_n.png": {
+      "sha256": "89b0f85362397954862c65e1d462165287276303ac342d62de39ced3cfd5e593",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Collected_Mug_3/home/irol/Downloads/shelf_usd/object/Collected_Mug_3/omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/4.2/Isaac/Environments/Office/Materials/Textures/T_PropsGlasses_n.png"
+    },
+    "Library/Shelf/Objects/Collected_Mug_3/source/Mug_3.usd": {
+      "sha256": "59443bf09e00bf3c717a5a9c5ddc8649fc86c835d89ef41c5de151c4fd89ea95",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Collected_Mug_3/home/irol/Downloads/shelf_usd/object/Collected_Mug_3/Mug_3.usd",
+      "source_sha256": "c9cbbd069611121a7cecebe37cb03ea41c3ae07dde1d656d7f3e3e1cdbe4c204"
+    },
+    "Library/Shelf/Objects/Collected_Mug_3/source/Props/SM_Cup_empty.usd": {
+      "sha256": "5b5bf3e8fa7ddae1d6700ab0ac19f5cab13ffc9147d936b04a9599e8cb568dcb",
+      "source": "omniverse://192.168.0.13/Library/Shelf/Objects/Collected_Mug_3/home/irol/Downloads/shelf_usd/object/Collected_Mug_3/omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/4.2/Isaac/Environments/Office/Props/SM_Cup_empty.usd"
+    },
+    "NVIDIA/Assets/Isaac/5.0/Isaac/Robots/Robotiq/2F-85/Robotiq_2F_85_edit.usd": {
+      "sha256": "8e0f9d332ac9e0dbba6dc5e1ad278a2cbdaa8f6eead2a8cb653416ae2d17cce6",
+      "source": "omniverse://192.168.0.13/NVIDIA/Assets/Isaac/5.0/Isaac/Robots/Robotiq/2F-85/Robotiq_2F_85_edit.usd"
+    },
+    "NVIDIA/Assets/Isaac/5.0/Isaac/Robots/Robotiq/2F-85/configuration/Robotiq_2F_85_robot.usd": {
+      "sha256": "65babc691a1c8d12ca226f8c0538b776e4ecb28f66f0e9ab50a72ba3afae03ca",
+      "source": "omniverse://192.168.0.13/NVIDIA/Assets/Isaac/5.0/Isaac/Robots/Robotiq/2F-85/configuration/Robotiq_2F_85_robot.usd"
+    },
+    "NVIDIA/Assets/Isaac/5.0/Isaac/Robots/Robotiq/2F-85/materials/materials.usd": {
+      "sha256": "be51967b16cff7e79fd00d84c903d1319978419ea3c908396ff7e5d053c72acc",
+      "source": "omniverse://192.168.0.13/NVIDIA/Assets/Isaac/5.0/Isaac/Robots/Robotiq/2F-85/materials/materials.usd"
+    },
+    "NVIDIA/Assets/Isaac/5.0/Isaac/Robots/Robotiq/2F-85/parts/Defeatured_2F_85_PAD_OPEN_Finger1step_JFT.usd": {
+      "sha256": "446419dcab650d66482157f7c009a058a269d3f112549b5f3774cbbaf52f4f33",
+      "source": "omniverse://192.168.0.13/NVIDIA/Assets/Isaac/5.0/Isaac/Robots/Robotiq/2F-85/parts/Defeatured_2F_85_PAD_OPEN_Finger1step_JFT.usd"
+    },
+    "NVIDIA/Assets/Isaac/5.0/Isaac/Robots/Robotiq/2F-85/parts/Defeatured_2F_85_PAD_OPEN_basestep_JFX.usd": {
+      "sha256": "65ab3ec6f3d5b02fda2ab408d3a42e8857ca5cb157d8e3f2d00451d89369d531",
+      "source": "omniverse://192.168.0.13/NVIDIA/Assets/Isaac/5.0/Isaac/Robots/Robotiq/2F-85/parts/Defeatured_2F_85_PAD_OPEN_basestep_JFX.usd"
+    },
+    "NVIDIA/Assets/Isaac/5.0/Isaac/Robots/Robotiq/2F-85/parts/Defeatured_2F_85_PAD_OPEN_finger2step_JFP.usd": {
+      "sha256": "5c71d8ea3eef8f985092eb75f74124d299960531f0518047d33187e015cc50cb",
+      "source": "omniverse://192.168.0.13/NVIDIA/Assets/Isaac/5.0/Isaac/Robots/Robotiq/2F-85/parts/Defeatured_2F_85_PAD_OPEN_finger2step_JFP.usd"
+    },
+    "NVIDIA/Assets/Isaac/5.0/Isaac/Robots/Robotiq/2F-85/parts/Defeatured_2F_85_PAD_OPEN_finger3step_JFL.usd": {
+      "sha256": "88e81d87b4802684c2b035d72a01ff181b8b8df64c01854891c2feec1ffc5a4d",
+      "source": "omniverse://192.168.0.13/NVIDIA/Assets/Isaac/5.0/Isaac/Robots/Robotiq/2F-85/parts/Defeatured_2F_85_PAD_OPEN_finger3step_JFL.usd"
+    },
+    "NVIDIA/Assets/Isaac/5.0/Isaac/Robots/Robotiq/2F-85/parts/Defeatured_2F_85_PAD_OPEN_finger4step_JFH.usd": {
+      "sha256": "65353dd1e6179373a26762fc005c6fb43f65142ccc8707f9a09bb2e0131805e5",
+      "source": "omniverse://192.168.0.13/NVIDIA/Assets/Isaac/5.0/Isaac/Robots/Robotiq/2F-85/parts/Defeatured_2F_85_PAD_OPEN_finger4step_JFH.usd"
+    },
+    "NVIDIA/Assets/Isaac/5.0/Isaac/Robots/Robotiq/2F-85/parts/Defeatured_2F_85_PAD_OPEN_fingertipsstep_JFD.usd": {
+      "sha256": "8a291a7b7a8ba6a2e1762e7d4bb937828c99f929edd8f82fdbd1cb9f1b51da18",
+      "source": "omniverse://192.168.0.13/NVIDIA/Assets/Isaac/5.0/Isaac/Robots/Robotiq/2F-85/parts/Defeatured_2F_85_PAD_OPEN_fingertipsstep_JFD.usd"
+    },
+    "NVIDIA/Assets/Isaac/5.0/Isaac/Robots/Robotiq/2F-85/payloads/Robotiq_2F_85_base.usda": {
+      "sha256": "c7f6092ef1a20a299b77bde1cdc62cfe8aa31e128ac3a1c43626a59f21adf58c",
+      "source": "omniverse://192.168.0.13/NVIDIA/Assets/Isaac/5.0/Isaac/Robots/Robotiq/2F-85/payloads/Robotiq_2F_85_base.usda",
+      "source_sha256": "61e28ab59f7f903589ede29e1420e7a366738d58a92e6545c818f758ed06744b"
+    },
+    "NVIDIA/Assets/Isaac/5.0/Isaac/Robots/Robotiq/2F-85/payloads/Robotiq_2F_85_phyisics_loop.usda": {
+      "sha256": "dfda251fceb523e98f224568cf1c2c595a45d79a359b004249844fd2ef01f2a9",
+      "source": "omniverse://192.168.0.13/NVIDIA/Assets/Isaac/5.0/Isaac/Robots/Robotiq/2F-85/payloads/Robotiq_2F_85_phyisics_loop.usda"
+    },
+    "NVIDIA/Assets/Isaac/5.0/Isaac/Robots/Robotiq/2F-85/payloads/Robotiq_2F_85_phyisics_mimic.usda": {
+      "sha256": "1b9625826ff31675b15c5ac117e81c69ebe5e3364efd1b9fa6d40f9dcbaac386",
+      "source": "omniverse://192.168.0.13/NVIDIA/Assets/Isaac/5.0/Isaac/Robots/Robotiq/2F-85/payloads/Robotiq_2F_85_phyisics_mimic.usda"
+    },
+    "NVIDIA/Assets/Isaac/5.0/Isaac/Robots/UniversalRobots/ur5e/configuration/ur5e_base.usd": {
+      "sha256": "12347912499e3ead2c0fa1ba782dee8b87fa9255397baeba94d99480b01e3ea8",
+      "source": "omniverse://192.168.0.13/NVIDIA/Assets/Isaac/5.0/Isaac/Robots/UniversalRobots/ur5e/configuration/ur5e_base.usd"
+    },
+    "NVIDIA/Assets/Isaac/5.0/Isaac/Robots/UniversalRobots/ur5e/configuration/ur5e_physics.usd": {
+      "sha256": "4d1a1045809d2d2abd9f0dc88922a7bbcfc84b731f96baf986d0959546fd054b",
+      "source": "omniverse://192.168.0.13/NVIDIA/Assets/Isaac/5.0/Isaac/Robots/UniversalRobots/ur5e/configuration/ur5e_physics.usd"
+    },
+    "NVIDIA/Assets/Isaac/5.0/Isaac/Robots/UniversalRobots/ur5e/configuration/ur5e_robot_schema.usd": {
+      "sha256": "1bee266ccaa15fc78bfca1ecd5aa740e1823ad8731000746124d93920287c226",
+      "source": "omniverse://192.168.0.13/NVIDIA/Assets/Isaac/5.0/Isaac/Robots/UniversalRobots/ur5e/configuration/ur5e_robot_schema.usd"
+    },
+    "NVIDIA/Assets/Isaac/5.0/Isaac/Robots/UniversalRobots/ur5e/configuration/ur5e_sensor.usd": {
+      "sha256": "3d589a64b5a80d8fe923fd29ca1cba8c9c37468e026ef7f39f37913797c78dfe",
+      "source": "omniverse://192.168.0.13/NVIDIA/Assets/Isaac/5.0/Isaac/Robots/UniversalRobots/ur5e/configuration/ur5e_sensor.usd"
+    },
+    "NVIDIA/Assets/Isaac/5.0/Isaac/Robots/UniversalRobots/ur5e/ur5e.usd": {
+      "sha256": "d7a290e94f3de151fdf660007f6a53448cbda8cf558d83fd04a91c00eda5bbc7",
+      "source": "omniverse://192.168.0.13/NVIDIA/Assets/Isaac/5.0/Isaac/Robots/UniversalRobots/ur5e/ur5e.usd"
+    },
+    "NVIDIA/Assets/Isaac/5.1/Isaac/Environments/Grid/Materials/Textures/WireframeBlur_basecolor.png": {
+      "sha256": "deab39088eaf39ed7be951966c5e6bd5e58b90ab64743b0cdc8e5579fd5a99d9",
+      "source": "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/5.1/Isaac/Environments/Grid/Materials/Textures/WireframeBlur_basecolor.png"
+    },
+    "NVIDIA/Assets/Isaac/5.1/Isaac/Environments/Grid/Materials/Textures/WireframeBlur_blue.png": {
+      "sha256": "44fc0e82007bb0bd94631cd7ec45986a71ed74b9413899fbffac13efe151be4b",
+      "source": "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/5.1/Isaac/Environments/Grid/Materials/Textures/WireframeBlur_blue.png"
+    },
+    "NVIDIA/Assets/Isaac/5.1/Isaac/Environments/Grid/Materials/Textures/Wireframe_blue.png": {
+      "sha256": "940b96ee8c8e53bd1acbc770d4ca0ac98bed9c96439ab386d1b27dbc9790cc4e",
+      "source": "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/5.1/Isaac/Environments/Grid/Materials/Textures/Wireframe_blue.png"
+    },
+    "NVIDIA/Assets/Isaac/5.1/Isaac/Environments/Grid/default_environment.usd": {
+      "sha256": "8a21c317d638d33a4e6c20c958a7ed8f4d8c5195efd7e20f1b85178b4a15638a",
+      "source": "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/5.1/Isaac/Environments/Grid/default_environment.usd"
+    },
+    "NVIDIA/Assets/Isaac/5.1/Isaac/Props/UIElements/frame_prim.usd": {
+      "sha256": "d1299a3164458df37f636eefa5963f2ba60dcbf435cac69f61c6a4af39e0449b",
+      "source": "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/5.1/Isaac/Props/UIElements/frame_prim.usd"
+    },
+    "NVIDIA/Assets/Isaac/5.1/Isaac/Props/YCB/Axis_Aligned/003_cracker_box.usd": {
+      "sha256": "2d3725fd7f47e6064cdfdd19553e49f5de6df5f1afcbcceb43466d57847b479d",
+      "source": "omniverse://192.168.0.13/NVIDIA/Assets/Isaac/5.1/Isaac/Props/YCB/Axis_Aligned/003_cracker_box.usd"
+    },
+    "NVIDIA/Assets/Isaac/5.1/Isaac/Props/YCB/Axis_Aligned/004_sugar_box.usd": {
+      "sha256": "abbf30b1b20585ba36f677c744a4dd7500d84b6fa77e5bd720e9e56bcc0e5201",
+      "source": "omniverse://192.168.0.13/NVIDIA/Assets/Isaac/5.1/Isaac/Props/YCB/Axis_Aligned/004_sugar_box.usd"
+    },
+    "NVIDIA/Assets/Isaac/5.1/Isaac/Props/YCB/Axis_Aligned/005_tomato_soup_can.usd": {
+      "sha256": "e16f7533402d465535042d8ddf3a8e401b4e3c1821d34c6e5cb8993e13d5381e",
+      "source": "omniverse://192.168.0.13/NVIDIA/Assets/Isaac/5.1/Isaac/Props/YCB/Axis_Aligned/005_tomato_soup_can.usd"
+    },
+    "NVIDIA/Assets/Isaac/5.1/Isaac/Props/YCB/Axis_Aligned/006_mustard_bottle.usd": {
+      "sha256": "cf833351d1a4ad5c3a1861536cb2192f4a5cf12e6cf80bd08609be2f0aec7a48",
+      "source": "omniverse://192.168.0.13/NVIDIA/Assets/Isaac/5.1/Isaac/Props/YCB/Axis_Aligned/006_mustard_bottle.usd"
+    },
+    "NVIDIA/Assets/Isaac/5.1/Isaac/Props/YCB/Axis_Aligned/Materials/Textures/003_cracker_box_COLOR.png": {
+      "sha256": "dc8a7c90d9a96e2101c764b872a54cf91e3537dd9d059fdd32217b003072e42b",
+      "source": "omniverse://192.168.0.13/NVIDIA/Assets/Isaac/5.1/Isaac/Props/YCB/Axis_Aligned/Materials/Textures/003_cracker_box_COLOR.png"
+    },
+    "NVIDIA/Assets/Isaac/5.1/Isaac/Props/YCB/Axis_Aligned/Materials/Textures/004_sugar_box_COLOR.png": {
+      "sha256": "28b350366d308d139f2259c5c1e4f1b5fa11d16396b36cee77fd476cfa2e1558",
+      "source": "omniverse://192.168.0.13/NVIDIA/Assets/Isaac/5.1/Isaac/Props/YCB/Axis_Aligned/Materials/Textures/004_sugar_box_COLOR.png"
+    },
+    "NVIDIA/Assets/Isaac/5.1/Isaac/Props/YCB/Axis_Aligned/Materials/Textures/005_tomato_soup_can_COLOR.png": {
+      "sha256": "c6e19d89d60c65f702ed789742e488bc15125db3ee2c4bcbb6a7e3c433a3abf1",
+      "source": "omniverse://192.168.0.13/NVIDIA/Assets/Isaac/5.1/Isaac/Props/YCB/Axis_Aligned/Materials/Textures/005_tomato_soup_can_COLOR.png"
+    },
+    "NVIDIA/Assets/Isaac/5.1/Isaac/Props/YCB/Axis_Aligned/Materials/Textures/006_mustard_bottle_COLOR.png": {
+      "sha256": "f9fac6799af122d8457651ac8a9d3df779547f467920023ae8e30714c8fae582",
+      "source": "omniverse://192.168.0.13/NVIDIA/Assets/Isaac/5.1/Isaac/Props/YCB/Axis_Aligned/Materials/Textures/006_mustard_bottle_COLOR.png"
+    },
+    "NVIDIA/Assets/Isaac/5.1/Isaac/Props/YCB/Axis_Aligned_Physics/003_cracker_box.usd": {
+      "sha256": "2a0f1519201f71cd589f2542f9924add8d11085cf94e6757f12b91c5950c707b",
+      "source": "omniverse://192.168.0.13/NVIDIA/Assets/Isaac/5.1/Isaac/Props/YCB/Axis_Aligned_Physics/003_cracker_box.usd"
+    },
+    "NVIDIA/Assets/Isaac/5.1/Isaac/Props/YCB/Axis_Aligned_Physics/004_sugar_box.usd": {
+      "sha256": "f338ab5e6552d682799ac82fe57daf36d3fa2a3c81f5739f0caaea8dde951b86",
+      "source": "omniverse://192.168.0.13/NVIDIA/Assets/Isaac/5.1/Isaac/Props/YCB/Axis_Aligned_Physics/004_sugar_box.usd"
+    },
+    "NVIDIA/Assets/Isaac/5.1/Isaac/Props/YCB/Axis_Aligned_Physics/005_tomato_soup_can.usd": {
+      "sha256": "f0d454d8f42b518a7cd378adf0a43b45e9222ea60dc14d703192b7f5eda2f1b0",
+      "source": "omniverse://192.168.0.13/NVIDIA/Assets/Isaac/5.1/Isaac/Props/YCB/Axis_Aligned_Physics/005_tomato_soup_can.usd"
+    },
+    "NVIDIA/Assets/Isaac/5.1/Isaac/Props/YCB/Axis_Aligned_Physics/006_mustard_bottle.usd": {
+      "sha256": "1775b4345d28528fd50b23921f38a1b6db961f47f05ea5a89fbad80e7bb441b7",
+      "source": "omniverse://192.168.0.13/NVIDIA/Assets/Isaac/5.1/Isaac/Props/YCB/Axis_Aligned_Physics/006_mustard_bottle.usd"
+    }
+  }
+}

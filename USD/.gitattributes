@@ -1,0 +1,5 @@
+# Keep the snapshot byte-identical to manifest.json across Git EOL settings.
+*.usd -text
+*.usda -text
+*.mdl -text
+*.png -text

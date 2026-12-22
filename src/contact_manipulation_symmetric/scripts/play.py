@@ -27,6 +27,7 @@ import cli_args
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--task", default="Isaac-Contact-Manipulation-Symmetric-UR5e-v0")
 parser.add_argument("--agent", default="rsl_rl_cfg_entry_point")
+parser.add_argument("--local_asset", action="store_true", help="Load scene assets from the repository's USD directory.")
 parser.add_argument("--num_envs", type=int, default=None, help="Override the task's environment count (default: 1).")
 parser.add_argument("--seed", type=int, default=-1)
 parser.add_argument("--max_steps", type=int, default=None, help="Exit after this many control steps; otherwise play until closed.")
@@ -67,6 +68,9 @@ torch.backends.cudnn.benchmark = False
 @hydra_task_config(args_cli.task, args_cli.agent)
 def main(env_cfg, agent_cfg):
     """Load trained weights, infer deterministic actions, and let the env auto-reset."""
+    if args_cli.local_asset:
+        from contact_manipulation_symmetric.config.ur5e.scene import use_local_assets
+        use_local_assets(env_cfg.scene)
     agent_cfg = cli_args.update_rsl_rl_cfg(agent_cfg, args_cli)
     agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, installed_version)
     # Playback freezes the phase at the saved iteration. Rollback uses full clutter.

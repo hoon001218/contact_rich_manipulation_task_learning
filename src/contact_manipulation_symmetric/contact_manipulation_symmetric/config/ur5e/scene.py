@@ -7,6 +7,7 @@ changed during reset. This module has no dependency on the previous project.
 
 from __future__ import annotations
 
+import json
 import math
 import os
 from collections.abc import Callable
@@ -30,7 +31,8 @@ from isaaclab.utils import configclass
 from ..object_pool import MAX_ACTIVE_OBJECTS, OBJECT_COPIES_PER_ASSET, YCB_CONTACT_OFFSET_M
 
 NUCLEUS_ROOT = os.environ.get("CONTACT_MANIPULATION_NUCLEUS_ROOT", "omniverse://192.168.0.13").rstrip("/")
-DEFAULT_SHELF_USD_PATH = f"{NUCLEUS_ROOT}/Library/Shelf/Arena/Collected_speedrack_shape/speedrack_shape.usd"
+SHELF_USD = "Library/Shelf/Arena/Collected_speedrack_shape/speedrack_shape.usd"
+DEFAULT_SHELF_USD_PATH = f"{NUCLEUS_ROOT}/{SHELF_USD}"
 SHELF_POSITION = (-0.7, 0.0, 0.0)
 
 
@@ -159,10 +161,8 @@ TACTILE_BODY_NAMES = (
     ),
 )
 
-DEFAULT_UR5E_USD_PATH = (
-    f"{NUCLEUS_ROOT}/NVIDIA/Assets/Isaac/5.0/"
-    "Isaac/Robots/UniversalRobots/ur5e/ur5e.usd"
-)
+UR5E_USD = "NVIDIA/Assets/Isaac/5.0/Isaac/Robots/UniversalRobots/ur5e/ur5e.usd"
+DEFAULT_UR5E_USD_PATH = f"{NUCLEUS_ROOT}/{UR5E_USD}"
 REPOSITORY_ROOT = Path(__file__).resolve().parents[5]
 DEFAULT_HAND_URDF_PATH = (
     REPOSITORY_ROOT
@@ -173,6 +173,31 @@ DEFAULT_HAND_URDF_PATH = (
 _UR_TOOL_FRAME_CANDIDATES = ("tool0", "tool_frame", "flange", "wrist_3_link")
 _HAND_BASE_BODY_CANDIDATES = ("base_link",)
 _PREEXISTING_MOUNT_JOINT_NAMES = ("robot_gripper_joint",)
+
+
+def use_local_assets(scene) -> None:
+    """Select the repository snapshot on this resolved scene, before gym.make()."""
+    root = REPOSITORY_ROOT / "USD"
+    manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    # Check dependencies once, including payloads and textures which USD may
+    # otherwise skip with only a warning. Avoid hashing large meshes at startup.
+    for relative in manifest["files"]:
+        path = root / relative
+        if not path.is_file():
+            raise FileNotFoundError(f"--local_asset requires the complete USD directory. Missing: {path}")
+
+    scene.robot.spawn.ur5e_usd_path = str(root / UR5E_USD)
+    scene.shelf.spawn.usd_path = str(root / SHELF_USD)
+    for spec in OBJECT_SPECS:
+        obj = scene.object_collection.rigid_objects[spec.name]
+        obj.spawn.usd_path = str(root / spec.relative_usd_path)
+
+    # Isaac Lab supplies these two defaults independently of the Nucleus root.
+    isaac = root / "NVIDIA/Assets/Isaac/5.1/Isaac"
+    scene.ground.spawn.usd_path = str(isaac / "Environments/Grid/default_environment.usd")
+    frame = scene.ee_frame.visualizer_cfg.markers["frame"]
+    frame.usd_path = str(isaac / "Props/UIElements/frame_prim.usd")
+    print(f"[INFO] Using local scene assets from {root}", flush=True)
 
 
 def validate_hand_urdf_assets(urdf_path: str) -> None:

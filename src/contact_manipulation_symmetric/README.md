@@ -1,5 +1,21 @@
 # Contact Manipulation Symmetric
 
+## 로컬 USD로 학습과 재생
+
+저장소 루트에서 기존 명령에 `--local_asset`을 추가하면 [USD/](../../USD/)에 저장한 장면 파일을 사용한다.
+이 옵션은 `train.py`, `play.py`, `play_multiview.py`에 각각 지정한다. 체크포인트는 그대로 사용할 수 있다.
+
+```bash
+./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --headless --num_envs 2048 --local_asset
+./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/play.py --num_envs 1 --local_asset
+```
+
+옵션을 생략하면 기존 Nucleus와 Isaac Lab의 기본 경로, 개별 USD 환경 변수 설정을 그대로 사용한다.
+로컬 모드에서는 Hydra 설정을 읽은 후 장면 생성 전에 USD 경로를 덮어쓴다.
+시작 로그의 `Using local scene assets from`과 학습 결과의 `params/env.yaml`에서 적용 경로를 확인할 수 있다.
+스냅샷 파일이 빠지면 누락된 경로를 출력하고 중단한다. 손은 기존처럼 저장소의 URDF에서 생성한다.
+보상·관측 전환용 `CONTACT_MANIPULATION_SERVER_WRAP`은 이 옵션과 독립적이다.
+
 ## 로컬과 서버의 실험 설정 전환
 
 기본값은 로컬 `2026-12-21_21-08-56`의 관측과 접촉 보상이다. [설정 전환](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L26)은 실행 시 한 번 읽는다.
