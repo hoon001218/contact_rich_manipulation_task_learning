@@ -15,3 +15,4 @@ class ExperimentEnvCfg(UR5eContactManipulationEnvCfg):
         # Each variant already selects its own contact-only relocation term.
         self.rewards.clearance.func = mdp.clearance_contact_improvement
         self.rewards.blocker_unwrapped_motion.weight = 0.0
+        self.rewards.blocker_reentry = None

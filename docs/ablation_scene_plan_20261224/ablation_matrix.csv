@@ -1,0 +1,6 @@
+condition,gnn_attention,ft_observation,tactile_observation,architecture,reference
+G1F1T1,1,1,1,gnn_attention_then_concat,full
+G0F1T1,0,1,1,all_observations_mlp,without_graph_attention
+G1F0T1,1,0,1,gnn_attention_then_concat,without_ft
+G1F1T0,1,1,0,gnn_attention_then_concat,without_tactile
+G1F0T0,1,0,0,gnn_attention_then_concat,without_both_sensors

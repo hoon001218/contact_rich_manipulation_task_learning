@@ -1,0 +1,3 @@
+mode,first_median_rad_s,first_p95_rad_s,first_episode_over_by_1,first_episode_over_by_5,first_episode_over_by_10,first_episode_over_by_20,first_episode_over_by_36,first_episode_other,first_episode_still_running,first_episode_median_observed_steps,total_steps,finished,over,over_per_1000,over_per_done,mean_steps_per_end,complete_episodes,median_steps_complete,mean_steps_complete,blocker_contact_steps
+zero,6.2580276,6.294153928756714,489,512,512,512,512,0,0,1.0,147456,133053,133053,902.3234049479166,1.0,1.1082500958264752,132541,1.0,1.107830784436514,0
+proposed,0.12879187,0.25546564459800714,0,0,6,90,234,39,239,34.5,147456,6661,6608,44.81336805555555,0.9920432367512385,22.13721663413902,6149,16.0,19.92600422832981,0

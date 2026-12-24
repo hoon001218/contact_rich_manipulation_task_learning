@@ -1,0 +1,51 @@
+{
+  "mode": "zero",
+  "armature": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    9.999999747378752e-05,
+    9.999999747378752e-05,
+    9.999999747378752e-05,
+    9.999999747378752e-05,
+    9.999999747378752e-05,
+    9.999999747378752e-05,
+    9.999999747378752e-05,
+    9.999999747378752e-05,
+    9.999999747378752e-05,
+    9.999999747378752e-05,
+    9.999999747378752e-05,
+    9.999999747378752e-05
+  ],
+  "seed": 42,
+  "terms": [
+    "hand_velocity",
+    "time_out",
+    "object_drop",
+    "shelf_displacement",
+    "target_displacement"
+  ],
+  "joints": [
+    "shoulder_pan_joint",
+    "shoulder_lift_joint",
+    "elbow_joint",
+    "wrist_1_joint",
+    "wrist_2_joint",
+    "wrist_3_joint"
+  ],
+  "dt": 0.02,
+  "physics_dt": 0.01,
+  "rollout": 36,
+  "num_envs": 512,
+  "history": 2,
+  "time_penalty": {
+    "term_name": "time_penalty",
+    "weight": -0.05,
+    "num_steps": -1
+  },
+  "contact_with_thumb": true,
+  "max_velocity": 1.0
+}

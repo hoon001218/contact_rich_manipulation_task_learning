@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>선반 배치 탐색기</title>
+<style>
+:root{--ink:#162D42;--teal:#147D75;--orange:#D0692C;--blue:#436599;--muted:#516779;--line:#d9e2e8}
+*{box-sizing:border-box}
+body{margin:0;background:#f3f6f7;color:var(--ink);font:15px/1.5 system-ui,"Noto Sans CJK KR","Malgun Gothic",sans-serif;word-break:keep-all;font-variant-numeric:tabular-nums}
+main{max-width:1340px;padding:22px 28px;margin:auto}
+h1,h2,p,figure,dl,dd{margin:0}
+h1{font-size:25px;letter-spacing:-1px}
+h2{font-size:20px}
+p,dt,.quiet{color:var(--muted);font-size:13px}
+header,.row,.tools,nav,.title,.key,.checks{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+header,.row,.tools{justify-content:space-between}
+button,input,select{font:inherit;font-size:14px;color:inherit;accent-color:var(--teal)}
+button,select,input[type=search]{border:1px solid #c9d6dd;background:white;border-radius:7px;padding:7px 10px;height:36px;min-width:0}
+button,select,input[type=checkbox],input[type=range]{cursor:pointer}
+button{font-weight:600;white-space:nowrap}
+button:hover:not(:disabled),select:hover,input[type=search]:hover{border-color:var(--teal);color:var(--teal)}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid #92c8c4;outline-offset:1px}
+button.primary{background:var(--teal);color:white;border-color:var(--teal)}
+button.primary:hover:not(:disabled){background:#115e58;color:white}
+section{border-radius:13px;border:1px solid var(--line);background:white;margin:15px 0;padding:17px 21px}
+.filter{display:grid;grid-template-columns:1.05fr 1fr 1fr .86fr 1.45fr 1fr 1.1fr auto;align-items:end;gap:12px}
+.filter label{font-size:13px;color:var(--muted);min-width:0}
+.filter input,.filter select{width:100%;margin-top:5px;color:var(--ink)}
+.selection{color:var(--teal);font-weight:700}
+.badge{font-size:13px;font-weight:650;color:#126961;background:#e0f1ef;border-radius:6px;padding:4px 9px}
+nav{gap:8px}
+#cursor{width:clamp(95px,15vw,235px)}
+#position{font-size:14px;text-align:center;min-width:95px}
+.tools{font-size:13px;margin:12px 0 7px}
+.checks label{cursor:pointer}
+.checks input{vertical-align:-2px;margin:0 4px 0 0}
+.key span{display:inline-flex;align-items:center;gap:6px}
+.key i{display:inline-block;width:12px;height:12px;border-radius:3px}
+.key b{font-weight:650}
+svg{width:100%;height:auto;display:block}
+dl{display:grid;grid-template-columns:repeat(6,1fr);gap:12px;border-top:1px solid var(--line);padding-top:14px}
+dd{font-size:17px;font-weight:650;margin-top:3px}
+#empty{text-align:center;padding:45px 12px}
+#empty p{margin:7px 0 16px}
+footer{padding:0 3px 12px}
+[hidden]{display:none!important}
+@media(max-width:1160px){.filter{grid-template-columns:repeat(4,1fr)}dl{grid-template-columns:repeat(3,1fr)}}
+@media(max-width:740px){main{padding:15px 12px}section{padding:12px}.filter{grid-template-columns:repeat(2,1fr);gap:9px}h1{font-size:21px}h2{font-size:17px}.title{gap:6px}dl{grid-template-columns:repeat(2,1fr)}dd{font-size:15px}nav{width:100%;justify-content:space-between;gap:4px}#position{min-width:70px;font-size:13px}#cursor{width:22%;flex:1}.key,.checks{gap:7px 11px}figure{margin-inline:-8px}}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div><h1>선반 배치 탐색기</h1><p>선반 정면에서 바라본 왼쪽과 오른쪽을 따릅니다. 그림 아래가 로봇 쪽입니다.</p></div>
+    <div class="selection" id="matches" role="status"></div>
+  </header>
+  <section class="filter" aria-label="배치 검색">
+    <label>장면 ID<input id="query" type="search" placeholder="T0001" autocomplete="off" spellcheck="false"></label>
+    <label>세트<select id="split"></select></label>
+    <label>난이도<select id="difficulty"></select></label>
+    <label>물체 수<select id="object_count"></select></label>
+    <label>방해 물체<select id="blocker"></select></label>
+    <label>가까운 경계<select id="near_side"></select></label>
+    <label>가능한 경로<select id="available_exits"></select></label>
+    <button id="clear">필터 초기화</button>
+  </section>
+  <section id="empty" hidden>
+    <h2>조건에 맞는 장면이 없습니다.</h2>
+    <p>검색어나 선택한 조건을 변경해 보세요.</p>
+    <button id="showAll">전체 장면 보기</button>
+  </section>
+  <section id="view">
+    <div class="row">
+      <div class="title">
+        <h2 id="name" aria-live="polite"></h2><span class="badge" id="level"></span>
+        <span id="description" class="quiet"></span>
+      </div>
+      <nav aria-label="장면 이동">
+        <button id="previous" title="이전 장면 (←)">‹ 이전</button>
+        <span id="position"></span><input id="cursor" type="range" min="1" value="1" aria-label="조건에 맞는 장면 중 위치">
+        <button id="next" title="다음 장면 (→)">다음 ›</button>
+        <button id="download" class="primary">SVG 저장</button>
+      </nav>
+    </div>
+    <div class="tools">
+      <div class="key">
+        <span><i style="background:var(--teal)"></i>목표 물체 <b id="targetName"></b></span>
+        <span><i style="background:var(--orange)"></i>방해 물체 <b id="blockerName"></b></span>
+        <span><i style="background:#b8c8d4"></i>주변 물체</span>
+      </div>
+      <div class="checks">
+        <label><input type="checkbox" id="showAccess" checked>접근 영역</label>
+        <label><input type="checkbox" id="showPaths" checked>이동 가능 경로</label>
+      </div>
+    </div>
+    <figure id="drawing"></figure>
+    <dl>
+      <div><dt>가까운 경계</dt><dd id="near"></dd></div>
+      <div><dt>왼쪽 경로</dt><dd id="left"></dd></div>
+      <div><dt>오른쪽 경로</dt><dd id="right"></dd></div>
+      <div><dt>방해 물체의 영역 내 비율</dt><dd id="overlap"></dd></div>
+      <div><dt>선반 점유율</dt><dd id="occupancy"></dd></div>
+      <div><dt>가장 가까운 주변 물체 간격</dt><dd id="gap"></dd></div>
+    </dl>
+  </section>
+  <footer>
+    <p>화살표는 주변 물체가 초기 위치에 있을 때 배치 생성기가 확인한 방해 물체 중심의 이동 경로입니다. 로봇의 실제 조작 결과와는 차이가 있을 수 있습니다.</p>
+    <p>물체 수에 목표 물체와 방해 물체를 포함합니다. 좌우 방향키로 장면을 넘기고 도형 위에 마우스를 올려 물체 이름을 확인하세요.</p>
+  </footer>
+</main>
+<script type="application/json" id="archive">__DATA__</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const {assets,scenes} = JSON.parse($("archive").textContent);
+$("archive").remove();
+const titles = {bottle_1:"Bottle",cup_1:"Cup 1",cup_2:"Cup 2",mug_1:"Mug 1",mug_2:"Mug 2",can_1:"Can",
+  ycb_003_cracker_box:"Cracker Box",ycb_004_sugar_box:"Sugar Box",
+  ycb_005_tomato_soup_can:"Tomato Soup Can",ycb_006_mustard_bottle:"Mustard Bottle"};
+const assetName = key => titles[key] || key;
+const levels = {easy:"쉬움",medium:"중간",hard:"어려움"};
+const sets = {test:"본평가",dev:"개발"};
+const sides = {left:"왼쪽",right:"오른쪽"};
+const routes = {direct:"측면 직행",front:"전방 우회",blocked:"차단"};
+const fields = {
+  split:sets,difficulty:levels,
+  object_count:Object.fromEntries([...new Set(scenes.map(s=>s.object_count))].map(n=>[n,n+"개"])),
+  blocker:Object.fromEntries(assets.map(a=>[a.name,assetName(a.name)])),
+  near_side:sides,available_exits:{left:"왼쪽만",right:"오른쪽만",both:"양쪽"}
+};
+const fmt = n => n.toLocaleString("ko-KR");
+let filtered=[], index=0;
+for (const [id,values] of Object.entries(fields)){
+  $(id).add(new Option("전체",""));
+  for(const [k,v] of Object.entries(values)) $(id).add(new Option(v,k));
+  $(id).addEventListener("change",()=>filter());
+}
+
+function node(parent,tag,attrs={},text="") {
+  const el=document.createElementNS("http://www.w3.org/2000/svg",tag);
+  for(const [k,v] of Object.entries(attrs)) el.setAttribute(k,v);
+  if(text) el.textContent=text;
+  if(parent) parent.appendChild(el);
+  return el;
+}
+function diagram(s) {
+  const svg=node(null,"svg",{width:1852,height:864,viewBox:"-8 -8 926 432",role:"img",
+    "aria-label":s.scene_id+" 선반 평면도","font-family":"Arial, sans-serif"});
+  node(svg,"title",{},s.scene_id+" · "+assetName(s.blocker));
+  node(svg,"rect",{x:-8,y:-8,width:926,height:432,fill:"#fff"});
+  node(svg,"rect",{width:910,height:400,fill:"#f5f8fa"});
+  if($("showAccess").checked) {
+    const [xmin,xmax,ymin,ymax]=s.access;
+    node(svg,"rect",{x:ymin+455,y:xmin+900,width:ymax-ymin,height:xmax-xmin,
+      fill:"#e0ecf9",stroke:"#6e90b8","stroke-width":1.1,"stroke-dasharray":"5 4"});
+  }
+  node(svg,"rect",{width:910,height:400,fill:"none",stroke:"#8ba1b2","stroke-width":1.2});
+  for(let i=s.objects.length-1;i>=0;i--) {
+    const [asset,x,y,yaw]=s.objects[i], shape=assets[asset];
+    const p=node(svg,"polygon",{
+      points:shape.poly.map(([u,v])=>v+","+u).join(" "),
+      transform:"translate("+(y+455)+" "+(x+900)+") rotate("+(-yaw)+")",
+      fill:i===0?"#147D75":i===1?"#D0692C":"#b8c8d4",
+      stroke:i===0?"#105c57":i===1?"#a24e21":"#718ba0",
+      "stroke-width":1.15,"stroke-linejoin":"round"
+    });
+    node(p,"title",{},(i===0?"목표 물체":i===1?"방해 물체":"주변 물체")+" · "+assetName(shape.name));
+  }
+  if($("showPaths").checked) {
+    const arrow=node(node(svg,"defs"),"marker",{id:"arrow",markerUnits:"userSpaceOnUse",viewBox:"0 0 14 14",
+       refX:13,refY:7,markerWidth:14,markerHeight:14,orient:"auto"});
+    node(arrow,"path",{d:"M 0 1 L 13 7 L 0 13 L 3 7 Z",fill:"#436599",stroke:"#fff","stroke-width":.9});
+    const group=node(svg,"g",{"pointer-events":"none",fill:"none","stroke-linejoin":"round","stroke-linecap":"round"});
+    const paths=Object.values(s.paths).map(points=>points.map(([x,y])=>(y+455)+","+(x+900)).join(" "));
+    for(const points of paths) node(group,"polyline",{points,stroke:"#fff","stroke-width":5.4});
+    for(const points of paths) node(group,"polyline",{points,stroke:"#436599","stroke-width":3,"marker-end":"url(#arrow)"});
+    const [,x,y]=s.objects[1];
+    node(group,"circle",{cx:y+455,cy:x+900,r:4,fill:"#436599",stroke:"white","stroke-width":1.3});
+  }
+  node(svg,"path",{d:"M 0 408 v 5 M 0 410.5 h 100 M 100 408 v 5",stroke:"#516779",fill:"none"});
+  node(svg,"text",{x:107,y:414,"font-size":10,fill:"#516779"},"100 mm");
+  node(svg,"text",{x:455,y:415,"font-size":10,"text-anchor":"middle",fill:"#516779"},"FRONT");
+  return svg;
+}
+function render(i) {
+  if(!filtered.length) return;
+  index=Math.min(filtered.length-1,Math.max(0,i));
+  const s=filtered[index];
+  $("name").textContent=s.scene_id;
+  $("level").textContent=levels[s.difficulty];
+  $("description").textContent=sets[s.split]+"  ·  물체 "+s.object_count+"개";
+  $("targetName").textContent=assetName(s.target);
+  $("blockerName").textContent=assetName(s.blocker);
+  $("position").textContent=fmt(index+1)+" / "+fmt(filtered.length);
+  $("cursor").value=index+1;
+  $("previous").disabled=index===0;
+  $("next").disabled=index===filtered.length-1;
+  $("drawing").replaceChildren(diagram(s));
+  $("near").textContent=sides[s.near_side];
+  for(const k of ["left","right"]) $(k).textContent=routes[s.near_side===k?s.near_status:s.far_status];
+  $("overlap").textContent=s.access_overlap_pct.toFixed(1)+"%";
+  $("occupancy").textContent=s.shelf_occupancy_pct.toFixed(1)+"%";
+  $("gap").textContent=s.nearest_neighbor_mm.toFixed(1)+" mm";
+}
+function filter() {
+  const query=$("query").value.trim().toUpperCase();
+  const filters=Object.keys(fields).map(k=>[k,$(k).value]).filter(([,v])=>v);
+  filtered=scenes.filter(s=>s.scene_id.toUpperCase().includes(query)&&filters.every(([k,v])=>String(s[k])===v));
+  $("matches").textContent=fmt(scenes.length)+"개 중 "+fmt(filtered.length)+"개";
+  $("empty").hidden=filtered.length>0;
+  $("view").hidden=!filtered.length;
+  $("cursor").max=Math.max(1,filtered.length);
+  $("cursor").disabled=filtered.length<2;
+  render(0);
+}
+$("query").oninput=filter;
+$("clear").onclick=$("showAll").onclick=()=>{
+  for(const id of ["query",...Object.keys(fields)]) $(id).value="";
+  filter();
+};
+$("cursor").oninput=e=>render(Number(e.target.value)-1);
+$("previous").onclick=()=>render(index-1);
+$("next").onclick=()=>render(index+1);
+$("showAccess").onchange=$("showPaths").onchange=()=>render(index);
+document.addEventListener("keydown",e=>{
+  if(e.altKey||e.metaKey||e.ctrlKey||e.target.matches("select,input[type=search],input[type=range]")) return;
+  if(e.key==="ArrowLeft"||e.key==="ArrowRight") {
+    e.preventDefault();
+    render(index+(e.key==="ArrowLeft"?-1:1));
+  }
+});
+$("download").onclick=()=>{
+  const xml=new XMLSerializer().serializeToString($("drawing").firstChild);
+  const url=URL.createObjectURL(new Blob([xml],{type:"image/svg+xml;charset=utf-8"}));
+  const link=document.createElement("a");
+  link.href=url; link.download=filtered[index].scene_id+"_footprint.svg";
+  document.body.appendChild(link); link.click(); link.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),3000);
+};
+filter();
+</script>
+</body>
+</html>

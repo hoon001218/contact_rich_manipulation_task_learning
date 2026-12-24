@@ -159,8 +159,10 @@ class ExperimentConfigurationTests(unittest.TestCase):
         self.assertEqual(cfg.scene_frame, "base")
         self.assertIs(cfg.observe_fingertip_poses, True)
         self.assertEqual(cfg.robot_history_steps, 2)
-        self.assertIs(cfg.mdp.wrap_progress_requires_thumb, False)
-        self.assertIs(cfg.mdp.wrap_progress_thumb_or_palm, True)
+        self.assertIs(cfg.mdp.wrap_progress_requires_thumb, True)
+        self.assertIs(cfg.mdp.wrap_progress_thumb_or_palm, False)
+        self.assertEqual(cfg.time_penalty_start_fraction, 0.5)
+        self.assertEqual(cfg.rewards.time_penalty.weight, -0.3)
         # The training entry point synchronizes the models with this environment.
         self.load_configure_scene_graph()(runner, max_spaces=cfg.max_spaces, space_attention=False,
                                           scene_frame=cfg.scene_frame, observe_fingertip_poses=cfg.observe_fingertip_poses,
@@ -236,6 +238,26 @@ class ExperimentConfigurationTests(unittest.TestCase):
         self.assertEqual((cfg.rewards.blocker_contact_hold.weight, cfg.rewards.clearance.weight,
                           cfg.rewards.blocker_relocation.weight), (3., 30., 42.))
 
+    def test_default_adds_only_reentry_cost_to_base_b(self):
+        with patch.dict(os.environ, CONTACT_MANIPULATION_SERVER_WRAP="thumb"):
+            base, _, _, _ = load_configs()
+        old, new = base(), self.baseline_env()
+        self.assertIsNone(old.rewards.blocker_reentry)
+        cost = new.rewards.blocker_reentry
+        self.assertIs(cost.func, self.mdp.blocker_reentry)
+        self.assertEqual(cost.weight, -7.5)
+        self.assertEqual(cost.params, dict(clearance_scale=30., depth_scale=42.,
+                                           reference_speed=4., max_loss_ratio=3.))
+        for name, term in vars(old.rewards).items():
+            if term is not None:
+                comparison = getattr(new.rewards, name)
+                self.assertEqual((term.func.__name__, term.weight, freeze(term.params)),
+                                 (comparison.func.__name__, comparison.weight, freeze(comparison.params)))
+        self.assertEqual(freeze(old.mdp), freeze(new.mdp))
+        self.assertEqual(new.terminations.hand_velocity.params["max_velocity"], 1.0)
+        self.assertEqual(new.terminations.hand_velocity.params["asset_cfg"].joint_names,
+                         new.actions.arm_action.joint_names)
+
     def test_local_contact_and_server_wrap_settings(self):
         with patch.dict(os.environ, CONTACT_MANIPULATION_SERVER_WRAP="0"):
             local_env, local_runner, _, local_mdp = load_configs()
@@ -243,11 +265,14 @@ class ExperimentConfigurationTests(unittest.TestCase):
             server_env, server_runner, _, server_mdp = load_configs()
         with patch.dict(os.environ, CONTACT_MANIPULATION_SERVER_WRAP="thumb"):
             thumb_env, thumb_runner, _, thumb_mdp = load_configs()
+        with patch.dict(os.environ, CONTACT_MANIPULATION_SERVER_WRAP="thumb_early"):
+            early_env, early_runner, _, early_mdp = load_configs()
         with patch.dict(os.environ, CONTACT_MANIPULATION_SERVER_WRAP="thumb_or_palm"):
             palm_env, palm_runner, _, palm_mdp = load_configs()
         for mode, env_type, runner_type, mdp in (
             ("thumb_or_palm", palm_env, palm_runner, palm_mdp),
             ("thumb", thumb_env, thumb_runner, thumb_mdp),
+            ("thumb_early", early_env, early_runner, early_mdp),
             ("1", server_env, server_runner, server_mdp),
             ("0", local_env, local_runner, local_mdp),
             (None, self.baseline_env, self.baseline_runner, self.mdp),
@@ -256,8 +281,13 @@ class ExperimentConfigurationTests(unittest.TestCase):
                 wrap = mode != "0"
                 cfg, runner = env_type(), runner_type()
                 rewards = cfg.rewards
-                self.assertIs(cfg.mdp.wrap_progress_requires_thumb, mode == "thumb")
-                self.assertIs(cfg.mdp.wrap_progress_thumb_or_palm, mode in (None, "thumb_or_palm"))
+                early = mode == "thumb_early"
+                self.assertIs(cfg.mdp.wrap_progress_requires_thumb, early or mode in (None, "thumb"))
+                self.assertEqual(rewards.blocker_reentry is not None, mode is None)
+                self.assertIs(cfg.mdp.wrap_progress_thumb_or_palm, mode == "thumb_or_palm")
+                self.assertIs(rewards.time_penalty.func, mdp.time_penalty)
+                self.assertEqual(rewards.time_penalty.weight, -0.05 if early else -0.3)
+                self.assertEqual(cfg.time_penalty_start_fraction, 0.0 if early else 0.5)
                 self.assertEqual(cfg.robot_history_steps, 2 if wrap else 1)
                 self.load_configure_scene_graph()(runner, max_spaces=cfg.max_spaces, space_attention=False,
                                                   scene_frame=cfg.scene_frame, robot_history_steps=cfg.robot_history_steps)
@@ -295,6 +325,7 @@ class ExperimentConfigurationTests(unittest.TestCase):
                 expected = freeze(self.baseline_env())
                 expected["rewards"]["clearance"]["func"] = self.mdp.clearance_contact_improvement
                 expected["rewards"]["blocker_unwrapped_motion"]["weight"] = 0.0
+                expected["rewards"]["blocker_reentry"] = None
                 # Existing Learning 2/3 comparisons retain their historical
                 # relocation definition even after the default becomes Learning 1.
                 if variant == "relocation_distance":

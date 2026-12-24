@@ -1948,7 +1948,7 @@ class TimePenaltyCurriculumTests(unittest.TestCase):
         env.curriculum_manager = curriculum
         return env
 
-    def test_default_schedule_uses_training_budget_and_preserves_configured_rewards(self):
+    def test_delayed_schedule_uses_training_budget_and_preserves_configured_rewards(self):
         cfg, agent = self.configs()
         self.assertEqual(self.prepare(cfg, agent), 45000)
         self.assertEqual(cfg.curriculum.time_penalty.params, {
@@ -1960,10 +1960,27 @@ class TimePenaltyCurriculumTests(unittest.TestCase):
         tree = ast.parse((self.package / "contact_manipulation_symmetric/shelf_manipulation_env_cfg.py").read_text())
         curriculum = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "CurriculumCfg")
         self.assertIsNone(ast.literal_eval(next(node.value for node in curriculum.body if isinstance(node, ast.AnnAssign))))
-        env_cfg = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "ShelfManipulationEnvCfg")
-        fraction = next(node.value for node in env_cfg.body if isinstance(node, ast.AnnAssign)
-                        and isinstance(node.target, ast.Name) and node.target.id == "time_penalty_start_fraction")
-        self.assertEqual(ast.literal_eval(fraction), .5)
+
+    def test_early_thumb_time_cost_from_first_control_step(self):
+        cfg, agent = self.configs(fraction=0.)
+        cfg.rewards.time_penalty.weight = -.05
+        self.assertEqual(self.prepare(cfg, agent), 0)
+        self.assertEqual(cfg.curriculum.time_penalty.params["num_steps"], -1)
+        env = self.native_env(cfg)
+        self.sync(env, cfg, num_steps_per_env=agent.num_steps_per_env)
+        self.assertEqual(env.reward_manager.get_term_cfg("time_penalty").weight, -.05)
+        env.task_state.success[1] = True
+        env.termination_manager.terminated[2] = True
+        env.termination_manager.time_outs = torch.tensor([False, False, False, True])
+        modules = {
+            "isaaclab.envs.mdp.rewards": SimpleNamespace(is_alive=self.is_alive),
+            "contact_manipulation_symmetric.mdp.events": SimpleNamespace(get_task_state=lambda current: current.task_state),
+        }
+        with patch.dict(sys.modules, modules):
+            payment = env.reward_manager.compute(.02).clone()
+            torch.testing.assert_close(payment, torch.tensor([-.001, 0., 0., -.001]))
+            env.task_state.success[1] = False
+            torch.testing.assert_close(env.reward_manager.compute(.02), torch.tensor([-.001, -.001, 0., -.001]))
 
     def test_resolved_budget_overrides_and_env_count_change_no_episode_clock_semantics(self):
         for iterations, rollout, expected_iteration in ((100, 8, 50), (101, 8, 51), (10, 3, 5)):

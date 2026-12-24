@@ -692,6 +692,7 @@ class TaskState:
         self.unwrapped_peak_cost = zeros(n)
         self.unwrapped_episode_cost = zeros(n)
         self.unwrapped_delta = zeros(n)
+        self.blocker_center_exited = zeros(n, kind=torch.bool)
 
     def pack_observation(self, ids=slice(None)):
         """Use the same object/space layout for policy, critic, partial reset and terminal rows."""
@@ -799,7 +800,7 @@ class TaskState:
                      "success", "failure", "failure_reasons", "clearance_quality",
                      "previous_clearance_quality", "blocker_overlap", "wrap_qualified", "wrap_active",
                      "progress_wrap_qualified", "wrap_factor", "unwrapped_peak_cost", "unwrapped_episode_cost",
-                     "unwrapped_delta"):
+                     "unwrapped_delta", "blocker_center_exited"):
             value = getattr(self, name)
             if value is not None:
                 value[ids] = 0

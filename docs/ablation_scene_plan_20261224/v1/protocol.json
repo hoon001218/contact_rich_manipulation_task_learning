@@ -1,0 +1,51 @@
+{
+  "schema": "shelf-v1-20261224",
+  "stage": "frozen CPU layout, pending in-simulation evaluation",
+  "sizes": {
+    "test": 3240,
+    "dev": 540
+  },
+  "objects": 41580,
+  "candidates": 21168,
+  "rejected_draws": {
+    "actual_count": 360,
+    "geometry": 11759
+  },
+  "python": "3.11.15",
+  "numpy": "1.26.0",
+  "h5py": "3.16.0",
+  "sources": {
+    "USD/manifest.json": "0d776cd0546347bfe2b23a6d5b5acd5acf336ac562831fbc2b8eee9ed14da54e",
+    "docs/ablation_scene_plan_20261224/quota_pilot.csv": "796bc6f6e011db09c0e56f94d6c71a1df9f0096d12363ab7c5df7d1bc9466dd9",
+    "docs/ablation_scene_plan_20261224/build_scenes.py": "4433054e3b5a85500d916fad1c2c716380a10c6cae51aefd86d96a43a071f9a1",
+    "docs/ablation_scene_plan_20261224/draw_footprints.py": "abff483027e43ab655638354302c838c0a0845c3a6c77db36454620a739123f1",
+    "docs/ablation_scene_plan_20261224/plot_distributions.py": "635af52e8bb7d6b1503fb35601b83e71ae7bded8326a7b71d02930f400dd8165",
+    "docs/ablation_scene_plan_20261224/viewer.html": "ae4d59217590c6372c1d7e805dbf4caac1bae1c78ed2c42020c73e77b6a0178a",
+    "docs/ablation_scene_plan_20261224/verify.py": "7ab65d72b2ceaf3fe01edb3be55c742b6b84c33c24b16125b48807b414473a5b",
+    "src/contact_manipulation_symmetric/contact_manipulation_symmetric/placement/sampling.py": "7c59034b8139c5073ada521c2708c48855ce338989642e8491d207c2e66fae92",
+    "src/contact_manipulation_symmetric/contact_manipulation_symmetric/placement/layout_generator.py": "be2ef66bdaaf00d555e9efd6135a8ed69d04330f4b439c50327dca88f3d33b21",
+    "src/contact_manipulation_symmetric/contact_manipulation_symmetric/placement/layout_geometry.py": "c243c16357e2a109f76e625bbc179c29a670f13aafacbdabf36435da1dfbe995",
+    "src/contact_manipulation_symmetric/contact_manipulation_symmetric/placement/rules.py": "4df3373fd9bc052f5eca2f84f47746de17c561f6b156b88bdbb6b6b5a7d91417"
+  },
+  "sha256": {
+    "allocation.csv": "2d464405f9fff4cddd0bf95e338c07ca4e268f62c505d9efe0ff37d3c25318bb",
+    "catalog.json": "8892498bd22527bcd78f7f1cb549f7b80a0d0495830bc40eeada464496853919",
+    "cross_counts.csv": "a4d2d2a60e602e42132c5dfa1d3c700f59eed999076f64766b253bba961b10d3",
+    "distribution.csv": "d6151eb97b9a6f28b1bf9614cff8f664a3d4133d18d0708521c1791e2dcd17ad",
+    "footprints.zip": "c1f9924827c80e9f4ac6a7f4fd7291052d946a12088e95aae44a844e835bce73",
+    "index.html": "99c39e37b6087dbba22ef94e34eb9f77fd6d6ad022847c8934bd7ce65567bcf5",
+    "layouts.h5": "6877a49a4ff4f60780d2642428d0664855eef7f623c3fd03b39b031f456467b5",
+    "manifest.csv": "a2b8ae0658b245cf440bb41714c363b51b8147e4ef7ba6a5ffa634d89ac3c1db",
+    "plots/allocation.pdf": "6dc5ccf3453f7c8c0054677fa9d6a0658e298a3a00e24685ef281c2d2f7f3c30",
+    "plots/allocation.png": "092b011d0fed45bf151a7ff96f2c1ab71045b93c6a4329feaee6b5076e3754cb",
+    "plots/crowding.pdf": "7559f5b15fd10f59d5ee258d7236c1d75cb3ee9ef42944aeedcf9175cd14fc6e",
+    "plots/crowding.png": "1e69ac9302612db075b916d17ccb436288923ab84513c598fbe8cbab2fa222fb",
+    "plots/footprints.pdf": "53ef1b045de9081dc8c0a83097ec67c4daac00ab831363ff1094b46b2f46acb4",
+    "plots/footprints.png": "466224881d0456f07683a2b631840c9ba0813c98de1e7275a3fafcc6cb982a62",
+    "plots/orientation.pdf": "4385e9c69cc15602ad73788cf8b74f4f59e7b51ec2111cc728ddcd2f6f7df311",
+    "plots/orientation.png": "8084365e912d7fcf94a8dc8da356ad6a1e8e0efa39ab06c7f8eab25b1dc9cf69",
+    "plots/pose_balance.pdf": "7f2c449696c3c74fb65ae94e8c9049857bdb5f8c38b19e76df610188accac296",
+    "plots/pose_balance.png": "982caaf7f638d5ab69fc139970669341d1802dbb23a39cd05f7b96431ef36799",
+    "rejections.csv": "d60242667bedd276c15c2cca011d18ee7e947e81754af439232e1009b31e3bcd"
+  }
+}

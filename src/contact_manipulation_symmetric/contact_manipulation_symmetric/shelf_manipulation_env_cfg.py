@@ -21,10 +21,10 @@ from .mdp.sensors import BlockerContactHold, InitialVisionCfg
 from .mdp.materials import SceneFrictionRandomization
 
 
-# C allows the palm in place of the thumb. Use "thumb" for experiment B.
-SERVER_WRAP_MODE = os.environ.get("CONTACT_MANIPULATION_SERVER_WRAP", "thumb_or_palm")
-if SERVER_WRAP_MODE not in ("0", "1", "thumb", "thumb_or_palm"):
-    raise ValueError("CONTACT_MANIPULATION_SERVER_WRAP must be 0, 1, thumb or thumb_or_palm.")
+# Base B with re-entry control. "thumb" restores the original Base rewards.
+SERVER_WRAP_MODE = os.environ.get("CONTACT_MANIPULATION_SERVER_WRAP", "thumb_reentry")
+if SERVER_WRAP_MODE not in ("0", "1", "thumb", "thumb_or_palm", "thumb_early", "thumb_reentry"):
+    raise ValueError("CONTACT_MANIPULATION_SERVER_WRAP must be 0, 1, thumb, thumb_or_palm, thumb_early or thumb_reentry.")
 USE_SERVER_WRAP = SERVER_WRAP_MODE != "0"
 
 
@@ -150,6 +150,13 @@ class RewardsCfg:
         blocker_enclosure.weight = 3.0
         blocker_unwrapped_motion.weight = -1.0
 
+    # Separate cost only. Keep both positive terms, their histories and gates intact.
+    blocker_reentry = RewardTermCfg(
+        func=mdp.blocker_reentry, weight=-7.5,
+        params={"clearance_scale": clearance.weight, "depth_scale": blocker_relocation.weight,
+                "reference_speed": blocker_relocation.params["reference_speed"], "max_loss_ratio": 3.0},
+    ) if SERVER_WRAP_MODE == "thumb_reentry" else None
+
     blocker_contact_hold = RewardTermCfg(func=BlockerContactHold, weight=3.0)
     shelf_collision = RewardTermCfg(
         func=mdp.shelf_collision, weight=-0.5,
@@ -186,6 +193,8 @@ class RewardsCfg:
     object_stability = RewardTermCfg(func=mdp.object_stability, weight=0.5)
     # Training schedules this target weight; valid success keeps the native waiver.
     time_penalty = RewardTermCfg(func=mdp.time_penalty, weight=-0.3)
+    if SERVER_WRAP_MODE == "thumb_early":
+        time_penalty.weight = -0.05
 
 
 @configclass
@@ -245,7 +254,7 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     terminations: TerminationsCfg = TerminationsCfg()
     curriculum: CurriculumCfg = CurriculumCfg()
     # Fraction of max_iterations; None keeps the configured Time weight from the start.
-    time_penalty_start_fraction: float | None = 0.5
+    time_penalty_start_fraction: float | None = 0.0 if SERVER_WRAP_MODE == "thumb_early" else 0.5
     # One switch for train, play and multiview. "rollback" restores the old packer,
     # its count schedule, 0.1 mm spawn gap and full-density checkpoint playback.
     scene_layout_mode: str = "main"
@@ -276,7 +285,7 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     spawn_object_count_range: tuple[int, int] | None = None
     initial_scene_index: int = 0  # First layout index for the configured seed.
     mdp: MdpCfg = MdpCfg(
-        wrap_progress_requires_thumb=SERVER_WRAP_MODE == "thumb",
+        wrap_progress_requires_thumb=SERVER_WRAP_MODE in ("thumb", "thumb_early", "thumb_reentry"),
         wrap_progress_thumb_or_palm=SERVER_WRAP_MODE == "thumb_or_palm",
     )
     # Generate layouts at reset without a scene bank.

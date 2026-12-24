@@ -32,6 +32,12 @@ parser.add_argument("--num_envs", type=int, default=None, help="Override the tas
 parser.add_argument("--seed", type=int, default=-1)
 parser.add_argument("--max_steps", type=int, default=None, help="Exit after this many control steps; otherwise play until closed.")
 parser.add_argument("--real-time", action="store_true", help="Pace playback to simulation time when possible.")
+preview = parser.add_mutually_exclusive_group()
+preview.add_argument("--armature_preview", dest="armature_preview", action="store_const", const="proposed",
+                     help="Monitor UR5e speeds with added armature and no speed termination. "
+                          "Without --checkpoint or --load_run, sample a fresh policy without training.")
+preview.add_argument("--zero_armature_preview", dest="armature_preview", action="store_const", const="zero",
+                     help="Use the same velocity preview with zero added armature on all six UR5e joints.")
 parser.add_argument("--video", action="store_true", help="Record one video and exit after --video_length steps.")
 parser.add_argument("--video_length", type=int, default=300)
 cli_args.add_rsl_rl_args(parser)
@@ -86,37 +92,51 @@ def main(env_cfg, agent_cfg):
     if args_cli.headless and not args_cli.video:
         env_cfg.sim.render_interval = 2**31 - 1
 
-    log_root = Path("logs/rsl_rl", agent_cfg.experiment_name).resolve()
-    if args_cli.checkpoint:
-        checkpoint = Path(args_cli.checkpoint).expanduser().resolve()
+    fresh = args_cli.armature_preview is not None and not (args_cli.checkpoint or args_cli.load_run)
+    if fresh:
+        from contact_manipulation_symmetric.armature_preview import prepare_exploration
+        prepare_exploration(env_cfg, agent_cfg)
+        checkpoint = None
     else:
-        checkpoint = Path(get_checkpoint_path(str(log_root), agent_cfg.load_run, agent_cfg.load_checkpoint))
-    if not checkpoint.is_file():
-        raise FileNotFoundError(f"Checkpoint not found: {checkpoint}")
-    saved_checkpoint = prepare_inference_checkpoint(agent_cfg, checkpoint, env_cfg=env_cfg)
-    prepare_playback_layout(env_cfg, agent_cfg, saved_checkpoint)
+        log_root = Path("logs/rsl_rl", agent_cfg.experiment_name).resolve()
+        if args_cli.checkpoint:
+            checkpoint = Path(args_cli.checkpoint).expanduser().resolve()
+        else:
+            checkpoint = Path(get_checkpoint_path(str(log_root), agent_cfg.load_run, agent_cfg.load_checkpoint))
+        if not checkpoint.is_file():
+            raise FileNotFoundError(f"Checkpoint not found: {checkpoint}")
+        saved_checkpoint = prepare_inference_checkpoint(agent_cfg, checkpoint, env_cfg=env_cfg)
+        prepare_playback_layout(env_cfg, agent_cfg, saved_checkpoint)
+        print(f"[INFO] Loading model checkpoint from: {checkpoint}", flush=True)
+        env_cfg.log_dir = str(checkpoint.parent)
+    monitor = None
+    if args_cli.armature_preview:
+        from contact_manipulation_symmetric.armature_preview import JointVelocityMonitor, configure_preview
+        use_armature = args_cli.armature_preview == "proposed"
+        threshold = configure_preview(env_cfg, agent_cfg, use_armature=use_armature)
     print(f"[INFO] Scene frame: {env_cfg.scene_frame}, fingertip poses: {env_cfg.observe_fingertip_poses}, "
           f"robot samples: {env_cfg.robot_history_steps}, "
           f"layout: {env_cfg.scene_layout_mode}, warm-up: {env_cfg.layout_warmup}, "
           f"count ramp progress: {env_cfg.layout_background_progress:.3f}", flush=True)
-    print(f"[INFO] Loading model checkpoint from: {checkpoint}", flush=True)
-    env_cfg.log_dir = str(checkpoint.parent)
 
     env = gym.make(args_cli.task, cfg=env_cfg, render_mode="rgb_array" if args_cli.video else None)
     try:
         if args_cli.video:
             env = gym.wrappers.RecordVideo(
-                env, video_folder=str(checkpoint.parent / "videos/play"),
-                name_prefix=f"{checkpoint.stem}-{time.time_ns()}",
+                env, video_folder=str(checkpoint.parent / "videos/play") if checkpoint else "videos/armature_preview",
+                name_prefix=f"{checkpoint.stem if checkpoint else 'initial'}-{time.time_ns()}",
                 step_trigger=lambda step: step == 0,
                 video_length=args_cli.video_length, disable_logger=True,
             )
         env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
         runner = OnPolicyRunner(env, agent_cfg.to_dict(), log_dir=None, device=agent_cfg.device)
         # Preserve strict model/F/T checks, but inference needs no optimizer state.
-        load_checkpoint(runner, checkpoint, inference=True, checkpoint=saved_checkpoint)
+        if checkpoint is not None:
+            load_checkpoint(runner, checkpoint, inference=True, checkpoint=saved_checkpoint)
         policy = runner.get_inference_policy(device=env.unwrapped.device)
         obs = env.get_observations()
+        if args_cli.armature_preview:
+            monitor = JointVelocityMonitor(env.unwrapped, threshold, checkpoint, use_armature=use_armature)
         if args_cli.video:
             # Initialize the RGB annotator before RecordVideo captures its first
             # frame. Render only: do not advance physics or the episode clock.
@@ -127,18 +147,28 @@ def main(env_cfg, agent_cfg):
         if args_cli.video:
             limit = args_cli.video_length if limit is None else min(limit, args_cli.video_length)
         steps = 0
-        print(f"[INFO] Playing iteration {runner.current_learning_iteration} in {env.num_envs} environments.", flush=True)
+        source = "initial policy with exploration" if fresh else f"iteration {runner.current_learning_iteration}"
+        print(f"[INFO] Playing {source} in {env.num_envs} environments.", flush=True)
         while simulation_app.is_running() and (limit is None or steps < limit):
+            if monitor is not None and not monitor.ready():
+                env.unwrapped.sim.render()
+                time.sleep(0.01)
+                continue
             started = time.perf_counter()
             with torch.inference_mode():
-                actions = policy(obs)
-                obs, _, dones, _ = env.step(actions)
+                actions = policy(obs, stochastic_output=True) if fresh else policy(obs)
+                obs, _, dones, extras = env.step(actions)
                 policy.reset(dones)
+                if monitor is not None:
+                    monitor.update(extras, dones)
             steps += 1
-            if args_cli.real_time:
-                time.sleep(max(0.0, dt - (time.perf_counter() - started)))
+            if args_cli.real_time or (monitor is not None and monitor.window is not None):
+                period = dt / monitor.speed if monitor is not None else dt
+                time.sleep(max(0.0, period - (time.perf_counter() - started)))
         print(f"[INFO] Played {steps} control steps.", flush=True)
     finally:
+        if monitor is not None:
+            monitor.close()
         from contact_manipulation_symmetric.placement.workers import close_reset_workers
         close_reset_workers(env)
         env.close()

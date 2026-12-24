@@ -19,7 +19,7 @@ __all__ = [
     "object_motion_cost", "shelf_motion_cost",
     "tactile_pad_points", "tactile_pad_frames", "blocker_distance_quality", "blocker_contact_hold", "blocker_distance",
     "blocker_normal_alignment_quality", "blocker_normal_alignment",
-    "blocker_enclosure_quality", "blocker_enclosure", "blocker_unwrapped_motion",
+    "blocker_enclosure_quality", "blocker_enclosure", "blocker_unwrapped_motion", "blocker_reentry",
     "blocker_min_distance", "relocation_distance", "blocker_relocation", "blocker_relocation_contact_progress",
     "blocker_relocation_distance_progress",
     "blocker_relocation_distance_improvement", "blocker_relocation_wrap_improvement",
@@ -479,6 +479,37 @@ def clearance_regression(env):
     required; no change or improvement returns zero. History is read-only.
     """
     return (-_clearance_quality_change(env)).clamp_min(0.0)
+
+
+@torch.no_grad()
+def blocker_reentry(env, clearance_scale=30.0, depth_scale=42.0, reference_speed=4.0, max_loss_ratio=3.0):
+    """Charge inward XY depth increases only after the center has left the access rectangle.
+
+    Depth is the distance to the nearest edge inside, zero outside. The cost
+    depends only on the geometry, including when the hand releases the object.
+    Bound the area component by depth to avoid charging rotation or tiny
+    boundary crossings as a large return. RewardManager applies weight and dt.
+    """
+    from .events import get_task_state
+
+    if not (0.0 < reference_speed < math.inf and 0.0 <= max_loss_ratio < math.inf
+            and 0.0 <= clearance_scale < math.inf and 0.0 <= depth_scale < math.inf):
+        raise ValueError("Re-entry scales must be finite and nonnegative, with positive reference speed.")
+    state = get_task_state(env)
+    lower, upper = state.access_region[:, ::2], state.access_region[:, 1::2]
+
+    def depth(center):
+        xy = center[:, :2]
+        return torch.minimum(xy - lower, upper - xy).amin(dim=-1)
+
+    previous = depth(state.previous_blocker_center)
+    current = depth(state.blocker_center)
+    valid = torch.isfinite(previous) & torch.isfinite(current)
+    state.blocker_center_exited.logical_or_(torch.isfinite(current) & (current <= 0.0))
+    delta = torch.where(valid & state.blocker_center_exited, current - previous.clamp_min(0.0), 0.0)
+    distance = (delta / (reference_speed * env.step_dt)).clamp(0.0, 1.0)
+    loss = torch.minimum(clearance_regression(env), (max_loss_ratio * distance).clamp_max(1.0))
+    return clearance_scale * loss + depth_scale * distance
 
 
 def _current_blocker_obb(env):

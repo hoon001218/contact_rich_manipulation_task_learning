@@ -288,6 +288,92 @@ class WrapProgressTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 mdp.blocker_unwrapped_motion(self.env, **{key: value})
 
+    def test_reentry_requires_center_exit_and_handles_partial_reset_and_release(self):
+        # All centers start at x = .2 (the high edge). Start further inside.
+        self.advance(-.02)
+        zero = torch.zeros_like(self.fill)
+        torch.testing.assert_close(mdp.blocker_reentry(self.env), zero)
+        self.advance(self.fill.new_tensor([.03, .03, -.01]))
+        torch.testing.assert_close(mdp.blocker_reentry(self.env), zero)
+        self.assertEqual(self.state.blocker_center_exited.tolist(), [True, True, False])
+        self.state.reset(torch.tensor([1]), self.batch, **self.reset, step=2)
+        self.assertEqual(self.state.blocker_center_exited.tolist(), [True, False, False])
+        self.force.zero_()
+        self.advance(-.02)
+        # Row 0 moves 20 mm, of which 10 mm is inside. Clearance loss
+        # .4 is limited to 3 * .01 / .08. Only the first row had exited.
+        cost = self.fill.new_tensor([30 * .375 + 42 * .125, 0., 0.])
+        torch.testing.assert_close(mdp.blocker_reentry(self.env), cost)
+        torch.testing.assert_close(mdp.blocker_reentry(self.env), cost)
+        for delta in (0., .005, .015):
+            self.advance(delta)
+            torch.testing.assert_close(mdp.blocker_reentry(self.env), zero)
+
+    def test_reentry_all_edges_no_cost_outside_and_no_z_only_cost(self):
+        self.force.zero_()
+        zero = torch.zeros_like(self.fill)
+        for axis, edge, sign in ((0, -.1, 1), (0, .2, -1), (1, -.2, 1), (1, .2, -1)):
+            with self.subTest(axis=axis, edge=edge):
+                self.advance(0.)
+                current = self.state.blocker_center
+                current[:, :2] = 0.
+                current[:, axis] = edge - sign * .01
+                torch.testing.assert_close(mdp.blocker_reentry(self.env), zero)
+                self.advance(0.)
+                current[:, :2] = self.state.previous_blocker_center[:, :2]
+                current[:, axis] += sign * .005
+                torch.testing.assert_close(mdp.blocker_reentry(self.env), zero)
+                self.advance(0.)
+                current[:, :2] = self.state.previous_blocker_center[:, :2]
+                current[:, axis] += sign * .010
+                torch.testing.assert_close(mdp.blocker_reentry(self.env), zero + 42 * .005 / .08)
+                self.advance(0.)
+                current[:, :2] = self.state.previous_blocker_center[:, :2]
+                current[:, 2] += .1
+                torch.testing.assert_close(mdp.blocker_reentry(self.env), zero)
+
+    def test_reentry_preserves_repeated_base_progress_and_native_dt(self):
+        self.state.cfg.wrap_progress_requires_thumb = True
+        # Identical trajectories with no contact, two pads and eight pads.
+        self.force.zero_()
+        self.force[1, [1, 7], 0] = .02
+        self.force[2, 1:9, 0] = .02
+        names = ["blocker_reentry", "clearance", "blocker_relocation"]
+        terms = [SimpleNamespace(func=fn, weight=w, params={}) for fn, w in (
+            (mdp.blocker_reentry, -7.5), (mdp.clearance_wrap_improvement, 30.),
+            (mdp.blocker_relocation_wrap_improvement, 42.))]
+        manager = SimpleNamespace(_env=self.env, _term_names=names, _term_cfgs=terms,
+                                  _reward_buf=torch.zeros_like(self.fill), _step_reward=self.fill.new_zeros(3, 3),
+                                  _episode_sums={name: torch.zeros_like(self.fill) for name in names})
+        compute = native_reward_compute()
+        for _ in range(2):  # The thumb gate needs two consecutive samples.
+            self.advance(0.)
+            compute(manager, .02)
+        pads = self.fill.new_tensor([0., 2., 8.])
+        unit = (.1 * 30 + .0625 * 42) * .02
+        cost = torch.full_like(self.fill, -7.5 * unit)
+        for _ in range(2):
+            self.advance(-.005)
+            torch.testing.assert_close(compute(manager, .02), cost)
+            self.advance(.005)
+            torch.testing.assert_close(compute(manager, .02), pads * unit)
+        for name, total in zip(names, (2 * cost, pads * .12, pads * .105)):
+            torch.testing.assert_close(manager._episode_sums[name], total)
+
+    def test_reentry_invalid_values_do_not_trigger_or_charge(self):
+        self.advance(.01)
+        self.state.blocker_center[0, 0] = torch.nan
+        self.state.blocker_center[1, 1] = torch.inf
+        torch.testing.assert_close(mdp.blocker_reentry(self.env), torch.zeros_like(self.fill))
+        self.assertEqual(self.state.blocker_center_exited.tolist(), [False, False, True])
+        self.advance(-.02)
+        self.state.blocker_center[2, 1] = torch.nan
+        torch.testing.assert_close(mdp.blocker_reentry(self.env), torch.zeros_like(self.fill))
+        for key, value in (("reference_speed", 0.), ("clearance_scale", -1.),
+                           ("depth_scale", float("nan")), ("max_loss_ratio", float("inf"))):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                mdp.blocker_reentry(self.env, **{key: value})
+
     def test_invalid_cutoffs(self):
         for field, values in (("wrap_min_enclosure", (-.1, 1.1, float("nan"))),
                               ("wrap_progress_requires_thumb", (0, 1, "false")),

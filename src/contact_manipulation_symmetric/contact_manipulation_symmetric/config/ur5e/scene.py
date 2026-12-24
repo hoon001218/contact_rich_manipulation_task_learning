@@ -783,6 +783,7 @@ def make_ur5e_hand_cfg() -> ArticulationCfg:
                 },
                 stiffness=0.0,
                 damping=0.0,
+                armature=0.0,  # Pin the Base comparison to the UR5e USD's zero added inertia.
             ),
             "hand": ImplicitActuatorCfg(
                 joint_names_expr=[".*(thumb|index|middle|ring|little).*"],

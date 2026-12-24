@@ -1,0 +1,26 @@
+{
+  "q": {
+    "max_diff": 0.0,
+    "identical": true
+  },
+  "dq": {
+    "max_diff": 0.0,
+    "identical": true
+  },
+  "objects": {
+    "max_diff": 0.0,
+    "identical": true
+  },
+  "obs": {
+    "max_diff": 7.152557373046875e-07,
+    "identical": false
+  },
+  "action": {
+    "max_diff": 5.060434341430664e-05,
+    "identical": false
+  },
+  "clock": {
+    "max_diff": 0.0,
+    "identical": true
+  }
+}
