@@ -432,6 +432,43 @@ def _positive_improvement(current, previous):
     return torch.where(valid, (current - previous).clamp_min(0.0), 0.0)
 
 
+class ProgressRecords:
+    """Per-environment geometric records, updated once by TaskState before gating."""
+
+    def __init__(self, like):
+        self.best_clearance = torch.zeros_like(like)
+        self.min_distance = torch.full_like(like, math.inf)
+        self.clearance_gain = torch.zeros_like(like)
+        self.distance_gain = torch.zeros_like(like)
+        self.clearance_valid = torch.zeros_like(like, dtype=torch.bool)
+        self.distance_valid = torch.zeros_like(like, dtype=torch.bool)
+
+    def reset(self, ids, distance):
+        # The reset overlap defines zero clearance. All goals share one distance.
+        self.best_clearance[ids] = 0.0
+        self.min_distance[ids] = torch.where(torch.isfinite(distance), distance, math.inf)
+        self.clearance_gain[ids] = 0.0
+        self.distance_gain[ids] = 0.0
+        self.clearance_valid[ids] = True
+        self.distance_valid[ids] = torch.isfinite(distance)
+
+    def advance(self, clearance, distance, clearance_valid, distance_valid):
+        # Invalid samples cannot set records. The first valid sample after a gap
+        # can update the record, but cannot earn progress across that gap.
+        clearance_valid = clearance_valid & torch.isfinite(clearance)
+        distance_valid = distance_valid & torch.isfinite(distance)
+        self.clearance_gain.copy_(torch.where(
+            self.clearance_valid & clearance_valid, (clearance - self.best_clearance).clamp_min(0.0), 0.0))
+        self.distance_gain.copy_(torch.where(
+            self.distance_valid & distance_valid, (self.min_distance - distance).clamp_min(0.0), 0.0))
+        self.best_clearance.copy_(torch.where(
+            clearance_valid, torch.maximum(self.best_clearance, clearance), self.best_clearance))
+        self.min_distance.copy_(torch.where(
+            distance_valid, torch.minimum(self.min_distance, distance), self.min_distance))
+        self.clearance_valid.copy_(clearance_valid)
+        self.distance_valid.copy_(distance_valid)
+
+
 def _clearance_quality_change(env):
     """Read finite consecutive quality samples without consuming their history."""
     from .events import get_task_state
@@ -467,8 +504,11 @@ def clearance_contact_improvement(env, threshold=0.01):
 
 
 def clearance_wrap_improvement(env):
-    """Reward only positive one-step clearance changes during a wrap."""
-    return _wrap_state(env).wrap_factor * _clearance_quality_change(env).clamp_min(0.0)
+    """Gate the new clearance record gain, or the legacy one-step gain."""
+    state = _wrap_state(env)
+    if state.progress_records is not None:
+        return state.wrap_factor * state.progress_records.clearance_gain
+    return state.wrap_factor * _clearance_quality_change(env).clamp_min(0.0)
 
 
 def clearance_regression(env):
@@ -680,6 +720,18 @@ def blocker_relocation_contact_progress(env, decay=math.log(2.0) / 0.10, thresho
     return _current_blocker_contact_count(env, threshold) * torch.where(valid, progress, 0.0)
 
 
+def _relocation_reference_distance(env, reference_speed):
+    if not math.isfinite(reference_speed) or reference_speed <= 0:
+        raise ValueError("Relocation reference speed must be finite and positive.")
+    dt = env.step_dt
+    if not math.isfinite(dt) or dt <= 0:
+        raise ValueError("Relocation control step_dt must be finite and positive.")
+    reference_distance = reference_speed * dt
+    if not math.isfinite(reference_distance) or reference_distance <= 0:
+        raise ValueError("Relocation reference distance must be finite and positive.")
+    return reference_distance
+
+
 def _relocation_distance_change(env, reference_speed):
     """Contact-independent normalized signed distance change, clipped to [-1,1].
 
@@ -689,15 +741,7 @@ def _relocation_distance_change(env, reference_speed):
     """
     from .events import get_task_state
 
-    if not math.isfinite(reference_speed) or reference_speed <= 0:
-        raise ValueError("Relocation reference speed must be finite and positive.")
-    dt = env.step_dt
-    if not math.isfinite(dt) or dt <= 0:
-        raise ValueError("Relocation control step_dt must be finite and positive.")
-    reference_distance = reference_speed * dt
-    if not math.isfinite(reference_distance) or reference_distance <= 0:
-        raise ValueError("Relocation reference distance must be finite and positive.")
-
+    reference_distance = _relocation_reference_distance(env, reference_speed)
     state = get_task_state(env)
     current = relocation_distance(state.blocker_center[:, :2], state.relocation_regions,
                                   state.relocation_vertex_counts, state.relocation_valid)
@@ -731,8 +775,12 @@ def blocker_relocation_distance_improvement(env, reference_speed=4.0, threshold=
 
 
 def blocker_relocation_wrap_improvement(env, reference_speed=4.0):
-    """Reward only positive normalized one-step distance gains during a wrap."""
-    return _wrap_state(env).wrap_factor * _relocation_distance_change(env, reference_speed).clamp_min(0.0)
+    """Gate the shared nearest-region record gain, or the legacy one-step gain."""
+    state = _wrap_state(env)
+    if state.progress_records is not None:
+        reference = _relocation_reference_distance(env, reference_speed)
+        return state.wrap_factor * (state.progress_records.distance_gain / reference).clamp_max(1.0)
+    return state.wrap_factor * _relocation_distance_change(env, reference_speed).clamp_min(0.0)
 
 
 def blocker_relocation_distance_regression(env, reference_speed=4.0):

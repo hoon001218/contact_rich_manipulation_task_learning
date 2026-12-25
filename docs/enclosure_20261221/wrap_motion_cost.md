@@ -1,6 +1,6 @@
 # B 조건을 충족하지 못한 구간에서 Blocker가 밀리는 비용
 
-2026-12-21 · Symmetric 서버 실험 [보상 설정](../../src/contact_manipulation_symmetric/contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L138)과 [계산 함수](../../src/contact_manipulation_symmetric/contact_manipulation_symmetric/mdp/rewards.py#L382)에 제곱형을 적용했다. 로컬 기본 설정에서는 꺼져 있다. 명령 앞에 `CONTACT_MANIPULATION_SERVER_WRAP=1`을 붙이면 이 비용과 감싸기 조건, 관측 이력 2를 함께 복원한다. 아래 수치는 기존 녹화로 계산했다.
+2026-12-21 · Symmetric 서버 실험 [보상 설정](../../src/contact_manipulation_symmetric/contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L138)과 [계산 함수](../../src/contact_manipulation_symmetric/contact_manipulation_symmetric/mdp/rewards.py#L382)에 제곱형을 적용했다. 당시 로컬 설정에서는 꺼져 있었다. [설정 코드](../../src/contact_manipulation_symmetric/contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L24)에서 `WRAP_MODE = "1"`을 선택하면 이 비용과 감싸기 조건, 관측 이력 2를 함께 복원한다. 아래 수치는 기존 녹화로 계산했다.
 
 ## 적용한 방식 · 10 mm 이후 초과 변위의 제곱
 

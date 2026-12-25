@@ -33,9 +33,9 @@ def execute_classes(path, namespace, names=None):
     classes = [node for node in tree.body
                if (isinstance(node, ast.ClassDef) and (names is None or node.name in names))
                or (isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
-                   and node.targets[0].id in {"SERVER_WRAP_MODE", "USE_SERVER_WRAP"})
+                   and node.targets[0].id == "WRAP_MODE" and "WRAP_MODE" not in namespace)
                or (isinstance(node, ast.If) and isinstance(node.test, ast.Compare)
-                   and isinstance(node.test.left, ast.Name) and node.test.left.id == "SERVER_WRAP_MODE")]
+                   and isinstance(node.test.left, ast.Name) and node.test.left.id == "WRAP_MODE")]
     exec(compile(ast.Module(body=classes, type_ignores=[]), str(path), "exec"), namespace)
 
 
@@ -67,7 +67,7 @@ def freeze(value):
     return value
 
 
-def load_configs():
+def load_configs(wrap_mode=None):
     configclass = native_configclass()
     pool = runpy.run_path(str(PACKAGE / "config/object_pool.py"))
 
@@ -110,7 +110,7 @@ def load_configs():
         ManagerBasedRLEnvCfg=ManagerBasedRLEnvCfg, ShelfManipulationEnvWindow=object,
         RewardTermCfg=TermCfg, TerminationTermCfg=TermCfg, SceneEntityCfg=record,
         EventTermCfg=record, ActionTermCfg=object, joint_vel_out_of_manual_limit=object,
-        mdp=mdp, math=math, os=os, BlockerContactHold=type("BlockerContactHold", (), {}),
+        mdp=mdp, math=math, BlockerContactHold=type("BlockerContactHold", (), {}),
         MIN_ACTIVE_OBJECTS=pool["MIN_ACTIVE_OBJECTS"], MAX_ACTIVE_OBJECTS=pool["MAX_ACTIVE_OBJECTS"],
         ShelfManipulationSceneCfg=record,
         ObservationsCfg=lambda: record(policy=record(marker="actor"), critic=record(marker="critic")),
@@ -118,6 +118,9 @@ def load_configs():
         MdpCfg=record, RobotStartRules=record, InitialVisionCfg=record,
         SpawnRules=lambda **kwargs: record(**{"generation_mode": "sequential", **kwargs}),
     )
+    if wrap_mode is not None:
+        # Test a different source constant without touching the checkout.
+        namespace["WRAP_MODE"] = wrap_mode
     execute_classes(PACKAGE / "shelf_manipulation_env_cfg.py", namespace,
                     {"ActionsCfg", "RewardsCfg", "TerminationsCfg", "ShelfManipulationEnvCfg"})
     namespace.update(
@@ -148,9 +151,7 @@ def load_configs():
 class ExperimentConfigurationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        with patch.dict(os.environ):
-            os.environ.pop("CONTACT_MANIPULATION_SERVER_WRAP", None)
-            cls.baseline_env, cls.baseline_runner, cls.variants, cls.mdp = load_configs()
+        cls.baseline_env, cls.baseline_runner, cls.variants, cls.mdp = load_configs()
 
     def test_balanced_sparse_start_is_the_training_default(self):
         cfg = self.baseline_env()
@@ -161,6 +162,7 @@ class ExperimentConfigurationTests(unittest.TestCase):
         self.assertEqual(cfg.robot_history_steps, 2)
         self.assertIs(cfg.mdp.wrap_progress_requires_thumb, True)
         self.assertIs(cfg.mdp.wrap_progress_thumb_or_palm, False)
+        self.assertIs(cfg.mdp.wrap_progress_records, True)
         self.assertEqual(cfg.time_penalty_start_fraction, 0.5)
         self.assertEqual(cfg.rewards.time_penalty.weight, -0.3)
         # The training entry point synchronizes the models with this environment.
@@ -186,7 +188,7 @@ class ExperimentConfigurationTests(unittest.TestCase):
     def test_100hz_contact_solver_preserves_50hz_control_and_rendering(self):
         cfg = self.baseline_env()
         self.assertIs(cfg.sim.physx.solve_articulation_contact_last, True)
-        self.assertIs(cfg.sim.physx.enable_external_forces_every_iteration, True)
+        self.assertIs(cfg.sim.physx.enable_external_forces_every_iteration, False)
         self.assertAlmostEqual(cfg.sim.dt, 0.01)
         self.assertEqual(cfg.decimation, 2)
         self.assertEqual(cfg.sim.render_interval, cfg.decimation)
@@ -194,35 +196,26 @@ class ExperimentConfigurationTests(unittest.TestCase):
         self.assertAlmostEqual(cfg.episode_length_s / (cfg.sim.dt * cfg.decimation), 400)
 
     def test_full_density_bounds_and_pool_copies_share_one_capacity(self):
-        key = "CONTACT_MANIPULATION_NUM_OBJECTS"
-        for override, bounds, copies in ((None, (15, 15), 4), ("25", (15, 25), 8), ("9", (9, 9), 3)):
-            with self.subTest(override=override), patch.dict(os.environ):
-                os.environ.pop("CONTACT_MANIPULATION_POOL_COPIES", None)
-                if override is None:
-                    os.environ.pop(key, None)
-                else:
-                    os.environ[key] = override
-                pool = runpy.run_path(str(PACKAGE / "config/object_pool.py"))
-                cfg, _, _, _ = load_configs()
-                rules = cfg().spawn_rules
-                self.assertEqual((rules.min_objects, rules.max_objects), bounds)
-                self.assertEqual(pool["OBJECT_COPIES_PER_ASSET"], copies)
+        pool = runpy.run_path(str(PACKAGE / "config/object_pool.py"))
+        rules = self.baseline_env().spawn_rules
+        self.assertEqual((rules.min_objects, rules.max_objects), (15, 15))
+        self.assertEqual(pool["MIN_ACTIVE_ASSET_TYPES"], 4)
+        self.assertEqual(pool["OBJECT_COPIES_PER_ASSET"], 4)
+        self.assertEqual(pool["YCB_CONTACT_OFFSET_M"], .005)
 
-    def test_pool_and_contact_overrides_are_independent(self):
-        path = str(PACKAGE / "config/object_pool.py")
-        copies, offset = "CONTACT_MANIPULATION_POOL_COPIES", "CONTACT_MANIPULATION_YCB_CONTACT_MM"
-        for options, n, distance in (({}, 4, .005), ({copies: "5"}, 5, .005),
-                                     ({offset: "20"}, 4, .020), ({copies: "5", offset: "usd"}, 5, None)):
-            with self.subTest(options=options), patch.dict(os.environ, options, clear=True):
-                pool = runpy.run_path(path)
-                self.assertEqual(pool["OBJECT_COPIES_PER_ASSET"], n)
-                self.assertEqual(pool["YCB_CONTACT_OFFSET_M"], distance)
-                self.assertEqual(pool["MIN_ACTIVE_ASSET_TYPES"], 4)
-                self.assertEqual(pool["MAX_ACTIVE_OBJECTS"], 15)
-        for options in ({copies: "0"}, {offset: "0"}, {offset: "nan"}, {offset: "inf"}):
-            with self.subTest(options=options), patch.dict(os.environ, options, clear=True):
-                with self.assertRaises(ValueError):
-                    runpy.run_path(path)
+    def test_old_shell_settings_cannot_change_training(self):
+        with patch.dict(os.environ, CONTACT_MANIPULATION_SERVER_WRAP="0",
+                        CONTACT_MANIPULATION_NUM_OBJECTS="25", CONTACT_MANIPULATION_POOL_COPIES="8",
+                        CONTACT_MANIPULATION_YCB_CONTACT_MM="usd"):
+            pool = runpy.run_path(str(PACKAGE / "config/object_pool.py"))
+            env_type, _, _, _ = load_configs()
+            cfg = env_type()
+        self.assertEqual((cfg.spawn_rules.min_objects, cfg.spawn_rules.max_objects), (15, 15))
+        self.assertEqual(pool["OBJECT_COPIES_PER_ASSET"], 4)
+        self.assertEqual(pool["YCB_CONTACT_OFFSET_M"], .005)
+        self.assertIs(cfg.mdp.wrap_progress_records, True)
+        self.assertIs(cfg.mdp.wrap_progress_requires_thumb, True)
+        self.assertEqual(cfg.robot_history_steps, 2)
 
     def test_training_defaults_keep_only_active_termination_causes_and_no_terminal_payment(self):
         cfg = self.baseline_env()
@@ -238,13 +231,28 @@ class ExperimentConfigurationTests(unittest.TestCase):
         self.assertEqual((cfg.rewards.blocker_contact_hold.weight, cfg.rewards.clearance.weight,
                           cfg.rewards.blocker_relocation.weight), (3., 30., 42.))
 
-    def test_default_adds_only_reentry_cost_to_base_b(self):
-        with patch.dict(os.environ, CONTACT_MANIPULATION_SERVER_WRAP="thumb"):
-            base, _, _, _ = load_configs()
+    def test_default_changes_only_progress_history_from_base_b(self):
+        base, _, _, _ = load_configs("thumb")
         old, new = base(), self.baseline_env()
+        self.assertIsNone(new.rewards.blocker_reentry)
+        self.assertIs(old.mdp.wrap_progress_records, False)
+        self.assertIs(new.mdp.wrap_progress_records, True)
+        self.assertEqual(freeze(new.mdp), dict(freeze(old.mdp), wrap_progress_records=True))
+        for name, term in vars(old.rewards).items():
+            comparison = getattr(new.rewards, name)
+            if term is None:
+                self.assertIsNone(comparison)
+            else:
+                self.assertEqual((term.func.__name__, term.weight, freeze(term.params)),
+                                 (comparison.func.__name__, comparison.weight, freeze(comparison.params)))
+
+    def test_thumb_reentry_adds_only_reentry_cost_to_base_b(self):
+        base, _, _, _ = load_configs("thumb")
+        reentry, _, _, mdp = load_configs("thumb_reentry")
+        old, new = base(), reentry()
         self.assertIsNone(old.rewards.blocker_reentry)
         cost = new.rewards.blocker_reentry
-        self.assertIs(cost.func, self.mdp.blocker_reentry)
+        self.assertIs(cost.func, mdp.blocker_reentry)
         self.assertEqual(cost.weight, -7.5)
         self.assertEqual(cost.params, dict(clearance_scale=30., depth_scale=42.,
                                            reference_speed=4., max_loss_ratio=3.))
@@ -258,32 +266,17 @@ class ExperimentConfigurationTests(unittest.TestCase):
         self.assertEqual(new.terminations.hand_velocity.params["asset_cfg"].joint_names,
                          new.actions.arm_action.joint_names)
 
-    def test_local_contact_and_server_wrap_settings(self):
-        with patch.dict(os.environ, CONTACT_MANIPULATION_SERVER_WRAP="0"):
-            local_env, local_runner, _, local_mdp = load_configs()
-        with patch.dict(os.environ, CONTACT_MANIPULATION_SERVER_WRAP="1"):
-            server_env, server_runner, _, server_mdp = load_configs()
-        with patch.dict(os.environ, CONTACT_MANIPULATION_SERVER_WRAP="thumb"):
-            thumb_env, thumb_runner, _, thumb_mdp = load_configs()
-        with patch.dict(os.environ, CONTACT_MANIPULATION_SERVER_WRAP="thumb_early"):
-            early_env, early_runner, _, early_mdp = load_configs()
-        with patch.dict(os.environ, CONTACT_MANIPULATION_SERVER_WRAP="thumb_or_palm"):
-            palm_env, palm_runner, _, palm_mdp = load_configs()
-        for mode, env_type, runner_type, mdp in (
-            ("thumb_or_palm", palm_env, palm_runner, palm_mdp),
-            ("thumb", thumb_env, thumb_runner, thumb_mdp),
-            ("thumb_early", early_env, early_runner, early_mdp),
-            ("1", server_env, server_runner, server_mdp),
-            ("0", local_env, local_runner, local_mdp),
-            (None, self.baseline_env, self.baseline_runner, self.mdp),
-        ):
+    def test_contact_and_wrap_presets(self):
+        for mode in ("0", "1", "thumb", "thumb_or_palm", "thumb_early", "thumb_reentry", "thumb_record"):
             with self.subTest(mode=mode):
+                env_type, runner_type, _, mdp = load_configs(mode)
                 wrap = mode != "0"
                 cfg, runner = env_type(), runner_type()
                 rewards = cfg.rewards
                 early = mode == "thumb_early"
-                self.assertIs(cfg.mdp.wrap_progress_requires_thumb, early or mode in (None, "thumb"))
-                self.assertEqual(rewards.blocker_reentry is not None, mode is None)
+                self.assertIs(cfg.mdp.wrap_progress_requires_thumb, mode in ("thumb", "thumb_early", "thumb_record", "thumb_reentry"))
+                self.assertIs(cfg.mdp.wrap_progress_records, mode == "thumb_record")
+                self.assertEqual(rewards.blocker_reentry is not None, mode == "thumb_reentry")
                 self.assertIs(cfg.mdp.wrap_progress_thumb_or_palm, mode == "thumb_or_palm")
                 self.assertIs(rewards.time_penalty.func, mdp.time_penalty)
                 self.assertEqual(rewards.time_penalty.weight, -0.05 if early else -0.3)
@@ -308,9 +301,8 @@ class ExperimentConfigurationTests(unittest.TestCase):
                                                      cost_scale=.03, max_cost=.09))
 
     def test_unknown_wrap_mode_fails_before_training(self):
-        with patch.dict(os.environ, CONTACT_MANIPULATION_SERVER_WRAP="thmb"):
-            with self.assertRaisesRegex(ValueError, "CONTACT_MANIPULATION_SERVER_WRAP"):
-                load_configs()
+        with self.assertRaisesRegex(ValueError, "WRAP_MODE"):
+            load_configs("thmb")
 
     def test_variants_change_only_their_declared_baseline_fields(self):
         baseline = freeze(self.baseline_env())
@@ -323,6 +315,7 @@ class ExperimentConfigurationTests(unittest.TestCase):
         for variant, (cfg_class, _) in self.variants.items():
             with self.subTest(variant=variant):
                 expected = freeze(self.baseline_env())
+                expected["mdp"]["wrap_progress_records"] = False
                 expected["rewards"]["clearance"]["func"] = self.mdp.clearance_contact_improvement
                 expected["rewards"]["blocker_unwrapped_motion"]["weight"] = 0.0
                 expected["rewards"]["blocker_reentry"] = None

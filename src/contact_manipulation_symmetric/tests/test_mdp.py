@@ -4395,18 +4395,18 @@ class CudaGraphSwitchTests(unittest.TestCase):
              patch.object(torch.cuda, 'is_current_stream_capturing', side_effect=reject):
             yield
 
-    def test_config_defaults_preserve_graphs_and_reject_nonboolean_switches(self):
+    def test_config_defaults_disable_graphs_and_reject_nonboolean_switches(self):
         source = Path(task.__file__).parent.parent / 'shelf_manipulation_env_cfg.py'
         definition = next(node for node in ast.parse(source.read_text()).body
                           if isinstance(node, ast.ClassDef) and node.name == 'ShelfManipulationEnvCfg')
-        names = ('transition_cuda_graph', 'support_cuda_graph', 'robot_start_cuda_graph',
-                 'independent_scene_resets', 'dynamic_parking', 'record_task_diagnostics', 'weight_progress_by_pad',
-                 'observe_fingertip_poses')
+        graph_flags = ('transition_cuda_graph', 'support_cuda_graph', 'robot_start_cuda_graph')
+        disabled = graph_flags + ('record_task_diagnostics', 'weight_progress_by_pad')
+        enabled = ('independent_scene_resets', 'dynamic_parking', 'observe_fingertip_poses')
+        names = disabled + enabled
         defaults = {node.target.id: ast.literal_eval(node.value) for node in definition.body
                     if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
                     and node.target.id in names}
-        self.assertEqual(defaults, dict.fromkeys(names, True) | {"record_task_diagnostics": False,
-                                                                 "weight_progress_by_pad": False})
+        self.assertEqual(defaults, dict.fromkeys(disabled, False) | dict.fromkeys(enabled, True))
         # Execute the actual complete post-init without importing Kit classes.
         method = next(node for node in definition.body
                       if isinstance(node, ast.FunctionDef) and node.name == '__post_init__')
@@ -4419,8 +4419,11 @@ class CudaGraphSwitchTests(unittest.TestCase):
                 scene_frame='base', relocation_include_front_corridors=False, access_region_to_back_wall=False,
                 spawn_rules=SimpleNamespace(generation_mode='sequential'),
                 sim=SimpleNamespace(physx=SimpleNamespace()), viewer=SimpleNamespace()) | updates))
-        for enabled in (False, True):
-            namespace['__post_init__'](config(**dict.fromkeys(names, enabled)))
+        for value in (False, True):
+            cfg = config(**dict.fromkeys(names, value))
+            namespace['__post_init__'](cfg)
+            for flag in graph_flags:
+                self.assertIs(getattr(cfg, flag), value)
         namespace['__post_init__'](config(scene_frame='eef'))
         with self.assertRaisesRegex(ValueError, 'scene_frame'):
             namespace['__post_init__'](config(scene_frame='world'))
@@ -4523,6 +4526,15 @@ class CudaGraphSwitchTests(unittest.TestCase):
                     env, [sample]*3, [17, 18, 19], max_attempts=8, return_tensors=True)
                 replay, _ = task._sample_robot_starts(
                     env, [sample]*3, [17, 18, 19], max_attempts=8, return_tensors=True)
+                from contact_manipulation_symmetric.mdp.reset_diagnostics import trace_robot_starts
+                env.common_step_counter, env.cfg.seed = 10, 42
+                with trace_robot_starts(env, SimpleNamespace()) as trace:
+                    cache = SimpleNamespace(samples=[sample]*3, proposals=None, robot=None, start_trace=trace)
+                    traced, _ = task._sample_robot_starts(
+                        env, cache.samples, [17, 18, 19], scene_cache=cache, max_attempts=8, return_tensors=True)
+                    self.assertEqual(trace.report["last_completed"], "gather")
+                    self.assertEqual(trace.report["start_seeds"], [17, 18, 19])
+        torch.testing.assert_close(traced, expected, rtol=0, atol=0)
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
         torch.testing.assert_close(regions, expected_regions, rtol=0, atol=0)
         torch.testing.assert_close(replay, expected, rtol=0, atol=0)

@@ -26,6 +26,46 @@ class ResetIndexDiagnosticTests(unittest.TestCase):
         task.get_task_state(self.env)
         self.env._episode_reset.reset_trace_snapshot = (1, self.ids.tolist(), [101, 103, 107])
 
+    def test_start_trace_requires_threshold_and_uncaptured_independent_reset(self):
+        self.env.cfg.independent_scene_resets = True
+        with patch.object(task, "_initialize_episode_reset", return_value=self.env._episode_reset), \
+             patch.object(task, "_reset_independent_scenes") as reset:
+            for threshold, graph, active in ((-1, False, False), (2, False, False),
+                                             (0, True, False), (1, False, True)):
+                self.env.cfg.reset_index_trace_from_step = threshold
+                self.env.cfg.robot_start_cuda_graph = graph
+                task.reset_scene(self.env, self.ids)
+                self.assertEqual("trace" in reset.call_args.kwargs, active)
+        self.assertFalse((self.path.parent / "robot_start_failure.json").exists())
+
+    def test_async_error_reports_previous_stage_without_touching_failed_device(self):
+        self.env.device = "cuda:0"
+        error = RuntimeError("device write failed")
+        with patch.object(torch.cuda, "synchronize", side_effect=[None, None, error]) as sync:
+            with self.assertRaises(RuntimeError) as raised:
+                with reset_diagnostics.trace_robot_starts(self.env, self.env._episode_reset) as trace:
+                    trace.begin("solve_ik_fk", pending_rows=[2, 0], start_seeds=[17, 18])
+                    trace.begin("collision_check")
+        self.assertIs(raised.exception, error)
+        self.assertEqual(sync.call_count, 3)
+        report = json.loads((self.path.parent / "robot_start_failure.json").read_text())
+        self.assertEqual(report["phase"], "solve_ik_fk")
+        self.assertEqual(report["last_completed"], "layout")
+        self.assertEqual(report["layout_ids"], [1, 3, 7])
+        self.assertEqual(report["pending_rows"], [2, 0])
+        self.assertEqual(report["start_seeds"], [17, 18])
+
+    def test_robot_selection_detects_wrong_row_even_when_index_in_bounds(self):
+        sources = (torch.empty(16, 7), torch.empty(2, 8, 3), torch.empty(16))
+        with self.assertRaisesRegex(IndexError, "outside its source row"):
+            with reset_diagnostics.trace_robot_starts(self.env, self.env._episode_reset) as trace:
+                trace.check_selection(torch.tensor([7, 15]), 8, *sources)
+                trace.check_selection(torch.tensor([7, 7]), 8, *sources)
+        report = json.loads((self.path.parent / "robot_start_failure.json").read_text())
+        self.assertEqual(report["phase"], "check_indices")
+        self.assertEqual(report["chosen"], [7, 7])
+        self.assertEqual(report["source_rows"], [16, 16, 16])
+
     def test_disabled_and_delayed_start_leave_native_reset_alone(self):
         with patch.object(reset_diagnostics, "trace_reset_indices", side_effect=AssertionError):
             task.reset_task(self.env, self.ids)

@@ -9,7 +9,6 @@ import argparse
 import copy
 import json
 import math
-import os
 from pathlib import Path
 import sys
 import time
@@ -32,17 +31,22 @@ args=parser.parse_args()
 if args.num_layouts < 1:parser.error('num-layouts must be positive.')
 if args.timing_repeats < 0 or not math.isfinite(args.margin) or args.margin < 0:
     parser.error('timing-repeats must be nonnegative and margin must be finite and nonnegative.')
-if args.num_objects is not None:
-    if args.num_objects < 4:parser.error('num-objects must be at least four.')
-    # Only this diagnostic process changes its pool capacity, before importing
-    # task configs. Training configuration files are left unchanged.
-    os.environ['CONTACT_MANIPULATION_NUM_OBJECTS']=str(args.num_objects)
+if args.num_objects is not None and args.num_objects < 4:
+    parser.error('num-objects must be at least four.')
 args.enable_cameras=True
 launch_started=time.perf_counter()
 app=AppLauncher(args).app
 
 # Training and diagnostics execute exactly the same layout implementation.
 import numpy as np
+from contact_manipulation_symmetric.config import object_pool
+
+# Size only this diagnostic process's pool before importing the sampler and scene.
+if args.num_objects is not None and args.num_objects != object_pool.MAX_ACTIVE_OBJECTS:
+    object_pool.MAX_ACTIVE_OBJECTS = args.num_objects
+    object_pool.MIN_ACTIVE_OBJECTS = min(15, args.num_objects)
+    object_pool.OBJECT_COPIES_PER_ASSET = math.ceil((args.num_objects - 1) / (object_pool.MIN_ACTIVE_ASSET_TYPES - 1))
+
 from contact_manipulation_symmetric.mdp.events import (
     SequentialSceneGenerator as SequentialSpawn,
     _sequential_corners as _corners,

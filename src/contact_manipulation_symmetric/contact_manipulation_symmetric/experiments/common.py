@@ -13,6 +13,7 @@ class ExperimentEnvCfg(UR5eContactManipulationEnvCfg):
     def __post_init__(self):
         super().__post_init__()
         # Each variant already selects its own contact-only relocation term.
+        self.mdp.wrap_progress_records = False
         self.rewards.clearance.func = mdp.clearance_contact_improvement
         self.rewards.blocker_unwrapped_motion.weight = 0.0
         self.rewards.blocker_reentry = None

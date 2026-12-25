@@ -57,6 +57,79 @@ class WrapProgressTests(unittest.TestCase):
                          (mdp.blocker_relocation_wrap_improvement, .005 / .08)):
             torch.testing.assert_close(fn(self.env), factor * unit)
 
+    def start_records(self, *, both_sides=False):
+        cfg = task.MdpCfg(wrap_progress_records=True, wrap_progress_requires_thumb=True)
+        state = task.TaskState(3, "cpu", cfg, self.env.step_dt, dtype=self.fill.dtype)
+        # Start at x=.20, 100 mm from either region. Bind before reset as in _reset_task.
+        polygons = self.state.relocation_regions
+        if both_sides:
+            polygons = torch.cat((polygons, polygons - polygons.new_tensor([.30, 0.])), dim=1)
+        state.relocation_regions = polygons
+        state.relocation_vertex_counts = torch.full(polygons.shape[:2], 4, dtype=torch.long)
+        state.relocation_valid = torch.ones(polygons.shape[:2], dtype=torch.bool)
+        state.reset(torch.arange(3), self.batch, **self.reset, step=0)
+        self.state = self.env._contact_mdp = state
+        self.advance(0.)
+        self.check_progress([0, 0, 0])
+
+    def test_records_only_pay_new_geometry_even_with_more_pads(self):
+        self.start_records()
+        self.advance(.01)
+        torch.testing.assert_close(mdp.clearance_wrap_improvement(self.env), self.fill * 2)
+        torch.testing.assert_close(mdp.blocker_relocation_wrap_improvement(self.env), self.fill * 1.25)
+        self.advance(-.01)
+        self.check_progress([0, 0, 0])
+        self.force[:, 0, 0] = .02
+        self.advance(.01)
+        self.check_progress([0, 0, 0])
+        self.advance(-.01)
+        self.advance(.015)  # Only the last 5 mm beat the record.
+        self.check_progress([0, 0, 0])  # skipped gate evaluation breaks continuity
+        self.advance(-.01)
+        self.check_progress([0, 0, 0])
+        self.advance(.015)
+        self.check_progress([4, 4, 4])
+        self.check_progress([4, 4, 4])  # repeated reads never consume the gain
+
+    def test_records_survive_gate_loss_and_partial_reset(self):
+        self.start_records()
+        self.force[:, 4, 0] = 0.  # no thumb when the object first advances
+        self.advance(.02)
+        self.check_progress([0, 0, 0])
+        self.force[:, 4, 0] = .02
+        self.advance(-.02)
+        self.check_progress([0, 0, 0])
+        self.state.reset(torch.tensor([1]), self.batch, **self.reset, step=self.env.common_step_counter)
+        self.advance()
+        self.check_progress([0, 0, 0])
+        self.advance()
+        self.check_progress([0, 3, 0])
+        self.advance(.015)
+        self.check_progress([3, 9, 3])
+
+    def test_one_distance_record_across_both_sides_and_zero_after_arrival(self):
+        self.start_records(both_sides=True)
+        for dx, gain_mm in ((.06, 60), (-.06, 0), (-.06, 0), (-.01, 10), (-.04, 30), (.22, 0)):
+            self.advance(dx)
+            expected = torch.full_like(self.fill, 3 * gain_mm / 80)
+            torch.testing.assert_close(mdp.blocker_relocation_wrap_improvement(self.env), expected)
+        torch.testing.assert_close(self.state.progress_records.min_distance, torch.zeros_like(self.fill))
+
+    def test_invalid_samples_missing_regions_and_clipping(self):
+        self.start_records()
+        self.state.relocation_valid[2] = False
+        self.batch.state_valid[1] = False
+        self.advance(.10)
+        # 100 mm reaches the goal. Only 80 mm of progress can be paid per step.
+        torch.testing.assert_close(mdp.blocker_relocation_wrap_improvement(self.env), self.fill.new_tensor([3, 0, 0]))
+        torch.testing.assert_close(mdp.clearance_wrap_improvement(self.env), self.fill.new_tensor([3, 0, 3]))
+        self.batch.state_valid.fill_(True)
+        self.advance(-.10)
+        self.check_progress([0, 0, 0])
+        self.advance()
+        torch.testing.assert_close(mdp.blocker_relocation_wrap_improvement(self.env), self.fill.new_tensor([0, 3, 0]) / 16)
+        torch.testing.assert_close(mdp.clearance_wrap_improvement(self.env), self.fill.new_tensor([0, .3, 0]))
+
     def test_thresholds_first_contact_regrasp_and_no_backpay(self):
         self.fill[1] = .29999
         self.force[2, 10, 0] = .01

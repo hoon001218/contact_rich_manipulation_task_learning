@@ -17,8 +17,6 @@ if args.repeat:
 where.mkdir(parents=True, exist_ok=True)
 script = root / "src/contact_manipulation_symmetric/scripts/train.py"
 env = dict(os.environ, PYTHONUNBUFFERED="1", OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1")
-for name in ("CONTACT_MANIPULATION_NUM_OBJECTS", "CONTACT_MANIPULATION_POOL_COPIES", "CONTACT_MANIPULATION_YCB_CONTACT_MM"):
-    env.pop(name, None)
 cmd = [sys.executable, str(script), "--headless", "--num_envs", "2048", "--seed", "42",
        "--device", "cuda:0", "--max_iterations", "2", "env.time_penalty_start_fraction=1.0"]
 start = time.monotonic()

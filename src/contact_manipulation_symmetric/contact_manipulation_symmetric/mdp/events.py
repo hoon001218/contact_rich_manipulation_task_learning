@@ -45,7 +45,10 @@ from .observations import (
     dynamic_sample, geometry_in_eef_frame, spaces_in_eef_frame, pack_policy_observation, prepare_initial_geometry,
     quat_apply, quat_conjugate, quat_mul, self_motion_wrench, action_input_limits,
 )
-from .rewards import _tactile_pad_geometry_binding, clearance_quality, object_motion_cost, singularity_margin
+from .rewards import (
+    ProgressRecords, _tactile_pad_geometry_binding, clearance_quality, object_motion_cost, relocation_distance,
+    singularity_margin,
+)
 from .curriculums import background_object_count, scene_sampling_parameters
 from .terminations import (
     FAILURE_REASON_NAMES, configured_termination_names, object_drop_condition, object_support_validity,
@@ -114,6 +117,7 @@ class MdpCfg:
     wrap_min_enclosure: float = 0.30
     wrap_progress_requires_thumb: bool = False
     wrap_progress_thumb_or_palm: bool = False
+    wrap_progress_records: bool = False
     shelf_translation_tolerance: float = 0.01
     shelf_rotation_tolerance: float = math.radians(2.0)
 
@@ -128,6 +132,8 @@ class MdpCfg:
             raise ValueError("wrap_progress_requires_thumb must be a boolean.")
         if not isinstance(self.wrap_progress_thumb_or_palm, bool):
             raise ValueError("wrap_progress_thumb_or_palm must be a boolean.")
+        if not isinstance(self.wrap_progress_records, bool):
+            raise ValueError("wrap_progress_records must be a boolean.")
         if self.wrap_progress_requires_thumb and self.wrap_progress_thumb_or_palm:
             raise ValueError("wrap_progress_requires_thumb and wrap_progress_thumb_or_palm are mutually exclusive.")
         if self.success_duration < 0 or self.support_loss_duration <= 0:
@@ -680,6 +686,7 @@ class TaskState:
         self.clearance_quality = zeros(n)
         self.previous_clearance_quality = zeros(n)
         self.blocker_overlap = zeros(n)
+        self.progress_records = ProgressRecords(self.clearance_quality) if cfg.wrap_progress_records else None
         # Both gates use the same sensor sample but can qualify different intervals.
         self.enclosure_step = None
         self.enclosure_value = None
@@ -694,6 +701,10 @@ class TaskState:
         self.unwrapped_episode_cost = zeros(n)
         self.unwrapped_delta = zeros(n)
         self.blocker_center_exited = zeros(n, kind=torch.bool)
+
+    def _nearest_relocation_distance(self, ids=slice(None)):
+        return relocation_distance(self.blocker_center[ids, :2], self.relocation_regions[ids],
+                                   self.relocation_vertex_counts[ids], self.relocation_valid[ids])
 
     def pack_observation(self, ids=slice(None)):
         """Use the same object/space layout for policy, critic, partial reset and terminal rows."""
@@ -813,6 +824,8 @@ class TaskState:
         self.initial_blocker_overlap[ids] = initial_overlap
         self.target_protected[ids] = True
         self.clearance_quality[ids] = clearance_quality(initial_overlap, initial_overlap)
+        if self.progress_records is not None:
+            self.progress_records.reset(ids, self._nearest_relocation_distance(ids))
         self.ready = True
         # Build a new tensor: extras may still reference the previous episode's
         # final observation. Unreset rows retain exactly the same measurements.
@@ -868,6 +881,11 @@ class TaskState:
             clearance_quality(blocked, self.initial_blocker_overlap),
             nan=0.0, posinf=0.0, neginf=0.0,
         ))
+        if self.progress_records is not None:
+            # Observe every transition, including steps without contact or reward evaluation.
+            valid = batch.state_valid & torch.isfinite(self.blocker_center).all(-1)
+            self.progress_records.advance(self.clearance_quality, self._nearest_relocation_distance(),
+                                          valid & torch.isfinite(blocked) & (blocked >= 0), valid)
         self.object_motion_cost.copy_(object_motion_cost(
             batch.center, batch.corners, batch.velocity, self.active, self.blocker, self.target,
         ))
@@ -5820,6 +5838,9 @@ def _sample_robot_starts(env, samples, seeds, *, proposals=None, scene_cache=Non
     model, rules = env.robot_pose_model, env.cfg.robot_start
     device, dtype = env.device, torch.float32
     count = len(samples)
+    trace = getattr(scene_cache, "start_trace", None)
+    if trace is not None:
+        trace.begin("start_setup", start_seeds=seeds, recovery=recovery, chosen=None, source_rows=None)
     attempts_limit = rules.max_attempts if max_attempts is None else max_attempts
     if not isinstance(attempts_limit, int) or isinstance(attempts_limit, bool) or attempts_limit <= 0:
         raise ValueError("Robot start candidate budget must be a positive integer.")
@@ -5916,6 +5937,8 @@ def _sample_robot_starts(env, samples, seeds, *, proposals=None, scene_cache=Non
         if anchored:
             arm = torch.where((branch == 0)[None, :, None], reference_arm[:, None], arm)
         return target, target_rotation, arm
+    if trace is not None:
+        trace.begin("anchor_grid" if not anchored else "start_noise")
     if not anchored:
         # Static strata cover the allowed position/orientation domain before
         # choosing one template. Zero-width orientation axes do not duplicate
@@ -5935,6 +5958,8 @@ def _sample_robot_starts(env, samples, seeds, *, proposals=None, scene_cache=Non
     else:
         noise = torch.as_tensor(np.stack([np.random.default_rng(int(seed) ^ 0x5D2EA91C).random(
             (attempts_limit, 12), dtype=np.float32) for seed in seeds]), device=device)
+    if trace is not None:
+        trace.begin("prepare_batch")
     result = torch.zeros((count, len(model.joint_names) + 5), device=device, dtype=dtype)
     if torch.device(device).type == "cuda" and diagnostics is None:
         # Keep capture buffers and PyTorch generator bookkeeping ordinary
@@ -5977,14 +6002,23 @@ def _sample_robot_starts(env, samples, seeds, *, proposals=None, scene_cache=Non
                     offset = 0
                     while offset < budget:
                         width = min(8 if offset == 0 and not grid else maximum, maximum, budget - offset)
+                        if trace is not None:
+                            trace.begin("candidate_inputs", begin=begin, rows=rows, bucket=bucket, start=start,
+                                        offset=offset, width=width, chosen=None, source_rows=None)
                         target, target_rotation, arm = candidate_inputs(
                             random, low, high, reference_rotation, reference_arm, offset, width)
                         active_candidates = (~accepted_rows[:, None]).expand(-1, width).reshape(-1).contiguous()
+                        if trace is not None:
+                            trace.begin("solve_ik_fk")
                         q, valid, frames, joints, tcp = model.solve_batch(
                             target.reshape(-1, 3), target_rotation.reshape(-1, 3, 3),
                             arm.reshape(-1, 6), active_mask=active_candidates)
                         if singularity_settings is not None:
+                            if trace is not None:
+                                trace.begin("singularity")
                             valid &= _robot_start_nonsingular(model, frames, joints, singularity_settings)
+                        if trace is not None:
+                            trace.begin("collision_check")
                         clear, heights = _robot_candidate_clearance(
                             env, frames, joints, tcp,
                             scene_centers[:, None].expand(-1, width, -1, -1).reshape(-1, *scene_centers.shape[1:]),
@@ -5992,14 +6026,20 @@ def _sample_robot_starts(env, samples, seeds, *, proposals=None, scene_cache=Non
                             scene_half[:, None].expand(-1, width, -1, -1).reshape(-1, *scene_half.shape[1:]),
                             scene_valid[:, None].expand(-1, width, -1).reshape(-1, scene_valid.shape[1]),
                             candidate_valid=valid & active_candidates)
+                        if trace is not None:
+                            trace.begin("choose_indices")
                         actual = tcp[:, :3, 3].reshape(bucket, width, 3) - origin
                         valid = valid.reshape(bucket, width) & clear.reshape(bucket, width)
                         valid &= (actual >= low[:, None]).all(-1) & (actual <= high[:, None]).all(-1)
                         first = torch.where(valid, torch.arange(width, device=device), width).amin(-1)
                         found = first < width
                         chosen = torch.arange(bucket, device=device) * width + first.clamp_max(width - 1)
+                        if trace is not None:
+                            trace.check_selection(chosen, width, q, actual, heights)
                         selected = torch.cat((q[chosen], actual.reshape(-1, 3)[chosen],
                                               heights[chosen, None], (first + offset + 1).to(dtype)[:, None]), -1)
+                        if trace is not None:
+                            trace.begin("update_rows")
                         output = torch.where(found[:, None], selected, output)
                         accepted_rows |= found
                         offset += width
@@ -8436,9 +8476,14 @@ def _randomize_episode_starts(env, runtime, ids, batch, seeds, *, template=None,
             current = cache.samples if selection is None else [cache.samples[row] for row in pending]
             kwargs = dict(scene_cache=cache, scene_rows=selection,
                           anchor_positions=batch.joint_positions if selection is None else batch.joint_positions[selection])
+        trace = getattr(cache, "start_trace", None)
+        if trace is not None:
+            trace.begin("random_start", attempt=attempt, pending_rows=pending)
         starts = _sample_robot_starts(
             env, current, [seeds[row] + 7_919 * (attempt + 1) for row in pending],
             return_tensors=tensor_starts, recovery=recovering, **kwargs)
+        if trace is not None:
+            trace.begin("commit_start")
         if tensor_starts:
             result, regions = starts
             rows = torch.tensor(pending, device=env.device)
@@ -8545,7 +8590,7 @@ def _reset_shared_scene(env, runtime, ids):
         contact_hold.configure_blocker(sample.blocker_id)
 
 
-def _reset_independent_scenes(env, runtime, ids):
+def _reset_independent_scenes(env, runtime, ids, *, trace=None):
     """Construct, observe and commit exactly the requested rows at this reset."""
     if not env.cfg.dynamic_parking or env.spawn_rules.generation_mode != "sequential":
         raise ValueError("Independent resets require dynamic_parking and the sequential placement rules.")
@@ -8555,9 +8600,11 @@ def _reset_independent_scenes(env, runtime, ids):
         device=env.device, dtype=batch.object_state.dtype)
     anchor_seeds = [seed + 7919 for seed in seeds]
     # Scope the obstacle OBBs and TCP bounds to this exact set of fresh layouts.
-    cache = SimpleNamespace(samples=samples, proposals=proposals, robot=None)
+    cache = SimpleNamespace(samples=samples, proposals=proposals, robot=None, start_trace=trace)
     anchors, regions = _sample_robot_starts(
         env, samples, anchor_seeds, scene_cache=cache, return_tensors=True)
+    if trace is not None:
+        trace.begin("anchor_recovery")
     missing = (anchors[:, -1] == 0).nonzero().flatten().tolist()
     if missing:
         rows = torch.tensor(missing, device=env.device)
@@ -8574,6 +8621,8 @@ def _reset_independent_scenes(env, runtime, ids):
     batch.robot_regions = regions.clone()  # Recovery can narrow the accepted rows' bounds.
     batch.robot_tcp = anchors[:, -5:-2].contiguous()
     _randomize_episode_starts(env, runtime, ids, batch, seeds, cache=cache)
+    if trace is not None:
+        trace.begin("apply_episode")
     apply_episode_batch(env, ids, batch)
     # Validate the actual committed pose, including any anchor fallback.
     # This avoids temporarily staging and restoring every robot for FK.
@@ -8613,7 +8662,15 @@ def reset_scene(env, env_ids=None):
         raise ValueError("Native reset IDs must be a one-dimensional int64 tensor.")
     runtime = _initialize_episode_reset(env)
     if getattr(env.cfg, "independent_scene_resets", False):
-        _reset_independent_scenes(env, runtime, ids)
+        start = getattr(env.cfg, "reset_index_trace_from_step", -1)
+        if start >= 0 and env.common_step_counter >= start and not getattr(env.cfg, "robot_start_cuda_graph", True):
+            # Never synchronize or read tensors on the host inside a captured graph.
+            from .reset_diagnostics import trace_robot_starts
+
+            with trace_robot_starts(env, runtime) as trace:
+                _reset_independent_scenes(env, runtime, ids, trace=trace)
+        else:
+            _reset_independent_scenes(env, runtime, ids)
     else:
         _reset_shared_scene(env, runtime, ids)
     runtime.mdp_reset_scene = env.task_scene_data

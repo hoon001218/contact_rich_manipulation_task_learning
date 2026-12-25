@@ -2,7 +2,6 @@
 
 from dataclasses import MISSING
 import math
-import os
 
 import isaaclab.sim as sim_utils
 from isaaclab.assets import ArticulationCfg, AssetBaseCfg, RigidObjectCfg, RigidObjectCollectionCfg
@@ -21,11 +20,11 @@ from .mdp.sensors import BlockerContactHold, InitialVisionCfg
 from .mdp.materials import SceneFrictionRandomization
 
 
-# Base B with re-entry control. "thumb" restores the original Base rewards.
-SERVER_WRAP_MODE = os.environ.get("CONTACT_MANIPULATION_SERVER_WRAP", "thumb_reentry")
-if SERVER_WRAP_MODE not in ("0", "1", "thumb", "thumb_or_palm", "thumb_early", "thumb_reentry"):
-    raise ValueError("CONTACT_MANIPULATION_SERVER_WRAP must be 0, 1, thumb, thumb_or_palm, thumb_early or thumb_reentry.")
-USE_SERVER_WRAP = SERVER_WRAP_MODE != "0"
+# Select the training and playback preset here. "thumb" restores Base B step gains.
+WRAP_MODE = "thumb_record"
+if WRAP_MODE not in ("0", "1", "thumb", "thumb_or_palm", "thumb_early", "thumb_reentry", "thumb_record"):
+    raise ValueError(f"Unknown WRAP_MODE {WRAP_MODE!r}. Choose 0, 1, thumb, thumb_or_palm, "
+                     "thumb_early, thumb_reentry or thumb_record.")
 
 
 @configclass
@@ -141,7 +140,7 @@ class RewardsCfg:
         func=mdp.blocker_unwrapped_motion, weight=0.0,
         params={"free_distance": 0.010, "distance_scale": 0.040, "cost_scale": 0.03, "max_cost": 0.09},
     )
-    if USE_SERVER_WRAP:
+    if WRAP_MODE != "0":
         # Both interval endpoints must qualify for progress. The gate reads
         # the same tactile threshold from MdpCfg for clearance and relocation.
         clearance.func = mdp.clearance_wrap_improvement
@@ -150,12 +149,12 @@ class RewardsCfg:
         blocker_enclosure.weight = 3.0
         blocker_unwrapped_motion.weight = -1.0
 
-    # Separate cost only. Keep both positive terms, their histories and gates intact.
+    # The historical re-entry experiment charges a cost on top of step gains.
     blocker_reentry = RewardTermCfg(
         func=mdp.blocker_reentry, weight=-7.5,
         params={"clearance_scale": clearance.weight, "depth_scale": blocker_relocation.weight,
                 "reference_speed": blocker_relocation.params["reference_speed"], "max_loss_ratio": 3.0},
-    ) if SERVER_WRAP_MODE == "thumb_reentry" else None
+    ) if WRAP_MODE == "thumb_reentry" else None
 
     blocker_contact_hold = RewardTermCfg(func=BlockerContactHold, weight=3.0)
     shelf_collision = RewardTermCfg(
@@ -193,7 +192,7 @@ class RewardsCfg:
     object_stability = RewardTermCfg(func=mdp.object_stability, weight=0.5)
     # Training schedules this target weight; valid success keeps the native waiver.
     time_penalty = RewardTermCfg(func=mdp.time_penalty, weight=-0.3)
-    if SERVER_WRAP_MODE == "thumb_early":
+    if WRAP_MODE == "thumb_early":
         time_penalty.weight = -0.05
 
 
@@ -254,7 +253,7 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     terminations: TerminationsCfg = TerminationsCfg()
     curriculum: CurriculumCfg = CurriculumCfg()
     # Fraction of max_iterations; None keeps the configured Time weight from the start.
-    time_penalty_start_fraction: float | None = 0.0 if SERVER_WRAP_MODE == "thumb_early" else 0.5
+    time_penalty_start_fraction: float | None = 0.0 if WRAP_MODE == "thumb_early" else 0.5
     # One switch for train, play and multiview. "rollback" restores the old packer,
     # its count schedule, 0.1 mm spawn gap and full-density checkpoint playback.
     scene_layout_mode: str = "main"
@@ -285,8 +284,9 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     spawn_object_count_range: tuple[int, int] | None = None
     initial_scene_index: int = 0  # First layout index for the configured seed.
     mdp: MdpCfg = MdpCfg(
-        wrap_progress_requires_thumb=SERVER_WRAP_MODE in ("thumb", "thumb_early", "thumb_reentry"),
-        wrap_progress_thumb_or_palm=SERVER_WRAP_MODE == "thumb_or_palm",
+        wrap_progress_requires_thumb=WRAP_MODE in ("thumb", "thumb_early", "thumb_reentry", "thumb_record"),
+        wrap_progress_thumb_or_palm=WRAP_MODE == "thumb_or_palm",
+        wrap_progress_records=WRAP_MODE == "thumb_record",
     )
     # Generate layouts at reset without a scene bank.
     spawn_rules: SpawnRules = SpawnRules(
@@ -299,7 +299,7 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     # Set env.scene_frame=eef for the previous F/T sensor-relative observations.
     scene_frame: str = "base"
     # Each sample includes the last accepted 12D action. All wrap modes use two samples.
-    robot_history_steps: int = 2 if USE_SERVER_WRAP else 1
+    robot_history_steps: int = 2 if WRAP_MODE != "0" else 1
     # Append five base-frame fingertip pad poses to each robot sample.
     # Set env.observe_fingertip_poses=False to reproduce the original 66D samples.
     observe_fingertip_poses: bool = True
@@ -311,15 +311,14 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     relocation_include_front_corridors: bool = True
     # Evaluate access across the full shelf depth, including behind the Target.
     access_region_to_back_wall: bool = True
-    # Independent diagnostic switches retain GPU tensor/Warp arithmetic while
-    # bypassing only cached CUDA graph capture/replay in the selected stage.
-    transition_cuda_graph: bool = True
-    support_cuda_graph: bool = True
-    # Opt-in debugging for reset_task indexing. Measured in control steps since launch.
+    # Isolate Xid 32 without changing GPU tensor/Warp arithmetic or model compilation.
+    transition_cuda_graph: bool = False
+    support_cuda_graph: bool = False
+    robot_start_cuda_graph: bool = False
+    # Trace uncaptured robot starts and reset_task indexing from this control step.
     reset_index_trace_from_step: int = -1
     # Multiview telemetry can opt into legacy failure diagnostics independently of termination.
     record_task_diagnostics: bool = False
-    robot_start_cuda_graph: bool = True
     # Optional cross-PC comparison: require the transferred catalog instead of rebuilding it.
     initial_catalog_fingerprint: str | None = None
     target_asset: str | None = None
@@ -357,8 +356,8 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
         self.sim.dt = 0.01
         self.sim.render_interval = self.decimation
         self.sim.physx.solve_articulation_contact_last = True
-        # Spread gravity and external forces across the TGS position iterations.
-        self.sim.physx.enable_external_forces_every_iteration = True
+        # Apply gravity and external forces once at the start of each physics step.
+        self.sim.physx.enable_external_forces_every_iteration = False
         self.sim.physx.bounce_threshold_velocity = 0.05
         # Keep the existing GPU partition and solver iteration budgets.
         self.sim.physx.gpu_max_num_partitions = 1

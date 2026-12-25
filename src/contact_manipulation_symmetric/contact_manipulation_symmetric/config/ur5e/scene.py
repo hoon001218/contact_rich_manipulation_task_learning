@@ -91,7 +91,7 @@ ASSET_SPECS = (
 # The physical pool is independent of the policy's ten observation slots.
 MAX_ACTIVE_ASSET_TYPES = min(MAX_ACTIVE_OBJECTS, len(ASSET_SPECS))
 if 1 + (MAX_ACTIVE_ASSET_TYPES - 1) * OBJECT_COPIES_PER_ASSET < MAX_ACTIVE_OBJECTS:
-    raise ValueError("CONTACT_MANIPULATION_POOL_COPIES cannot supply the requested count with a unique Target.")
+    raise ValueError("OBJECT_COPIES_PER_ASSET cannot supply MAX_ACTIVE_OBJECTS with a unique Target.")
 OBJECT_SPECS = tuple(
     ObjectSpec(
         name=spec.name if copy_index == 0 else f"{spec.name}_copy_{copy_index + 1:02d}",

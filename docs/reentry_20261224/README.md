@@ -2,14 +2,14 @@
 
 2026-12-24 · [고정 가중치와 이전 방식 비교](pad_comparison.csv) · [장면별 결과](per_scene.csv) · [학습 설정](../../src/contact_manipulation_symmetric/README.md#로컬과-서버의-실험-설정-전환)
 
-## 현재 설정
+## 재진입 비용 실험 설정
 
 `thumb_reentry`의 재진입 가중치는 **−7.5로 고정**한다. Blocker 중심이 Access region을 한 번 벗어난 뒤 안쪽 깊이가 늘어날 때만 감점한다. 깊이 증가량과 Clearance 감소량이 같으면 손을 놓은 상태에서도 같은 비용이 발생한다. 현재와 과거의 접촉 여부, 접촉 패드 수, 감싸기 상태는 재진입 비용에 영향을 주지 않는다.
 
 Base의 `2026-12-23_03-23-51/model_17600.pt`는 Blocker를 꺼낸 뒤 안으로 가져오고 다시 꺼내는 동작을 반복했다. Base는 직전 스텝 대비 개선량에 보상을 주므로 같은 위치를 반복해서 통과해도 진행 보상을 받을 수 있다. 이 규칙을 유지하고 재진입 비용을 별도로 부과한다.
 
 - Base B안의 Clearance 30, Relocation 42, Enclosure 3, Contact hold 3과 기존 감싸기 전 이동 비용을 유지한다. 양의 진행 보상에는 계속 접촉 패드 수를 곱한다. 직전과 현재 모두 엄지와 검지~소지 중 한 손가락 이상이 닿고 Enclosure가 0.30 이상이어야 진행 보상을 받는다.
-- UR5e 6축의 armature를 0으로 고정하고 1 rad/s 초과 시 종료한다. 관측은 2시점, 시간 비용은 90,000회 중 45,000회 완료 후부터 −0.3이다. 비교할 때는 `CONTACT_MANIPULATION_SERVER_WRAP=thumb`으로 재진입 비용만 끌 수 있다.
+- UR5e 6축의 armature를 0으로 고정하고 1 rad/s 초과 시 종료한다. 관측은 2시점, 시간 비용은 90,000회 중 45,000회 완료 후부터 −0.3이다. 이 실험은 `WRAP_MODE = "thumb_reentry"`로 선택하고, 비교할 때는 `WRAP_MODE = "thumb"`으로 재진입 비용만 끌 수 있다.
 
 ## 재진입을 판단하는 방법
 

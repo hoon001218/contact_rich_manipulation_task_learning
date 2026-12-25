@@ -56,7 +56,6 @@ Isaac Lab Python 환경을 활성화하고 저장소 루트에서 실행한다. 
 report=docs/independent_resets_20261215/ppo2048
 python "$report/measure.py"
 python "$report/measure.py" --repeat
-unset CONTACT_MANIPULATION_POOL_COPIES CONTACT_MANIPULATION_YCB_CONTACT_MM CONTACT_MANIPULATION_NUM_OBJECTS
 python src/contact_manipulation_symmetric/tests/probe_pool_cost.py \
   --headless --device cuda:0 --iteration 15000 --num_envs 128 --seed 42 \
   --inspect-support --mustard-hulls 32 --output outputs/ppo_2048_20261215/support.jsonl

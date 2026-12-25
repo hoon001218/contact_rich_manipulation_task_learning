@@ -59,11 +59,10 @@
 
 [측정 코드](../../src/contact_manipulation_symmetric/tests/probe_pool_cost.py) · [요약](capacity_speed.csv) · [블록별 기록](capacity_blocks.csv) · [제어 시험 종료 시 환경별 최대 자세 차이](capacity_pose_checks.csv)
 
-저장소 루트에서 Isaac Lab Python 환경을 사용한다. 출력 파일이 없는 새 경로를 지정한다. 현재 코드는 이 시험 후 적용한 Mustard 높이 보정을 포함한다. 아래 명령은 기준 접촉 오프셋을 USD 값으로 복구한다.
+저장소 루트에서 Isaac Lab Python 환경을 사용한다. 출력 파일이 없는 새 경로를 지정한다. 현재 코드는 이 시험 후 적용한 Mustard 높이 보정을 포함한다. 실험을 시작하기 전 [object_pool.py](../../src/contact_manipulation_symmetric/contact_manipulation_symmetric/config/object_pool.py#L9)에서 `YCB_CONTACT_OFFSET_M = None`으로 설정하여 USD 기준 오프셋을 사용한다.
 
 ```bash
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
-export CONTACT_MANIPULATION_YCB_CONTACT_MM=usd
 probe=src/contact_manipulation_symmetric/tests/probe_pool_cost.py
 out=outputs/pool_capacity_repeat
 common=(--headless --device cuda:0 --iteration 15000 --native-only --repeats 3 --steps 8 --profiles 3)

@@ -8,6 +8,59 @@ import traceback
 import torch
 
 
+def _save_failure(env, report, error, filename):
+    """Never query the GPU after a failed launch."""
+    log_dir = getattr(env.cfg, "log_dir", None)
+    if not log_dir:
+        return
+    path = Path(log_dir) / filename
+    try:
+        report["traceback"] = traceback.format_exc()
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        error.add_note(f"Reset diagnostic at step {report['step']}: {path}")
+    except (OSError, TypeError, ValueError) as io_error:
+        error.add_note(f"Could not save reset diagnostic: {io_error}")
+
+
+class _RobotStartTrace:
+    """Keep the previous phase named until all its device work has finished."""
+
+    def __init__(self, env):
+        self.device = torch.device(env.device)
+        self.report = dict(step=env.common_step_counter, seed=env.cfg.seed, phase="entry")
+
+    def begin(self, phase, **details):
+        if self.device.type == "cuda":
+            torch.cuda.synchronize(self.device)
+        self.report.update(last_completed=self.report["phase"], phase=phase, **details)
+
+    def check_selection(self, chosen, width, q, actual, heights):
+        self.begin("check_indices")
+        indices = chosen.tolist()
+        sizes = [len(q), actual.numel() // 3, len(heights)]
+        self.report.update(chosen=indices, source_rows=sizes)
+        if (sizes != [len(indices) * width] * 3 or
+                any(index // width != row for row, index in enumerate(indices))):
+            raise IndexError("Robot start candidate outside its source row.")
+        self.begin("gather")
+
+
+@contextmanager
+def trace_robot_starts(env, runtime):
+    trace = _RobotStartTrace(env)
+    try:
+        trace.begin("layout")
+        yield trace
+        trace.begin("exit")
+    except Exception as error:
+        snapshot = getattr(runtime, "reset_trace_snapshot", None)
+        if snapshot is not None and snapshot[0] == trace.report["step"]:
+            trace.report.update(layout_ids=snapshot[1], episode_seeds=snapshot[2])
+        _save_failure(env, trace.report, error, "robot_start_failure.json")
+        raise
+
+
 class _ResetIndexTrace(torch.overrides.TorchFunctionMode):
     """Fence indexed operations so the exception traceback retains their call site."""
 
@@ -69,14 +122,5 @@ def trace_reset_indices(env, env_ids):
             yield
         trace.sync("exit")
     except Exception as error:
-        report["traceback"] = traceback.format_exc()
-        log_dir = getattr(env.cfg, "log_dir", None)
-        if log_dir:
-            path = Path(log_dir) / "reset_index_failure.json"
-            try:
-                path.parent.mkdir(exist_ok=True, parents=True)
-                path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-                error.add_note(f"Reset diagnostic at step {step}: {path}")
-            except OSError as io_error:
-                error.add_note(f"Could not save reset diagnostic: {io_error}")
+        _save_failure(env, report, error, "reset_index_failure.json")
         raise

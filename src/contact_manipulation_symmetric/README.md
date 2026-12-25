@@ -14,7 +14,7 @@
 로컬 모드에서는 Hydra 설정을 읽은 후 장면 생성 전에 USD 경로를 덮어쓴다.
 시작 로그의 `Using local scene assets from`과 학습 결과의 `params/env.yaml`에서 적용 경로를 확인할 수 있다.
 스냅샷 파일이 빠지면 누락된 경로를 출력하고 중단한다. 손은 기존처럼 저장소의 URDF에서 생성한다.
-보상·관측 전환용 `CONTACT_MANIPULATION_SERVER_WRAP`은 이 옵션과 독립적이다.
+보상·관측 모드와 물체 풀 설정은 로컬 USD 사용 여부와 독립적이다.
 
 ## UR5e armature 비교 학습
 
@@ -34,7 +34,7 @@ python src/contact_manipulation_symmetric/scripts/train.py --headless --num_envs
 | 팔 관절 속도 1 rad/s 초과 | 에피소드 종료 | 초과 비율만 기록 |
 | 손가락 armature | 0.0001 | 0.0001 |
 
-기본 보상 모드는 두 조건 모두 `thumb_reentry`다. 엄지 접촉 조건, 재진입 가중치 −7.5, 관절 속도 페널티, 다른 종료 조건과 PPO 설정은 동일하다. 시뮬레이터 관절 속도 제한도 유지한다. `--armature` 사용 시 시작 로그의 `[ARM]`에 실제 PhysX 값과 활성 종료 항목이 출력된다. TensorBoard에서 `JointVelocity/ArmOverLimitFraction`은 유효한 제어 스텝 중 팔 6축 하나 이상이 기준 속도를 넘은 비율이다.
+기본 보상 모드는 두 조건 모두 `thumb_record`다. 엄지 접촉 조건, 에피소드 기록 기준 진행 보상, 관절 속도 페널티, 다른 종료 조건과 PPO 설정은 동일하다. 시뮬레이터 관절 속도 제한도 유지한다. `--armature` 사용 시 시작 로그의 `[ARM]`에 실제 PhysX 값과 활성 종료 항목이 출력된다. TensorBoard에서 `JointVelocity/ArmOverLimitFraction`은 유효한 제어 스텝 중 팔 6축 하나 이상이 기준 속도를 넘은 비율이다.
 
 체크포인트가 이 옵션을 복원하지 않으므로 추가 관성을 사용한 학습의 **재개와 재생에도 `--armature`를 붙인다**. `play.py`와 `play_multiview.py` 모두 지원한다. 속도 모니터를 보려면 `play.py`에서 `--armature` 대신 아래의 `--armature_preview`를 선택한다.
 
@@ -59,18 +59,25 @@ python src/contact_manipulation_symmetric/scripts/train.py --headless --num_envs
 
 ## 로컬과 서버의 실험 설정 전환
 
-[로컬 기본 설정](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L24)은 12월 23일 Base B안에 [Blocker 중심 재진입 비용](../../docs/reentry_20261224/README.md)만 추가한다. 팔 6축의 armature는 0이고 한 축이라도 절대 속도가 1 rad/s를 넘으면 종료한다. 다른 설정을 선택할 때만 `CONTACT_MANIPULATION_SERVER_WRAP`을 지정한다.
+[로컬 기본 설정](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L24)은 12월 23일 Base B안에서 Clearance와 Relocation을 에피소드 기록 갱신량으로 계산한다. 팔 6축의 armature는 0이고 한 축이라도 절대 속도가 1 rad/s를 넘으면 종료한다. 학습과 재생 모드는 [shelf_manipulation_env_cfg.py](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L24)의 `WRAP_MODE = "thumb_record"` 한 줄에서 선택한다. 값을 바꾼 뒤 새 프로세스를 시작하면 적용된다.
 
 | 모드 | Clearance 30 · Relocation 42 접촉 조건 | 최소 Enclosure | Actor·Critic 각각의 입력 | Enclosure 가중치 | 이동 비용 가중치 | 시간 비용 시작 및 가중치 |
 |---|---|---|---|---|---|---|
-| **로컬 기본** `thumb_reentry` | 엄지 + 검지~소지 중 하나 이상 | 0.30 | 2시점 356D | 3 | −1 | 학습 50%부터 −0.3 |
+| **로컬 기본** `thumb_record` | 엄지 + 검지~소지 중 하나 이상 | 0.30 | 2시점 356D | 3 | −1 | 학습 50%부터 −0.3 |
+| 재진입 감점 `thumb_reentry` | 엄지 + 검지~소지 중 하나 이상 | 0.30 | 2시점 356D | 3 | −1 | 학습 50%부터 −0.3 |
 | 시간 비용 조기 적용 `thumb_early` | 엄지 + 검지~소지 중 하나 이상 | 0.30 | 2시점 356D | 3 | −1 | 처음부터 −0.05 |
 | Base B안 `thumb` | 엄지 + 검지~소지 중 하나 이상 | 0.30 | 2시점 356D | 3 | −1 | 학습 50%부터 −0.3 |
 | 기존 서버 `1` | 패드 3개 이상 | 0.30 | 2시점 356D | 3 | −1 | 학습 50%부터 −0.3 |
 | C안 `thumb_or_palm` | (엄지 또는 손바닥) + 검지~소지 중 하나 이상 | 0.30 | 2시점 356D | 3 | −1 | 학습 50%부터 −0.3 |
 | 이전 로컬 `0` | 현재 접촉 | 없음 | 1시점 255D | 0 | 0 | 학습 50%부터 −0.3 |
 
-표의 이동 비용은 감싸기 전 이동에 대한 `blocker_unwrapped_motion`이다. `thumb_reentry`에만 별도로 `rewards.blocker_reentry.weight=-7.5`가 적용된다. 중심이 Access region 경계에 도달한 뒤 안쪽 깊이가 증가한 스텝에 접촉 수와 무관하게 재진입 깊이 증가량과 Clearance 감소량으로 감점한다. 다시 밀어낼 때는 Base와 같은 진행 보상을 받는다.
+`thumb_record`에서는 `params/env.yaml`의 `mdp.wrap_progress_records`가 `true`다. [진행 기록](contact_manipulation_symmetric/mdp/rewards.py#L435)은 각 환경의 리셋 시점부터 시작한다.
+
+- Clearance는 최초 겹침 대비 개선율의 최고값을 0에서 시작하고, 그 값을 넘은 부분만 인정한다. 60% → 30% → 60% → 80%라면 마지막 이동에서 20%p만 새로 인정한다.
+- Relocation은 초기 빈 영역과 전면 통로 전체에 대해 Blocker 중심에서 가장 가까운 거리 하나를 기록한다. 단축한 거리만 `4 m/s × step_dt`로 나누고 최대 1로 제한한다. 한 구역에 도달해 거리가 0이 되면 다른 구역으로 옮겨도 이 항의 추가 보상은 없다.
+- 유효한 관측마다 기록을 갱신한다. 두 시점 모두 파지 조건을 만족한 구간에만 현재 접촉 패드 수를 곱해 지급한다. 재파지와 rollout 전환 시에는 기록을 유지한다. 배치가 리셋된 환경의 기록만 초기화한다.
+
+표의 이동 비용은 감싸기 전 이동에 대한 `blocker_unwrapped_motion`이다. `thumb_reentry`에만 [중심 재진입 비용](../../docs/reentry_20261224/README.md) `rewards.blocker_reentry.weight=-7.5`가 적용된다. 중심이 Access region 경계에 도달한 뒤 안쪽 깊이가 증가한 스텝에 접촉 수와 무관하게 재진입 깊이 증가량과 Clearance 감소량으로 감점한다. 다시 밀어낼 때는 Base와 같은 진행 보상을 받는다.
 
 기본값으로 학습하면 `params/env.yaml`에서 `robot_history_steps=2`, `mdp.wrap_progress_requires_thumb=true`, `mdp.wrap_progress_thumb_or_palm=false`, `time_penalty_start_fraction=0.5`이다. 90,000회 중 45,000회 완료 후부터 50 Hz에서 미성공 생존 스텝당 −0.006점이다. 유효 성공 유지 중과 실패 종료 스텝에는 면제한다. 실제 적용값은 TensorBoard의 `Curriculum/time_penalty`에서 확인한다. [시간 비용 조기 적용 실험](../../docs/training_comparison_20261223/time_penalty.md)은 `thumb_early`로 재현한다.
 
@@ -78,20 +85,22 @@ python src/contact_manipulation_symmetric/scripts/train.py --headless --num_envs
 ./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --headless --num_envs 2048 --seed 2886
 ```
 
-12월 23일 로컬 3패드 런 또는 12월 21일 서버 설정 `45063fe`를 재현할 때는 학습 명령 앞에 `CONTACT_MANIPULATION_SERVER_WRAP=1`을 붙인다. 기존 Base B안은 `CONTACT_MANIPULATION_SERVER_WRAP=thumb`, hg의 C안은 `CONTACT_MANIPULATION_SERVER_WRAP=thumb_or_palm`을 붙인다. 시드를 생략하면 무작위로 선택한다.
+12월 23일 로컬 3패드 런 또는 12월 21일 서버 설정 `45063fe`는 `WRAP_MODE = "1"`로 재현한다. 기존 Base B안은 `"thumb"`, hg의 C안은 `"thumb_or_palm"`을 선택한다. 시드를 생략하면 무작위로 선택한다.
 
-이전 로컬 기록 `2026-12-21_21-08-56`과 같은 관측, 보상, 환경 수와 시드로 학습하려면 다음 명령을 사용한다.
+이전 로컬 기록 `2026-12-21_21-08-56`과 같은 관측, 보상, 환경 수와 시드로 학습하려면 `WRAP_MODE = "0"`으로 설정한 뒤 다음 명령을 사용한다.
 
 ```bash
-CONTACT_MANIPULATION_SERVER_WRAP=0 ./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --headless --num_envs 2048 --seed 1439
+./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --headless --num_envs 2048 --seed 1439
 ```
 
 ## 리셋 인덱스 오류 진단
 
-학습 명령에 `env.reset_index_trace_from_step=5800`을 붙이면 이번 프로세스의 제어 스텝 5,800부터 [리셋 진단](contact_manipulation_symmetric/mdp/reset_diagnostics.py)을 켠다. 기본값 −1이면 끈다. 체크포인트에서 재개할 때 즉시 진단하려면 0을 지정한다. 학습 iteration과 별도로 세는 값이다.
+독립 배치에서 `robot_start_cuda_graph=False`이고 진단이 활성화되면 `reset_scene`에서도 단계별로 동기화한다. 배치 생성, 초기 자세 후보 생성, IK·FK 계산, 충돌 검사, 인덱스 계산, 후보 선택을 구분한다. 선택 전에 각 인덱스가 자기 환경의 후보 구간에 있는지 확인한다. 실패 시 런 폴더의 `robot_start_failure.json`에 마지막으로 동기화를 통과한 단계(`last_completed`), 실패 구간(`phase`), 확보한 환경 ID·시드와 후보 인덱스를 저장한다. `entry`에서 실패하면 해당 배치 생성 전부터 오류가 존재했을 수 있다. 단계별 동기화는 속도와 오류 재현에 영향을 줄 수 있다.
+
+학습 명령에 `env.reset_index_trace_from_step=5800`을 붙이면 이번 프로세스의 제어 스텝 5,800부터 [리셋 진단](contact_manipulation_symmetric/mdp/reset_diagnostics.py)을 켠다. 기본값 −1이면 끈다. 체크포인트에서 재개할 때 즉시 진단하려면 0을 지정한다. 아래 예시는 `WRAP_MODE = "0"`인 런이다. 학습 iteration과 별도로 세는 값이다.
 
 ```bash
-CONTACT_MANIPULATION_SERVER_WRAP=0 ./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py \
+./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py \
   --headless --num_envs 2048 --seed 9605 \
   --resume --load_run 2026-12-21_23-45-44 --checkpoint model_150.pt \
   env.reset_index_trace_from_step=0
@@ -115,7 +124,7 @@ Actor와 Critic 모두 장면 154D와 현재·직전 로봇 관측 101D씩을 �
 
 - 각 손끝은 로봇 Base 기준 `(x, y, z, qx, qy, qz, qw)`다. 위치는 접촉 보상과 같은 손끝 패드 표면 대표점(m), 회전은 해당 패드 링크의 방향이다. `qw`가 음수면 부호를 뒤집는다. 기존 EEF와 OBB의 쿼터니언은 WXYZ를 유지한다.
 - 손끝은 `env.scene_frame=eef`여도 Base 기준이다. 정책 주기 20 ms마다 새 측정값을 넣는다. 리셋한 환경은 초기 자세를 관측하고 직전 명령은 0으로 둔다.
-- 이전 로컬 255D 실험을 재개하려면 명령 앞에 `CONTACT_MANIPULATION_SERVER_WRAP=0`을 붙인다. 손끝을 추가하기 전의 두 스텝 모델은 `env.robot_history_steps=2 env.observe_fingertip_poses=False`를 사용한다. 다른 설정도 저장 당시와 맞춘다. 관측 크기를 바꿀 때는 새 학습을 시작한다. 두 재생 스크립트는 저장된 관측 크기를 자동으로 복원한다.
+- 이전 로컬 255D 실험을 재개하려면 `WRAP_MODE = "0"`으로 설정한다. 손끝을 추가하기 전의 두 스텝 모델은 `env.robot_history_steps=2 env.observe_fingertip_poses=False`를 사용한다. 다른 설정도 저장 당시와 맞춘다. 관측 크기를 바꿀 때는 새 학습을 시작한다. 두 재생 스크립트는 저장된 관측 크기를 자동으로 복원한다.
 
 ## 장면 좌표계 실험 A (2026-12-21)
 
@@ -143,7 +152,7 @@ Contact hold(3)는 Blocker에 새로 닿은 패드당 0.5점, 직전 제어 시�
 감싸기 조건을 사용하는 모드는 직전과 현재 제어 시점 모두에서 가중치 적용 전 Enclosure가 0.30 이상이고 다음 접촉 조건을 만족한 구간에만 같은 계산을 적용한다.
 
 - 기존 서버 `1`은 Blocker에 직접 닿은 패드가 3개 이상이어야 한다.
-- B안 `thumb`, 로컬 기본 `thumb_reentry`, 시간 비용 조기 적용 `thumb_early`는 엄지 패드 4개 중 하나 이상과 검지~소지 패드 12개 중 하나 이상이 같은 시점에 Blocker에 직접 닿아야 한다. 엄지와 검지 두 패드만으로도 통과한다. 손바닥은 어느 손가락도 대신할 수 없지만 통과 후 보상 배율에는 포함된다.
+- B안 `thumb`, 로컬 기본 `thumb_record`, 재진입 감점 `thumb_reentry`, 시간 비용 조기 적용 `thumb_early`는 엄지 패드 4개 중 하나 이상과 검지~소지 패드 12개 중 하나 이상이 같은 시점에 Blocker에 직접 닿아야 한다. 엄지와 검지 두 패드만으로도 통과한다. 손바닥은 어느 손가락도 대신할 수 없지만 통과 후 보상 배율에는 포함된다.
 - C안 `thumb_or_palm`은 B안의 엄지 접촉을 손바닥 접촉으로 대체할 수 있다. 직전 시점에 엄지와 검지, 현재 시점에 손바닥과 중지가 닿아도 통과한다. 손바닥과 엄지만 닿거나 검지~소지만 닿으면 통과하지 못한다.
 
 두 시점의 패드 조합은 달라도 된다. 한 시점이라도 조건을 놓치면 해당 구간의 진행 보상은 0이다. 다시 조건을 만족하면 그 시점부터 다음 시점까지의 개선량을 평가한다.
@@ -273,12 +282,12 @@ CPU 작업자는 기본 최대 8개이며, 사용 가능한 논리 CPU 수의 �
 환경마다 학습 물체 10종을 4개씩 총 40개 준비하며 정책의 물체 관측은 최대 10개로 유지한다.
 Target과 같은 종류는 중복 배치하지 않으므로 14개 이상 놓을 때는 최소 5종이 필요하다.
 YCB 네 종류의 접촉 오프셋은 5 mm다. 나머지 물체의 접촉 오프셋과 모든 물체의 rest offset은 USD를 따른다.
-기존 50개 풀을 사용하려면 실행 명령 앞에 `CONTACT_MANIPULATION_POOL_COPIES=5`를,
-YCB 원본 오프셋을 사용하려면 `CONTACT_MANIPULATION_YCB_CONTACT_MM=usd`를 붙인다.
-학습, 재개, 재생 시 같은 변수를 사용한다. [설정별 측정 결과](../../docs/independent_resets_20261215/contacts/README.md)
+[object_pool.py](contact_manipulation_symmetric/config/object_pool.py#L7)에서 `MAX_ACTIVE_OBJECTS = 15`, `OBJECT_COPIES_PER_ASSET = 4`, `YCB_CONTACT_OFFSET_M = 0.005`로 설정한다. 단위는 m다.
+기존 50개 풀은 `OBJECT_COPIES_PER_ASSET = 5`, YCB 원본 오프셋은 `YCB_CONTACT_OFFSET_M = None`으로 선택한다.
+학습, 재개, 재생 시 같은 값을 사용한다. [설정별 측정 결과](../../docs/independent_resets_20261215/contacts/README.md)
 
 기존 15–25개 배치와 80개 물체 풀을 재현하려면 당시의 배치 모드를 선택하고
-실행 명령 앞에 `CONTACT_MANIPULATION_NUM_OBJECTS=25`를 붙인다. 대기 물체를 키네마틱으로
+`MAX_ACTIVE_OBJECTS = 25`와 `OBJECT_COPIES_PER_ASSET = 8`을 함께 설정한다. 대기 물체를 키네마틱으로
 전환했던 실험이라면 명령 끝에 `env.independent_scene_resets=false env.dynamic_parking=false`도 붙인다.
 
 ```bash
@@ -438,7 +447,7 @@ Asset과 Isaac Lab checkout은 저장소의 공통 경로를 사용하고, 초�
 | PPO | rollout36, epochs8, minibatches4, γ=.95, λ=.95 |
 | LR / KL / entropy | 1e-3 adaptive / .02 / .01 |
 | 학습 길이 / 저장 | 최대90,000 iteration / 50 iteration |
-| 실행 경로 | 모델 compile=True, transition/support/robot-start CUDA graph=True |
+| 실행 경로 | 모델 compile=True, transition/support/robot-start CUDA Graph=False |
 | Time curriculum | 학습 budget의50%에서 weight0→−.3 |
 | Terminal / Arm 과속 종료 | 성공+10·실패 비용0 / Arm6의abs(qdot)>1rad/s |
 
@@ -498,7 +507,9 @@ control dt를 한 번 곱한다. Distance는 기존 현재 거리 평가를 유�
 Action 출력은 Sensor-frame wrench6 + Hand6의12D를 유지한다.
 Force10N/Torque1N·m scale, 센서 범위 clipping과 sensor→COM 원점 보정,
 Hand scale.5·native joint-limit mapping, 적용 action 이력·action-rate를 그대로 사용한다.
-Transition/support/robot-start의 진단용 CUDA graph 스위치도 원본과 동일하게 제공한다.
+Xid 32 진단을 위해 상태 전이, 물체 지지 판정, 로봇 초기화의 CUDA Graph는 기본으로 껐다.
+기존 실행 경로로 비교할 때는 학습 명령 끝에
+`env.transition_cuda_graph=true env.support_cuda_graph=true env.robot_start_cuda_graph=true`를 추가한다.
 
 GUI play의 **Debug Visualization**에서 `Access region (yellow)`와
 `Relocation regions (purple)`를 각각 켜고 끌 수 있다(기본 OFF).

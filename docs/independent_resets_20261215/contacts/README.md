@@ -8,11 +8,9 @@
 
 아래 비교가 끝난 뒤 학습 기본값을 **환경당 40개, YCB 5 mm, Mustard 32개 볼록체**로 바꾸고 Mustard만 1.7080402 mm 높여 놓았다. 이 문서의 성능과 지지면 측정은 높이 보정 전 기록이다. 현재 기본값으로 실행할 때는 별도 환경 변수가 필요 없다.
 
-기존 50개 풀과 USD 원본 오프셋을 비교하려면 아래 두 변수를 지정한다. 변수는 독립적으로 사용할 수 있고 스폰 높이 보정은 유지된다. 재개와 재생에도 같은 환경 변수를 사용한다.
+기존 50개 풀과 USD 원본 오프셋을 비교하려면 [object_pool.py](../../../src/contact_manipulation_symmetric/contact_manipulation_symmetric/config/object_pool.py#L7)에서 `OBJECT_COPIES_PER_ASSET = 5`, `YCB_CONTACT_OFFSET_M = None`으로 설정한다. 두 값은 독립적으로 바꿀 수 있고 스폰 높이 보정은 유지된다. 재개와 재생에도 같은 값을 사용한다.
 
 ```bash
-CONTACT_MANIPULATION_POOL_COPIES=5 \
-CONTACT_MANIPULATION_YCB_CONTACT_MM=usd \
 ./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --num_envs 1024 --headless
 ```
 
@@ -97,7 +95,6 @@ CONTACT_MANIPULATION_YCB_CONTACT_MM=usd \
 저장소 최상위에서 Isaac Lab 환경을 활성화하고 실행한다. 실험 전용 파일 덮어쓰기를 막기 위해 출력 대상은 비어 있어야 한다. 원본 오프셋은 `outputs/contact_manipulation/object_collision_audit_20261014/assets.json`과 로컬 USD를 대조했다. 아래 측정은 별도 프로세스에서 순차 실행한다. 현재 코드로 다시 측정하면 풀 속도와 선반 유격 시험에 Mustard의 높이 보정이 포함된다. 기존 1 mm 유격과 보정 후의 차이는 [후속 시험](../ppo2048/README.md)에 기록했다.
 
 ```bash
-unset CONTACT_MANIPULATION_POOL_COPIES CONTACT_MANIPULATION_YCB_CONTACT_MM CONTACT_MANIPULATION_NUM_OBJECTS
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
 tests=src/contact_manipulation_symmetric/tests
 out=outputs/mustard_20261215
