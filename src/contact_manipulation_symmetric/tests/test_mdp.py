@@ -3963,6 +3963,18 @@ class TensorboardSensorMonitorTests(unittest.TestCase):
                                    if overrange is None else overrange),
         )
 
+    def test_arm_speed_logging_without_velocity_termination(self):
+        env, _, writer = self.fixture()
+        env.termination_manager.active_terms.clear()
+        monitor = task.TensorboardSensorMonitor(env, 1, arm_velocity_limit=1.0)
+        velocities = torch.ones(2, 12)
+        velocities[0, 5] = -1.01
+        velocities[1, 6] = 2.0  # Hand joints do not count towards the arm limit.
+        monitor.record(self.measurement(velocities, torch.zeros(2, 6), torch.zeros(2, 6)))
+        monitor.write(writer, 0)
+        self.assertEqual(writer.values['JointVelocity/ArmOverLimitFraction'][0], .5)
+        self.assertEqual(env.termination_manager.active_terms, [])
+
     def test_signed_physical_units_distinguish_measured_and_compensated_wrench(self):
         _, monitor, writer = self.fixture()
         velocity = torch.tensor([[-3., 4., 0., 1., 0., -2., .5, -.5, 1., -1., 0., 2.],

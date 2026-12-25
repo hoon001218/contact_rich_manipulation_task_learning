@@ -1,18 +1,41 @@
-"""Check preview isolation and pre-reset telemetry without importing Isaac Sim."""
-import importlib.util
+"""Check training and preview physics overrides without importing Isaac Sim."""
 from pathlib import Path
+import sys
 from types import SimpleNamespace as Record
 import unittest
 
 import torch
 
-path = Path(__file__).resolve().parents[1] / "contact_manipulation_symmetric/armature_preview.py"
-spec = importlib.util.spec_from_file_location("armature_preview", path)
-preview = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(preview)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from contact_manipulation_symmetric import armature, armature_preview as preview
 
 
 class ArmaturePreviewTest(unittest.TestCase):
+    def test_training_override_preserves_all_other_environment_settings(self):
+        from test_experiment_configs import freeze, load_configs
+
+        env_type, _, _, _ = load_configs()
+        cfg = env_type()
+        before = freeze(cfg)
+        self.assertEqual(armature.configure_armature(cfg), 1.)
+        self.assertEqual(freeze(env_type()), before)
+        before["scene"]["robot"]["actuators"]["arm"]["armature"] = armature.ARMATURE
+        before["terminations"]["hand_velocity"] = None
+        self.assertEqual(freeze(cfg), before)
+        self.assertIsNot(cfg.scene.robot.actuators["arm"].armature, armature.ARMATURE)
+
+    def test_runtime_check_covers_other_environments_and_velocity_termination(self):
+        values = torch.tensor([list(armature.ARMATURE.values())] * 2)
+        robot = Record(find_joints=lambda names, **kwargs: (list(range(6)), names),
+                       root_physx_view=Record(get_dof_armatures=lambda: values))
+        env = Record(scene={"robot": robot}, termination_manager=Record(active_terms=["hand_velocity"]))
+        with self.assertRaisesRegex(RuntimeError, "termination is still active"):
+            armature.verify_armature(env)
+        env.termination_manager.active_terms.clear()
+        values[1, 2] = 0.
+        with self.assertRaisesRegex(RuntimeError, "mismatch in env 1"):
+            armature.verify_armature(env)
+
     def test_only_arm_and_velocity_termination_are_overridden(self):
         joints = list(preview.ARMATURE)
         actuators = {"arm": Record(armature=None), "hand": Record(armature=0.0001)}

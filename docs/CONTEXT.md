@@ -10,6 +10,14 @@
 이다. 해당 페이지의 연구 기준일은 2026-10-08이며, 2026-10-09에 다시 확인했다.
 이 문서는 그 맥락과 이후 이 저장소에서의 개발을 통합한다.
 
+## 2026-12-24 · `--armature` 비교 학습과 재생
+
+[`train.py`, `play.py`, `play_multiview.py`의 실행 방법](../src/contact_manipulation_symmetric/README.md#ur5e-armature-비교-학습)을 추가했다. 기본은 팔 armature 0과 1 rad/s 초과 종료다. `--armature`를 붙이면 [6축 추가 관성](../src/contact_manipulation_symmetric/contact_manipulation_symmetric/armature.py)을 적용하고 `hand_velocity` 종료만 해제한다. 체크포인트 재개와 재생에도 같은 옵션을 사용한다. GUI 모니터는 기존 `--armature_preview`로 연다. 실행 시작 시 모든 환경의 팔 관성값과 활성 종료 목록을 검사한다. `JointVelocity/ArmOverLimitFraction`은 종료를 꺼도 기존 임계값을 기준으로 기록한다.
+
+로컬 USD, 시드 2886, 환경 16개에서 두 조건을 각각 PPO 1회씩 실행했다. 테스트 실행에서만 Actor와 Critic의 컴파일을 껐다. 두 실행의 저장 YAML은 로그 경로와 실험명 외에 팔 관성과 `hand_velocity` 종료만 달랐다. 엄지 필수 조건, 재진입 비용 −7.5, 손가락 관성 0.0001과 PPO 설정은 동일했다. 첫 36스텝의 팔 과속 비율은 기본 94.79%, 옵션 적용 6.25%였다. 종료에 따른 리셋과 후속 상태가 달라져 관성만의 효과나 장기 학습 성능을 판단할 수 없다.
+
+관련 테스트 235개 통과. 두 조건 모두 체크포인트 저장을 확인했다. 추가 관성 체크포인트를 일반 재생 4개 환경 30스텝과 멀티뷰 3스텝으로 확인했다. 멀티뷰 MP4 5개에 각각 3프레임이 담겼고 HDF5의 종료 항목과 메타데이터에도 비활성화한 과속 종료가 없었다.
+
 ## 2026-12-24 · Base B안에 Blocker 중심 재진입 비용 추가
 
 현재 기본 모드 [`thumb_reentry`](reentry_20261224/README.md)에서 `blocker_reentry`의 가중치는 **−7.5**다. Blocker 중심이 Access region 경계에 닿거나 넘어간 후 안쪽 깊이가 증가할 때 깊이 증가량과 Clearance 감소량으로 감점한다. 직전 접촉 수를 저장하는 버퍼를 제거했다. 같은 움직임이면 손을 놓아도 감점이 동일하다. 양의 진행 보상은 계속 Base B안의 엄지 접촉 조건과 패드 수 배율을 사용한다.

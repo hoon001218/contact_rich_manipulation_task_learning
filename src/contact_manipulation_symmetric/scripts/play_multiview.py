@@ -25,6 +25,8 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--task", default="Isaac-Contact-Manipulation-Symmetric-UR5e-v0")
 parser.add_argument("--agent", default="rsl_rl_cfg_entry_point")
 parser.add_argument("--local_asset", action="store_true", help="Load scene assets from the repository's USD directory.")
+parser.add_argument("--armature", action="store_true",
+                    help="Record with added UR5e armature and no hand_velocity termination.")
 parser.add_argument("--seed", type=int, default=None)
 parser.add_argument("--start-scene", type=int, help="First zero-based shared layout index to record for the seed.")
 length = parser.add_mutually_exclusive_group()
@@ -65,6 +67,7 @@ from isaaclab_tasks.utils import get_checkpoint_path
 from isaaclab_tasks.utils.hydra import hydra_task_config
 
 import contact_manipulation_symmetric  # Register the task after AppLauncher.
+from contact_manipulation_symmetric.armature import configure_armature, verify_armature
 from contact_manipulation_symmetric.config.ur5e.agents.ppo import load_checkpoint, prepare_inference_checkpoint
 from contact_manipulation_symmetric.mdp.curriculums import prepare_playback_layout
 from multiview_cameras import MultiViewCameras
@@ -158,6 +161,8 @@ def main(env_cfg, agent_cfg):
         raise FileNotFoundError(f"Checkpoint not found: {checkpoint}")
     saved_checkpoint = prepare_inference_checkpoint(agent_cfg, checkpoint, env_cfg=env_cfg)
     prepare_playback_layout(env_cfg, agent_cfg, saved_checkpoint)
+    if args_cli.armature:
+        configure_armature(env_cfg)
     print(f"[INFO] Scene frame: {env_cfg.scene_frame}, fingertip poses: {env_cfg.observe_fingertip_poses}, "
           f"robot samples: {env_cfg.robot_history_steps}, "
           f"layout: {env_cfg.scene_layout_mode}, warm-up: {env_cfg.layout_warmup}, "
@@ -207,6 +212,8 @@ def main(env_cfg, agent_cfg):
     env_cfg.recorders.capture.callback = capture_transition
     env = gym.make(args_cli.task, cfg=env_cfg)
     try:
+        if args_cli.armature:
+            verify_armature(env.unwrapped)
         env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
         runner = OnPolicyRunner(env, agent_cfg.to_dict(), log_dir=None, device=agent_cfg.device)
         load_checkpoint(runner, checkpoint, inference=True, checkpoint=saved_checkpoint)
@@ -223,6 +230,7 @@ def main(env_cfg, agent_cfg):
 
         metadata = {
             "checkpoint": str(checkpoint), "iteration": runner.current_learning_iteration,
+            "armature": env_cfg.scene.robot.actuators["arm"].armature,
             "scene_frame": env_cfg.scene_frame,
             "observe_fingertip_poses": env_cfg.observe_fingertip_poses,
             "robot_history_steps": env_cfg.robot_history_steps,

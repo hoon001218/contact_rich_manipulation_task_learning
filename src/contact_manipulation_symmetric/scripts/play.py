@@ -33,6 +33,8 @@ parser.add_argument("--seed", type=int, default=-1)
 parser.add_argument("--max_steps", type=int, default=None, help="Exit after this many control steps; otherwise play until closed.")
 parser.add_argument("--real-time", action="store_true", help="Pace playback to simulation time when possible.")
 preview = parser.add_mutually_exclusive_group()
+preview.add_argument("--armature", action="store_true",
+                     help="Play the checkpoint with added UR5e armature and no hand_velocity termination.")
 preview.add_argument("--armature_preview", dest="armature_preview", action="store_const", const="proposed",
                      help="Monitor UR5e speeds with added armature and no speed termination. "
                           "Without --checkpoint or --load_run, sample a fresh policy without training.")
@@ -62,6 +64,7 @@ from isaaclab_tasks.utils import get_checkpoint_path
 from isaaclab_tasks.utils.hydra import hydra_task_config
 
 import contact_manipulation_symmetric  # Register the local task after AppLauncher.
+from contact_manipulation_symmetric.armature import configure_armature, verify_armature
 from contact_manipulation_symmetric.config.ur5e.agents.ppo import load_checkpoint, prepare_inference_checkpoint
 from contact_manipulation_symmetric.mdp.curriculums import prepare_playback_layout
 
@@ -110,7 +113,9 @@ def main(env_cfg, agent_cfg):
         print(f"[INFO] Loading model checkpoint from: {checkpoint}", flush=True)
         env_cfg.log_dir = str(checkpoint.parent)
     monitor = None
-    if args_cli.armature_preview:
+    if args_cli.armature:
+        configure_armature(env_cfg)
+    elif args_cli.armature_preview:
         from contact_manipulation_symmetric.armature_preview import JointVelocityMonitor, configure_preview
         use_armature = args_cli.armature_preview == "proposed"
         threshold = configure_preview(env_cfg, agent_cfg, use_armature=use_armature)
@@ -121,6 +126,8 @@ def main(env_cfg, agent_cfg):
 
     env = gym.make(args_cli.task, cfg=env_cfg, render_mode="rgb_array" if args_cli.video else None)
     try:
+        if args_cli.armature:
+            verify_armature(env.unwrapped)
         if args_cli.video:
             env = gym.wrappers.RecordVideo(
                 env, video_folder=str(checkpoint.parent / "videos/play") if checkpoint else "videos/armature_preview",

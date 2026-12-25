@@ -175,7 +175,7 @@ class TensorboardSensorMonitor:
     No episode counters or reward-manager dt normalization enter these stats.
     """
 
-    def __init__(self, env, num_steps):
+    def __init__(self, env, num_steps, *, arm_velocity_limit=None):
         if isinstance(num_steps, bool) or not isinstance(num_steps, int) or num_steps <= 0:
             raise ValueError("Sensor monitoring requires a positive rollout length.")
         state = env._contact_mdp
@@ -195,7 +195,8 @@ class TensorboardSensorMonitor:
         if len(wrench_scale) != 6 or any(not math.isfinite(value) or value <= 0 for value in wrench_scale):
             raise ValueError("Action monitoring requires six finite positive wrench scales.")
         self.num_steps, self.num_envs, self.count = num_steps, env.num_envs, 0
-        self.arm_velocity_limit = None
+        # Keep the comparison threshold for telemetry when --armature removes the termination.
+        self.arm_velocity_limit = arm_velocity_limit
         manager = getattr(env, "termination_manager", None)
         if manager is not None and "hand_velocity" in manager.active_terms:
             limit = manager.get_term_cfg("hand_velocity").params.get("max_velocity")

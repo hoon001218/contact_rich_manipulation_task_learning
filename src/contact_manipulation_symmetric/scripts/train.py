@@ -30,6 +30,8 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--task", default="Isaac-Contact-Manipulation-Symmetric-UR5e-v0")
 parser.add_argument("--agent", default="rsl_rl_cfg_entry_point")
 parser.add_argument("--local_asset", action="store_true", help="Load scene assets from the repository's USD directory.")
+parser.add_argument("--armature", action="store_true",
+                    help="Apply the six UR5e armature values and disable hand_velocity termination.")
 parser.add_argument("--num_envs", type=int, default=None)
 parser.add_argument("--seed", type=int, default=-1)
 parser.add_argument("--max_iterations", type=int, default=None)
@@ -64,6 +66,7 @@ from isaaclab_tasks.utils import get_checkpoint_path
 from isaaclab_tasks.utils.hydra import hydra_task_config
 
 import contact_manipulation_symmetric  # Register the local task after AppLauncher.
+from contact_manipulation_symmetric.armature import configure_armature, verify_armature
 from contact_manipulation_symmetric.config.ur5e.agents.ppo import load_checkpoint, validate_resume_spaces
 from contact_manipulation_symmetric.mdp.curriculums import (
     object_count_range, prepare_scene_layout, scene_object_count_curriculum,
@@ -188,6 +191,7 @@ def prepare_scene_object_curriculum(env_cfg, agent_cfg, *, completed_iterations=
 @hydra_task_config(args_cli.task, args_cli.agent)
 def main(env_cfg, agent_cfg):
     """Configure, create, wrap, and train with the standard managers and runner."""
+    monitor_limit = configure_armature(env_cfg) if args_cli.armature else None
     if args_cli.local_asset:
         from contact_manipulation_symmetric.config.ur5e.scene import use_local_assets
         use_local_assets(env_cfg.scene)
@@ -242,6 +246,8 @@ def main(env_cfg, agent_cfg):
     env = gym.make(args_cli.task, cfg=env_cfg, render_mode="rgb_array" if args_cli.video else None)
     runner = None
     try:
+        if args_cli.armature:
+            verify_armature(env.unwrapped)
         if args_cli.video:
             env = gym.wrappers.RecordVideo(
                 env, video_folder=str(log_dir / "videos/train"),
@@ -262,7 +268,8 @@ def main(env_cfg, agent_cfg):
             env, env_cfg, completed_iterations=completed, num_steps_per_env=agent_cfg.num_steps_per_env,
         )
         if env_cfg.tensorboard_sensor_monitor and not runner.logger.disable_logs:
-            monitor = TensorboardSensorMonitor(env.unwrapped, agent_cfg.num_steps_per_env)
+            monitor = TensorboardSensorMonitor(env.unwrapped, agent_cfg.num_steps_per_env,
+                                               arm_velocity_limit=monitor_limit)
             env.unwrapped._tensorboard_sensor_monitor = monitor
             runner.logger = SensorMonitoringLogger(runner.logger, monitor)
         if time_penalty_start_iteration is not None:

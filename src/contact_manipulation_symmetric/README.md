@@ -16,6 +16,28 @@
 스냅샷 파일이 빠지면 누락된 경로를 출력하고 중단한다. 손은 기존처럼 저장소의 URDF에서 생성한다.
 보상·관측 전환용 `CONTACT_MANIPULATION_SERVER_WRAP`은 이 옵션과 독립적이다.
 
+## UR5e armature 비교 학습
+
+평소 명령에 `--armature`를 추가하면 [UR5e 6축의 실험용 추가 관성](contact_manipulation_symmetric/armature.py)을 적용하고 `hand_velocity` 종료를 해제한다. 동일한 시드로 두 조건을 비교하려면 아래 명령을 각각 실행한다.
+
+```bash
+# 기본 조건
+python src/contact_manipulation_symmetric/scripts/train.py --headless --num_envs 2048 --seed 2886
+
+# 추가 관성을 적용하고 과속 종료를 해제하는 조건
+python src/contact_manipulation_symmetric/scripts/train.py --headless --num_envs 2048 --seed 2886 --armature
+```
+
+| 설정 | 기본 | `--armature` |
+|---|---|---|
+| 팔 6축 armature (kg·m², shoulder pan부터 wrist 3 순서) | 모두 0 | 1.73119, 1.53147, 1.86773, 0.21349, 0.20968, 0.21081 |
+| 팔 관절 속도 1 rad/s 초과 | 에피소드 종료 | 초과 비율만 기록 |
+| 손가락 armature | 0.0001 | 0.0001 |
+
+기본 보상 모드는 두 조건 모두 `thumb_reentry`다. 엄지 접촉 조건, 재진입 가중치 −7.5, 관절 속도 페널티, 다른 종료 조건과 PPO 설정은 동일하다. 시뮬레이터 관절 속도 제한도 유지한다. `--armature` 사용 시 시작 로그의 `[ARM]`에 실제 PhysX 값과 활성 종료 항목이 출력된다. TensorBoard에서 `JointVelocity/ArmOverLimitFraction`은 유효한 제어 스텝 중 팔 6축 하나 이상이 기준 속도를 넘은 비율이다.
+
+체크포인트가 이 옵션을 복원하지 않으므로 추가 관성을 사용한 학습의 **재개와 재생에도 `--armature`를 붙인다**. `play.py`와 `play_multiview.py` 모두 지원한다. 속도 모니터를 보려면 `play.py`에서 `--armature` 대신 아래의 `--armature_preview`를 선택한다.
+
 ## UR5e armature와 관절 속도 미리보기
 
 저장소 루트에서 아래 두 명령 중 하나로 속도 모니터를 연다. 체크포인트를 생략하면 새로 초기화한 Actor의 Gaussian 분포에서 매 스텝 행동을 뽑는다. 초기 배치 분포를 유지하며 PPO 업데이트는 하지 않는다.
@@ -30,7 +52,7 @@
 
 저장된 정책은 같은 명령에 `--checkpoint 경로/model_17600.pt`를 추가한다. 이 경우 기존 play와 같이 평균 행동을 사용하고 저장된 iteration의 배치 단계를 적용한다. 기본 armature로 학습한 정책은 변경한 물리 조건에서 다르게 움직일 수 있다.
 
-- 두 미리보기 모두 `hand_velocity` 종료만 해제한다. 시간 만료, 물체 낙하·기울기, 선반 및 Target 변위 종료와 손가락 관성은 유지한다. 두 옵션을 모두 생략하면 일반 재생 설정을 사용한다.
+- 두 미리보기 모두 `hand_velocity` 종료만 해제한다. 시간 만료, 물체 낙하·기울기, 선반 및 Target 변위 종료와 손가락 관성은 유지한다. 관성 관련 옵션을 모두 생략하면 기본 물리 설정을 사용한다.
 - `--zero_armature_preview`는 팔 6축의 추가 관성을 0으로 지정하고 [Armature OFF](../../docs/armature_20261224/velocity_monitor_zero.png)를 표시한다. `--armature_preview`는 [실험용 관성](../../docs/armature_20261224/README.md)을 적용하고 [Armature ON](../../docs/armature_20261224/velocity_monitor.png)을 표시한다.
 - 왼쪽 패널은 제어 주기마다 초기 선택 환경의 실제 각속도를 rad/s로 표시한다. 그래프는 최근 2초, 노란 선은 ±1 rad/s, 오른쪽 열은 현재 에피소드의 관절별 절대 최고 속도다. 기준 초과 수치는 빨간색이다. 아래의 초과 스텝 수는 재생 시작부터 누적한다.
 - `Pause`로 정지하고 `Step`으로 한 제어 스텝씩 진행한다. `Resume`으로 다시 재생한다. `Speed`는 1배, 0.5배, 0.25배 순으로 바뀌며 물리 시간 간격은 유지한다.
