@@ -356,14 +356,18 @@ def _progress_contact_factor(env, threshold):
 
 
 def _wrap_state(env):
+    """Return the shared grasp state even when the time cost is disabled."""
+    from .events import get_task_state
+
+    return _update_wrap_state(env, get_task_state(env))
+
+
+def _update_wrap_state(env, state):
     """Compute the motion and progress gates once for each control interval.
 
     Any wrap term may run first or alone. A gap in evaluation breaks
     continuity. A partial reset clears only the affected rows in TaskState.
     """
-    from .events import get_task_state
-
-    state = get_task_state(env)
     step = state.last_step
     if state.wrap_step != step:
         cfg = state.cfg
@@ -385,6 +389,9 @@ def _wrap_state(env):
             state.wrap_active.copy_(state.wrap_qualified & motion_qualified)
             progress_active = state.progress_wrap_qualified & progress_qualified
             state.wrap_factor.copy_(torch.where(progress_active, credit, 0.0))
+            # Use the t-1 and t grasp gate even if there is no new progress
+            # record to pay. Staying outside preserves the waiver after release.
+            state.time_waived.logical_or_(state.blocker_exited_this_step & progress_active)
         else:
             state.wrap_active.zero_()
             state.wrap_factor.zero_()
@@ -947,9 +954,9 @@ def singularity_margin(jacobian, *, characteristic_length=0.25):
 
 
 def time_penalty(env):
-    """Native alive cost, waived only while the current valid success persists."""
+    """Waive the native alive cost while a grasp-qualified exit stays clear."""
     from isaaclab.envs.mdp.rewards import is_alive
     from .events import get_task_state
 
     state = get_task_state(env)
-    return is_alive(env) * (~state.success)
+    return is_alive(env) * (~state.time_waived)

@@ -13,7 +13,13 @@
 | 5 | GNN + Attention | 사용 | 제외 | 처음부터 −0.05 |
 | 6 | GNN + Attention | 제외 | 제외 | 처음부터 −0.05 |
 
-1번은 12월 25일 Base 8,700회 런에서 손목 3축의 속도 상한을 6.28에서 3.14 rad/s로 낮춘 조건이다. 기본 90,000회 학습에서 시간 비용은 45,000회 완료 후 적용한다. 모든 번호에서 UR5e 6축 상한은 3.14 rad/s이고 추가 관성을 사용하며 팔 과속 종료를 끈다. 엄지 접촉과 Enclosure 조건, 기록 갱신 보상, PPO와 배치 규칙은 공통이다. 시드를 생략하면 무작위로 시작한다.
+1번은 12월 25일 Base 8,700회 런을 바탕으로 손목 3축의 속도 상한을 6.28에서 3.14 rad/s로 낮췄다. 기본 90,000회 학습에서 시간 비용은 45,000회 완료 후 적용한다. 모든 번호에서 UR5e 6축 상한은 3.14 rad/s이고 추가 관성을 사용하며 팔 과속 종료를 끈다. 엄지 접촉과 Enclosure를 요구하는 진행 보상, 기록 갱신 방식, PPO와 배치 규칙은 공통이다. 시드를 생략하면 무작위로 시작한다.
+
+**시간 비용 면제 기준**은 1~6번 모두 같다. Blocker의 XY 투영 OBB와 Access region의 겹침 면적이 양수에서 0으로 바뀐 시점에 Clearance·Relocation의 파지 조건을 적용한다. 이탈 직전과 이탈 순간에 각각 엄지 패드와 다른 손가락 패드가 하나 이상씩 Blocker에 접촉하고 Enclosure가 0.30 이상이어야 한다. 기본 접촉력 기준은 0.01 N 초과다. 두 시점 사이에 접촉 패드가 바뀌어도 된다. 그보다 앞선 접촉 이력과 진행 보상의 실제 지급 여부는 검사하지 않는다.
+
+- 이탈한 순간부터 손을 놓아도 겹침이 0인 동안 면제를 유지한다. 이탈 후 처음 접촉하면 자격을 얻지 못한다.
+- 겹침이 다시 양수가 되면 그 스텝부터 면제가 해제된다. 이후 파지 조건을 갖춰 다시 완전히 이탈하면 재획득할 수 있다. 에피소드 리셋 시 해당 환경의 파지 기록과 자격을 지운다.
+- 면제에는 선반 지지, Target 보호, 내부 성공, 실패 여부를 요구하지 않는다. 종료와 성공 통계는 기존 판정을 사용한다. 실패 종료 스텝에는 Isaac Lab의 `is_alive`가 0이다. 타임아웃만 발생한 스텝에는 일반 면제 기준을 적용한다.
 
 ```bash
 ./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --headless --num_envs 2048 --setup 1
@@ -107,7 +113,7 @@ python src/contact_manipulation_symmetric/scripts/train.py --headless --num_envs
 
 표의 이동 비용은 감싸기 전 이동에 대한 `blocker_unwrapped_motion`이다. `thumb_reentry`에만 [중심 재진입 비용](../../docs/reentry_20261224/README.md) `rewards.blocker_reentry.weight=-7.5`가 적용된다. 중심이 Access region 경계에 도달한 뒤 안쪽 깊이가 증가한 스텝에 접촉 수와 무관하게 재진입 깊이 증가량과 Clearance 감소량으로 감점한다. 다시 밀어낼 때는 Base와 같은 진행 보상을 받는다.
 
-로컬 기본값은 `time_penalty_start_fraction=0.0`이다. 첫 스텝부터 학습 끝까지 50 Hz에서 미성공 생존 스텝당 −0.001점이다. `thumb_record`는 90,000회 중 45,000회 완료 후부터 스텝당 −0.006점이다. 공통으로 유효 성공 유지 중과 실패 종료 스텝에는 면제한다. 실제 적용값은 TensorBoard의 `Curriculum/time_penalty`에서 확인한다. 기존 [시간 비용 조기 적용 실험](../../docs/training_comparison_20261223/time_penalty.md)의 `thumb_early`는 매 스텝 개선량을 사용한다.
+로컬 기본값은 `time_penalty_start_fraction=0.0`이다. 50 Hz에서 [면제 기준](#실험-번호로-학습과-재생)을 충족하지 않은 생존 스텝당 첫 스텝부터 −0.001점이다. `thumb_record`는 90,000회 중 45,000회 완료 후부터 스텝당 −0.006점이다. 실제 적용값은 TensorBoard의 `Curriculum/time_penalty`에서 확인한다. 기존 [시간 비용 조기 적용 실험](../../docs/training_comparison_20261223/time_penalty.md)의 `thumb_early`는 매 스텝 개선량을 사용한다.
 
 ```bash
 ./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --headless --num_envs 2048

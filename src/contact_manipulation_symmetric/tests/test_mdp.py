@@ -1386,7 +1386,7 @@ class RewardTests(unittest.TestCase):
 
     def test_dense_terms_scale_with_dt_without_terminal_payments(self):
         state = SimpleNamespace(clearance_quality=torch.tensor([.3, -.3, .5]),
-                                success=torch.tensor([True, False, False]))
+                                time_waived=torch.tensor([True, False, False]))
         env = SimpleNamespace(termination_manager=SimpleNamespace(terminated=torch.tensor([False, False, True])))
         with native_motion_rewards(), patch.object(task, 'get_task_state', return_value=state):
             for dt in (.01, .02, .1):
@@ -1457,9 +1457,9 @@ class RewardTests(unittest.TestCase):
         for removed in ('reward_components', 'corner_path_increment', 'rearrangement', 'time_reward'):
             self.assertFalse(hasattr(rewards, removed))
 
-    def test_time_penalty_charges_alive_and_timeout_but_exempts_current_success_and_failure(self):
+    def test_time_penalty_charges_alive_and_timeout_but_exempts_waived_and_terminated_rows(self):
         terminated = torch.tensor([False, False, False, True, True])
-        state = SimpleNamespace(success=torch.tensor([False, False, True, False, True]))
+        state = SimpleNamespace(time_waived=torch.tensor([False, False, True, False, True]))
         env = SimpleNamespace(termination_manager=SimpleNamespace(
             terminated=terminated, time_outs=torch.tensor([False, True, False, False, False])))
         for dt in (.01, .02, .1):
@@ -1478,17 +1478,17 @@ class RewardTests(unittest.TestCase):
             torch.testing.assert_close(manager._episode_sums['time_penalty'], actual)
         torch.testing.assert_close(terminated, torch.tensor([False, False, False, True, True]))
 
-    def test_time_cost_resumes_when_current_success_is_lost(self):
-        state = SimpleNamespace(success=torch.tensor([False, True]))
+    def test_time_cost_follows_waiver_independently_of_current_success(self):
+        state = SimpleNamespace(success=torch.tensor([True, False]), time_waived=torch.tensor([False, True]))
         env = SimpleNamespace(termination_manager=SimpleNamespace(terminated=torch.zeros(2, dtype=torch.bool)))
         with native_motion_rewards(), patch.object(task, 'get_task_state', return_value=state):
             torch.testing.assert_close(rewards.time_penalty(env), torch.tensor([1., 0.]))
-            state.success[:] = torch.tensor([True, False])
+            state.time_waived[:] = torch.tensor([True, False])
             torch.testing.assert_close(rewards.time_penalty(env), torch.tensor([0., 1.]))
 
     def test_native_time_penalty_integrates_to_same_eight_second_cost_at_each_control_period(self):
         env = SimpleNamespace(termination_manager=SimpleNamespace(terminated=torch.zeros(1, dtype=torch.bool)))
-        state = SimpleNamespace(success=torch.zeros(1, dtype=torch.bool))
+        state = SimpleNamespace(time_waived=torch.zeros(1, dtype=torch.bool))
         with native_motion_rewards(), patch.object(task, 'get_task_state', return_value=state):
             compute = native_reward_compute()
             for dt in (.01, .02, .1):
@@ -1505,9 +1505,9 @@ class RewardTests(unittest.TestCase):
                 torch.testing.assert_close(manager._episode_sums['time_penalty'],
                                            torch.tensor([-16.], dtype=torch.float64), rtol=1.e-7, atol=0.)
 
-    def test_eight_second_time_cost_stops_only_during_valid_success_maintenance(self):
+    def test_eight_second_time_cost_stops_only_while_waived(self):
         env = SimpleNamespace(termination_manager=SimpleNamespace(terminated=torch.zeros(2, dtype=torch.bool)))
-        state = SimpleNamespace(success=torch.zeros(2, dtype=torch.bool))
+        state = SimpleNamespace(time_waived=torch.zeros(2, dtype=torch.bool))
         dt = .01
         manager = SimpleNamespace(
             _env=env, _term_names=['time_penalty'],
@@ -1517,9 +1517,9 @@ class RewardTests(unittest.TestCase):
         with native_motion_rewards(), patch.object(task, 'get_task_state', return_value=state):
             compute = native_reward_compute()
             for step in range(800):
-                # Both first succeed at 2 s. Env 1 loses completion from 4 to 6 s.
-                state.success[0] = step >= 200
-                state.success[1] = (200 <= step < 400) or step >= 600
+                # Both qualify at 2 s. Env 1 re-enters at 4 s and qualifies again at 6 s.
+                state.time_waived[0] = step >= 200
+                state.time_waived[1] = (200 <= step < 400) or step >= 600
                 compute(manager, dt)
         torch.testing.assert_close(manager._episode_sums['time_penalty'], torch.tensor([-2., -4.]),
                                    atol=2.e-5, rtol=1.e-5)
@@ -5388,10 +5388,11 @@ class NativeAdapterTests(unittest.TestCase):
             state = task.get_task_state(env)
         self.assertTrue(state.success.all())
         self.assertFalse(env.extras['terminated'].any())
-        # Continued valid completion exempts the time cost while the episode runs.
+        # A geometric exit without prior contact does not waive the time cost.
+        self.assertFalse(state.time_waived.any())
         env.termination_manager = SimpleNamespace(terminated=env.extras['terminated'], active_terms=[])
         with native_motion_rewards():
-            torch.testing.assert_close(rewards.time_penalty(env), torch.zeros(1))
+            torch.testing.assert_close(rewards.time_penalty(env), torch.ones(1))
         env.common_step_counter += 1
         state = task.get_task_state(env)
         self.assertTrue(state.success.all())

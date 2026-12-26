@@ -191,7 +191,7 @@ class RewardsCfg:
         params={"asset_cfg": SceneEntityCfg("robot", joint_names=MISSING)},
     )
     object_stability = RewardTermCfg(func=mdp.object_stability, weight=0.5)
-    # Training schedules this target weight; valid success keeps the native waiver.
+    # The schedule scales the alive cost. The progress gate at exit waives it until re-entry.
     time_penalty = RewardTermCfg(func=mdp.time_penalty, weight=-0.3)
     if WRAP_MODE.endswith("_early"):
         time_penalty.weight = -0.05

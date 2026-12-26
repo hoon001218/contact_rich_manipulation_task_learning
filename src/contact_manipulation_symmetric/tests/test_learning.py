@@ -1927,7 +1927,7 @@ class TimePenaltyCurriculumTests(unittest.TestCase):
 
     def native_env(self, cfg, num_envs=4):
         env = SimpleNamespace(common_step_counter=0, episode_length_buf=torch.zeros(num_envs, dtype=torch.long),
-                              task_state=SimpleNamespace(success=torch.zeros(num_envs, dtype=torch.bool)),
+                              task_state=SimpleNamespace(time_waived=torch.zeros(num_envs, dtype=torch.bool)),
                               termination_manager=SimpleNamespace(terminated=torch.zeros(num_envs, dtype=torch.bool)))
         env.unwrapped = env
         reward = SimpleNamespace(_env=env, _term_names=["time_penalty"],
@@ -1969,7 +1969,7 @@ class TimePenaltyCurriculumTests(unittest.TestCase):
         env = self.native_env(cfg)
         self.sync(env, cfg, num_steps_per_env=agent.num_steps_per_env)
         self.assertEqual(env.reward_manager.get_term_cfg("time_penalty").weight, -.05)
-        env.task_state.success[1] = True
+        env.task_state.time_waived[1] = True
         env.termination_manager.terminated[2] = True
         env.termination_manager.time_outs = torch.tensor([False, False, False, True])
         modules = {
@@ -1979,7 +1979,7 @@ class TimePenaltyCurriculumTests(unittest.TestCase):
         with patch.dict(sys.modules, modules):
             payment = env.reward_manager.compute(.02).clone()
             torch.testing.assert_close(payment, torch.tensor([-.001, 0., 0., -.001]))
-            env.task_state.success[1] = False
+            env.task_state.time_waived[1] = False
             torch.testing.assert_close(env.reward_manager.compute(.02), torch.tensor([-.001, -.001, 0., -.001]))
 
     def test_resolved_budget_overrides_and_env_count_change_no_episode_clock_semantics(self):
@@ -2008,13 +2008,13 @@ class TimePenaltyCurriculumTests(unittest.TestCase):
         self.assertEqual(env.reward_manager.get_term_cfg("time_penalty").weight, -.3)
         self.assertEqual(env.curriculum_manager._curriculum_state["time_penalty"], -.3)
 
-    def test_enabled_native_payment_keeps_current_success_and_failure_waivers(self):
+    def test_enabled_native_payment_applies_waiver_and_native_alive_mask(self):
         cfg, agent = self.configs(fraction=0.)
         self.prepare(cfg, agent)
         env = self.native_env(cfg)
         self.sync(env, cfg, num_steps_per_env=agent.num_steps_per_env)
-        env.task_state.success[:] = torch.tensor([False, True, False, False])
-        env.termination_manager.terminated[:] = torch.tensor([False, True, True, False])
+        env.task_state.time_waived[:] = torch.tensor([False, True, False, False])
+        env.termination_manager.terminated[:] = torch.tensor([False, False, True, False])
         env.termination_manager.time_outs = torch.tensor([False, False, False, True])
         modules = {
             "isaaclab.envs.mdp.rewards": SimpleNamespace(is_alive=self.is_alive),
@@ -2023,9 +2023,8 @@ class TimePenaltyCurriculumTests(unittest.TestCase):
         with patch.dict(sys.modules, modules):
             payment = env.reward_manager.compute(.01).clone()
             torch.testing.assert_close(payment, torch.tensor([-.003, 0., 0., -.003]))
-            # Success can be lost again: the alive cost resumes immediately.
-            env.task_state.success[1] = False
-            env.termination_manager.terminated[1] = False
+            # Re-entry revokes the waiver and the alive cost resumes immediately.
+            env.task_state.time_waived[1] = False
             torch.testing.assert_close(env.reward_manager.compute(.01), torch.tensor([-.003, -.003, 0., -.003]))
 
     def test_resume_accounts_for_completed_zero_based_rollouts_without_changing_clock(self):

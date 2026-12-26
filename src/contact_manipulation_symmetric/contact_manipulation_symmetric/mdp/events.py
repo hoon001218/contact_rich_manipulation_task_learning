@@ -46,8 +46,8 @@ from .observations import (
     quat_apply, quat_conjugate, quat_mul, self_motion_wrench, action_input_limits,
 )
 from .rewards import (
-    ProgressRecords, _tactile_pad_geometry_binding, clearance_quality, object_motion_cost, relocation_distance,
-    singularity_margin,
+    ProgressRecords, _tactile_pad_geometry_binding, _update_wrap_state, clearance_quality, object_motion_cost,
+    relocation_distance, singularity_margin,
 )
 from .curriculums import background_object_count, scene_sampling_parameters
 from .terminations import (
@@ -687,6 +687,8 @@ class TaskState:
         self.clearance_quality = zeros(n)
         self.previous_clearance_quality = zeros(n)
         self.blocker_overlap = zeros(n)
+        self.blocker_exited_this_step = zeros(n, kind=torch.bool)
+        self.time_waived = zeros(n, kind=torch.bool)
         self.progress_records = ProgressRecords(self.clearance_quality) if cfg.wrap_progress_records else None
         # Both gates use the same sensor sample but can qualify different intervals.
         self.enclosure_step = None
@@ -811,7 +813,8 @@ class TaskState:
                      "support_loss_count", "tilt_angle", "completion_valid", "raw_goal",
                      "raw_goal_seen", "unsupported_goal_seen", "goal_failure_seen",
                      "success", "failure", "failure_reasons", "clearance_quality",
-                     "previous_clearance_quality", "blocker_overlap", "wrap_qualified", "wrap_active",
+                     "previous_clearance_quality", "blocker_exited_this_step", "time_waived",
+                     "wrap_qualified", "wrap_active",
                      "progress_wrap_qualified", "wrap_factor", "unwrapped_peak_cost", "unwrapped_episode_cost",
                      "unwrapped_delta", "blocker_center_exited"):
             value = getattr(self, name)
@@ -823,6 +826,7 @@ class TaskState:
         # stays fixed until those environments start another episode.
         initial_overlap = _blocker_access_overlap(batch.corners[rows], role, access_region[rows])
         self.initial_blocker_overlap[ids] = initial_overlap
+        self.blocker_overlap[ids] = initial_overlap
         self.target_protected[ids] = True
         self.clearance_quality[ids] = clearance_quality(initial_overlap, initial_overlap)
         if self.progress_records is not None:
@@ -877,6 +881,11 @@ class TaskState:
         center = batch.center.gather(1, role.long().argmax(-1)[:, None, None].expand(-1, 1, 3)).squeeze(1)
         self.blocker_center.copy_(torch.where(role.sum(-1, keepdim=True) == 1, center, math.nan))
         blocked = _blocker_access_overlap(batch.corners, role, self.access_region, self.initial_blocker_overlap)
+        # Only the crossing interval can earn a waiver. Re-entry or an
+        # invalid projection revokes it immediately, even after release.
+        clear = blocked == 0
+        self.blocker_exited_this_step.copy_((self.blocker_overlap > 0) & clear)
+        self.time_waived.logical_and_(clear)
         self.blocker_overlap.copy_(blocked)
         self.clearance_quality.copy_(torch.nan_to_num(
             clearance_quality(blocked, self.initial_blocker_overlap),
@@ -1874,6 +1883,10 @@ def get_task_state(env):
         )
         state.advance(batch, env.common_step_counter,
                       singularity=margin, hand_velocity=velocity_failure, object_drop=dropped)
+        # Track the same grasp intervals as the progress rewards even when
+        # the curriculum temporarily sets the time cost to zero.
+        if getattr(getattr(env.cfg, "rewards", None), "time_penalty", None) is not None:
+            _update_wrap_state(env, state)
         monitor = getattr(env, "_tensorboard_sensor_monitor", None)
         if monitor is not None:
             monitor.record(batch)
