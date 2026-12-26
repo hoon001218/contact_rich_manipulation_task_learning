@@ -1,0 +1,2 @@
+round,budget_s,scenes,rounds_evaluated,new_successes,conditional_success_rate_pct,cumulative_successes,cumulative_success_rate_pct,remaining_failures,pending,cumulative_center_exits,cumulative_center_exit_rate_pct
+1,8.0,3240,3240,2798,86.35802469135803,2798,86.35802469135803,442,0,2924,90.24691358024691

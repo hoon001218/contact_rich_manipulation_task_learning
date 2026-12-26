@@ -163,8 +163,8 @@ class ExperimentConfigurationTests(unittest.TestCase):
         self.assertIs(cfg.mdp.wrap_progress_requires_thumb, True)
         self.assertIs(cfg.mdp.wrap_progress_thumb_or_palm, False)
         self.assertIs(cfg.mdp.wrap_progress_records, True)
-        self.assertEqual(cfg.time_penalty_start_fraction, 0.5)
-        self.assertEqual(cfg.rewards.time_penalty.weight, -0.3)
+        self.assertEqual(cfg.time_penalty_start_fraction, 0.0)
+        self.assertEqual(cfg.rewards.time_penalty.weight, -0.05)
         # The training entry point synchronizes the models with this environment.
         self.load_configure_scene_graph()(runner, max_spaces=cfg.max_spaces, space_attention=False,
                                           scene_frame=cfg.scene_frame, observe_fingertip_poses=cfg.observe_fingertip_poses,
@@ -231,20 +231,22 @@ class ExperimentConfigurationTests(unittest.TestCase):
         self.assertEqual((cfg.rewards.blocker_contact_hold.weight, cfg.rewards.clearance.weight,
                           cfg.rewards.blocker_relocation.weight), (3., 30., 42.))
 
-    def test_default_changes_only_progress_history_from_base_b(self):
-        base, _, _, _ = load_configs("thumb")
-        old, new = base(), self.baseline_env()
-        self.assertIsNone(new.rewards.blocker_reentry)
-        self.assertIs(old.mdp.wrap_progress_records, False)
-        self.assertIs(new.mdp.wrap_progress_records, True)
-        self.assertEqual(freeze(new.mdp), dict(freeze(old.mdp), wrap_progress_records=True))
-        for name, term in vars(old.rewards).items():
-            comparison = getattr(new.rewards, name)
-            if term is None:
-                self.assertIsNone(comparison)
-            else:
-                self.assertEqual((term.func.__name__, term.weight, freeze(term.params)),
-                                 (comparison.func.__name__, comparison.weight, freeze(comparison.params)))
+    def test_record_modes_only_change_progress_history_for_each_time_schedule(self):
+        for step_mode, record_mode in (("thumb", "thumb_record"), ("thumb_early", "thumb_record_early")):
+            with self.subTest(mode=record_mode):
+                old = load_configs(step_mode)[0]()
+                new = load_configs(record_mode)[0]()
+                self.assertIsNone(new.rewards.blocker_reentry)
+                self.assertIs(old.mdp.wrap_progress_records, False)
+                self.assertEqual(freeze(new.mdp), dict(freeze(old.mdp), wrap_progress_records=True))
+                self.assertEqual(new.time_penalty_start_fraction, old.time_penalty_start_fraction)
+                for name, term in vars(old.rewards).items():
+                    comparison = getattr(new.rewards, name)
+                    if term is None:
+                        self.assertIsNone(comparison)
+                    else:
+                        self.assertEqual((term.func.__name__, term.weight, freeze(term.params)),
+                                         (comparison.func.__name__, comparison.weight, freeze(comparison.params)))
 
     def test_thumb_reentry_adds_only_reentry_cost_to_base_b(self):
         base, _, _, _ = load_configs("thumb")
@@ -267,15 +269,16 @@ class ExperimentConfigurationTests(unittest.TestCase):
                          new.actions.arm_action.joint_names)
 
     def test_contact_and_wrap_presets(self):
-        for mode in ("0", "1", "thumb", "thumb_or_palm", "thumb_early", "thumb_reentry", "thumb_record"):
+        for mode in ("0", "1", "thumb", "thumb_or_palm", "thumb_early", "thumb_reentry",
+                     "thumb_record", "thumb_record_early"):
             with self.subTest(mode=mode):
                 env_type, runner_type, _, mdp = load_configs(mode)
                 wrap = mode != "0"
                 cfg, runner = env_type(), runner_type()
                 rewards = cfg.rewards
-                early = mode == "thumb_early"
-                self.assertIs(cfg.mdp.wrap_progress_requires_thumb, mode in ("thumb", "thumb_early", "thumb_record", "thumb_reentry"))
-                self.assertIs(cfg.mdp.wrap_progress_records, mode == "thumb_record")
+                early = mode in ("thumb_early", "thumb_record_early")
+                self.assertIs(cfg.mdp.wrap_progress_requires_thumb, mode not in ("0", "1", "thumb_or_palm"))
+                self.assertIs(cfg.mdp.wrap_progress_records, mode in ("thumb_record", "thumb_record_early"))
                 self.assertEqual(rewards.blocker_reentry is not None, mode == "thumb_reentry")
                 self.assertIs(cfg.mdp.wrap_progress_thumb_or_palm, mode == "thumb_or_palm")
                 self.assertIs(rewards.time_penalty.func, mdp.time_penalty)

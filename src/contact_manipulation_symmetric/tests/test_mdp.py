@@ -3210,7 +3210,7 @@ class NativeArmEffortLimitTests(unittest.TestCase):
         expected_limits = dict(zip(names, (150., 150., 150., 28., 28., 28.)))
         self.assertEqual(arm_cfg.effort_limit, expected_limits)
         self.assertEqual(arm_cfg.effort_limit_sim, expected_limits)
-        self.assertEqual(list(arm_cfg.velocity_limit_sim.values()), [3.14]*3 + [6.28]*3)
+        self.assertEqual(arm_cfg.velocity_limit_sim, dict.fromkeys(names, 3.14))
         self.assertEqual((arm_cfg.stiffness, arm_cfg.damping), (0., 0.))
         self.assertEqual((hand_cfg.effort_limit_sim, hand_cfg.velocity_limit_sim), (None, None))
         self.assertEqual((hand_cfg.stiffness, hand_cfg.damping), (20., 1.))

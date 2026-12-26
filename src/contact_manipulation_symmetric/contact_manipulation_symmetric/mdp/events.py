@@ -576,11 +576,12 @@ class TaskState:
     def __init__(self, num_envs, device, cfg, dt, *, dtype=torch.float32, step=0, termination_cfg=None,
                  active_capacity=None, actor_vision_update_interval=0, support_cuda_graph=True, max_spaces=0,
                  record_task_diagnostics=False, scene_frame="eef", observe_fingertip_poses=False,
-                 robot_history_steps=1):
+                 robot_history_steps=1, setup=None):
         cfg.__post_init__()
         if scene_frame not in ("base", "eef"):
             raise ValueError("scene_frame must be 'base' or 'eef'.")
         self.scene_frame = scene_frame
+        self.setup = setup
         if type(robot_history_steps) is not int or robot_history_steps not in (1, 2):
             raise ValueError("robot_history_steps must be 1 (current) or 2 (current and previous).")
         if not math.isfinite(dt) or dt <= 0:
@@ -716,7 +717,7 @@ class TaskState:
             geometry = geometry_in_eef_frame(geometry, self.geometry_valid[ids], tcp)
             if spaces is not None:
                 spaces = spaces_in_eef_frame(spaces, tcp)
-        return pack_policy_observation(geometry, self.history[ids], spaces)
+        return pack_policy_observation(geometry, self.history[ids], spaces, setup=self.setup)
 
     @torch.no_grad()
     def reset(self, ids, batch, *, geometry_b, geometry_valid, active, target, blocker,
@@ -1291,6 +1292,7 @@ def _ensure_state(env):
                                      scene_frame=getattr(env.cfg, "scene_frame", "eef"),
                                      observe_fingertip_poses=getattr(env.cfg, "observe_fingertip_poses", False),
                                      robot_history_steps=getattr(env.cfg, "robot_history_steps", 1),
+                                     setup=getattr(env.cfg, "setup", None),
                                      max_spaces=getattr(env.cfg, "max_spaces", 0),
                                      actor_vision_update_interval=getattr(env.cfg, "actor_vision_update_interval", 0),
                                      support_cuda_graph=getattr(env.cfg, "support_cuda_graph", True))

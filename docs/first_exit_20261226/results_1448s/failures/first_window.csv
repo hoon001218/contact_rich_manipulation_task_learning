@@ -1,0 +1,6 @@
+first_cross_outcome,initial_failures,eventual_exits,conversion_pct
+no_cross,826,533,64.52784503631962
+return_later,371,335,90.29649595687331
+return_within_200ms,1353,1009,74.5750184774575
+termination,109,94,86.23853211009174
+window_end,24,24,100.0

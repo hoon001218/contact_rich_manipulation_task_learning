@@ -1,0 +1,19 @@
+{
+  "groups": {
+    "aligned": 2682,
+    "no_replay_exit": 80,
+    "no_pad": 34,
+    "same_step": 2
+  },
+  "common": 2718,
+  "aligned": 2682,
+  "contact_s": 0.38,
+  "transport_s": 0.24,
+  "timed": 2647,
+  "slower": 761,
+  "median_change_m_s": 0.22210348990315879,
+  "terminal": 44,
+  "same_exit_step": 816,
+  "same_side": 2282,
+  "reset_before": 796
+}

@@ -27,14 +27,18 @@ import cli_args
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--task", default="Isaac-Contact-Manipulation-Symmetric-UR5e-v0")
 parser.add_argument("--agent", default="rsl_rl_cfg_entry_point")
+parser.add_argument("--setup", type=int, choices=range(1, 7),
+                    help="1 delayed time cost, 2 early, 3 plain MLP, 4 no F/T, 5 no tactile, 6 neither sensor. "
+                         "Restore the saved setup automatically when omitted on a numbered checkpoint.")
 parser.add_argument("--local_asset", action="store_true", help="Load scene assets from the repository's USD directory.")
 parser.add_argument("--num_envs", type=int, default=None, help="Override the task's environment count (default: 1).")
 parser.add_argument("--seed", type=int, default=-1)
 parser.add_argument("--max_steps", type=int, default=None, help="Exit after this many control steps; otherwise play until closed.")
 parser.add_argument("--real-time", action="store_true", help="Pace playback to simulation time when possible.")
 preview = parser.add_mutually_exclusive_group()
-preview.add_argument("--armature", action="store_true",
-                     help="Play the checkpoint with added UR5e armature and no hand_velocity termination.")
+preview.add_argument("--armature", action=argparse.BooleanOptionalAction, default=True,
+                     help="Use UR5e armature without hand_velocity termination (default). "
+                          "--no-armature restores zero armature and speed termination.")
 preview.add_argument("--armature_preview", dest="armature_preview", action="store_const", const="proposed",
                      help="Monitor UR5e speeds with added armature and no speed termination. "
                           "Without --checkpoint or --load_run, sample a fresh policy without training.")
@@ -67,6 +71,7 @@ import contact_manipulation_symmetric  # Register the local task after AppLaunch
 from contact_manipulation_symmetric.armature import configure_armature, verify_armature
 from contact_manipulation_symmetric.config.ur5e.agents.ppo import load_checkpoint, prepare_inference_checkpoint
 from contact_manipulation_symmetric.mdp.curriculums import prepare_playback_layout
+from contact_manipulation_symmetric.setups import configure_setup
 
 torch.backends.cuda.matmul.allow_tf32 = True
 torch.backends.cudnn.allow_tf32 = True
@@ -98,6 +103,7 @@ def main(env_cfg, agent_cfg):
     fresh = args_cli.armature_preview is not None and not (args_cli.checkpoint or args_cli.load_run)
     if fresh:
         from contact_manipulation_symmetric.armature_preview import prepare_exploration
+        configure_setup(env_cfg, agent_cfg, args_cli.setup, preview=True)
         prepare_exploration(env_cfg, agent_cfg)
         checkpoint = None
     else:
@@ -108,12 +114,14 @@ def main(env_cfg, agent_cfg):
             checkpoint = Path(get_checkpoint_path(str(log_root), agent_cfg.load_run, agent_cfg.load_checkpoint))
         if not checkpoint.is_file():
             raise FileNotFoundError(f"Checkpoint not found: {checkpoint}")
-        saved_checkpoint = prepare_inference_checkpoint(agent_cfg, checkpoint, env_cfg=env_cfg)
+        saved_checkpoint = prepare_inference_checkpoint(agent_cfg, checkpoint, env_cfg=env_cfg, setup=args_cli.setup)
         prepare_playback_layout(env_cfg, agent_cfg, saved_checkpoint)
         print(f"[INFO] Loading model checkpoint from: {checkpoint}", flush=True)
         env_cfg.log_dir = str(checkpoint.parent)
     monitor = None
-    if args_cli.armature:
+    # Each preview configures and verifies its own armature, including the zero-inertia case.
+    regular_armature = args_cli.armature and args_cli.armature_preview is None
+    if regular_armature:
         configure_armature(env_cfg)
     elif args_cli.armature_preview:
         from contact_manipulation_symmetric.armature_preview import JointVelocityMonitor, configure_preview
@@ -126,7 +134,7 @@ def main(env_cfg, agent_cfg):
 
     env = gym.make(args_cli.task, cfg=env_cfg, render_mode="rgb_array" if args_cli.video else None)
     try:
-        if args_cli.armature:
+        if regular_armature:
             verify_armature(env.unwrapped)
         if args_cli.video:
             env = gym.wrappers.RecordVideo(

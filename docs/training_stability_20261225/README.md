@@ -46,6 +46,47 @@ bash logs/diagnostics/local_history_20261225/control_1224/run_control.sh
 
 현재 시스템에서 같은 코드가 반복적으로 조기 중단되면 카드와 본체의 교차 시험을 우선한다. 다시 장시간 유지된다면 현행 코드와 이전 코드의 차이를 한 가지씩 분리한다. 한 번의 통과로 원인을 확정하지 않는다.
 
+### 12월 26일 로컬 학습 정지
+
+12월 25일 20시 50분 대조 런은 22시 17분에 종료 코드 0으로 끝났다. 이번에 정지한 [22시 21분 런](../../logs/rsl_rl/contact_manipulation_symmetric/2026-12-25_22-21-12/params/env.yaml)은 2,048환경, 시드 1390, `thumb_record_early`, `--armature` 조건이다. 외력 분할과 환경 CUDA Graph 3종을 껐다. 12월 26일 10시 26분 08초 KST에 4,017회 기록이 끝났다. 직전 118회에 모든 스칼라가 유한했다. 마지막 회차의 수집·학습 시간 합은 11.05초, 해당 구간 중앙값은 10.92초였다. 주변 물체 수 증가가 시작되는 5,000회 이전이다.
+
+| 증거 | 관찰 |
+|---|---|
+| [GDB 스택](../../logs/diagnostics/symmetric_stall_20261226_102608/threads.txt) | 메인 스레드 85832는 `physxFetchResults` → `waitForCompletion`에서, 86275는 `NpScene::fetchResults`에서 대기했다. 86272는 `processNewEdges` → `mergeIslands` → `mergeIslandsInternal`에서 Python 신호 처리기로 들어갔다. 해당 빌드의 위치는 `PxsIslandSim.cpp:1863`이다. |
+| [스레드별 실행 시간](../../logs/diagnostics/symmetric_stall_20261226_102608/activity.txt)과 [GPU 사용량](../../logs/diagnostics/symmetric_stall_20261226_102608/pmon.txt) | 12초간 메인 스레드의 CPU 실행 시간 증가는 0초, 86272는 약 12초였다. 학습 프로세스의 GPU 메모리는 14,996 MiB였다. |
+| [작업 스레드 신호 표본](../../logs/diagnostics/symmetric_stall_20261226_102608/thread_signals.txt) | GDB 분리 후 3,000회 읽은 결과 SIGSEGV 대기 상태 477회, 차단 상태 307회였다. 수치는 상태 표본 수이며 오류 발생 횟수는 알 수 없다. |
+
+[PhysX 공개 코드](https://github.com/NVIDIA-Omniverse/PhysX/blob/main/physx/source/lowlevel/software/src/PxsIslandSim.cpp)에서 이 함수는 새 물리 연결에 따라 두 그룹의 노드와 연결 정보를 합친다. 공개 코드와 설치된 빌드의 줄 번호는 다를 수 있다. [로컬 AppLauncher](../../IsaacLab/source/isaaclab/isaaclab/app/app_launcher.py#L163)는 SIGSEGV를 Python 콜백으로 등록한다. [Python의 신호 처리 설명](https://docs.python.org/3.11/library/signal.html#execution-of-python-signal-handlers)에 따르면 네이티브 코드의 동기 오류에서 같은 명령으로 복귀하면 신호가 반복될 수 있다. 메인 스레드는 물리 계산을 기다리고 있어 Python 콜백 처리도 지연될 수 있다. 이 조합으로 오류가 터미널에 출력되지 않고 정지한 현상을 설명할 수 있다.
+
+이 런이 시작된 뒤 커널에서 Xid, OOM 종료, PCIe 오류를 찾지 못했다. PhysX가 잘못된 메모리를 참조하게 된 최초 원인이나 특정 물체·환경 ID는 확인하지 못했다. 제어 보상, 장비, PhysX 자체 결함 중 하나로 단정하지 않는다.
+
+**복구와 재현**. 사용자 요청으로 현재 프로세스를 유지했다. 나중에 종료를 결정하고 자원이 반환된 뒤에만 아래 명령으로 복구한다. [마지막 체크포인트](../../logs/rsl_rl/contact_manipulation_symmetric/2026-12-25_22-21-12/model_4000.pt)는 CPU에서 읽었고 저장된 532개 텐서는 모두 유한했다. 4,001~4,017회는 저장되지 않았다. 실행 중인 RSL-RL은 재개 시 추가 학습 횟수를 받으므로 최초 0~4,000회 이후 85,999회를 지정한다. 첫 표시 번호는 4,000으로 반복될 수 있다. 시뮬레이터 상태와 장면은 새로 초기화되므로 같은 시드로도 정확한 오류 장면이 복원되지는 않는다.
+
+```bash
+./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py \
+  --headless --num_envs 2048 --armature --seed 1390 \
+  --resume --load_run 2026-12-25_22-21-12 --checkpoint model_4000.pt --max_iterations 85999
+```
+
+같은 위치에서 반복되면 동일 체크포인트로 1,024환경을 별도 진단한다. 환경 수를 바꾸면 물리 객체·접촉 쌍 규모와 PPO 배치 크기가 동시에 달라진다. 원인 분리는 가능한 한 같은 조건으로 다른 장비에서도 반복해 같은 오류 스택이 나타나는지 비교한다.
+
+### 20시 50분 대조 런의 중간 결과
+
+22시 10분 27초 KST 기준 시드 8115의 대조 런은 336회, 80.28분까지 진행했다. [런별 비교 CSV](control_exposure.csv)는 각 런의 TensorBoard 기록을 같은 iteration에서 비교한다. 완료 에피소드 누계는 `Task_Count/completed`에서 추정한 값이며 리셋 함수 호출 횟수와 구별한다.
+
+| 12월 25일 시작 | 시드 | 모드 | 환경 CUDA Graph 3종 | 마지막 기록 | GPU 오류 |
+|---|---:|---|---|---:|---|
+| 17시 18분 | 6862 | thumb_record | 켬 | 148 | Xid 32 |
+| 18시 24분 | 8831 | thumb_record | 켬 | 244 | Xid 32 |
+| 19시 51분 | 5494 | thumb_record | 끔 | 17 | Xid 31 |
+| 20시 50분 | 8115 | thumb_early | 켬 | 336 | 관찰 시점까지 없음 |
+
+18시 24분과 20시 50분은 커널, 드라이버, 2,048환경, 100 Hz, 외력 분할, 환경 그래프 설정이 같다. 244회까지 약 1,521,940개와 1,623,708개 에피소드를 완료했다. 대조 런에서 6.7% 더 많아 리셋량 감소로 설명하기 어렵다. 원본인 12월 24일 오전 런과 대조 런의 300회 누계 차이는 0.48%였다.
+
+대조 런은 시간 비용을 처음부터 −0.05로 적용한다. 중단된 세 런은 45,000회까지 시간 비용이 없고 진행 기록 갱신 연산이 추가된다. 네 런의 244회 이내 각 관측 구간에서 Clearance와 Relocation 보상은 모두 0이었다. 지급액 차이로 중단을 설명할 근거는 약하다. 기록 기능 도입 전에도 12월 24일 밤 시작한 런은 734회 후 Xid 31이 발생했다.
+
+장시간 문제가 없으면 현행 소스에서도 시드 8115와 같은 물리·그래프·시간 비용 설정으로 재현하고, 진행 기록 계산만 분리해 비교한다.
+
 ### 환경 그래프를 끈 후 20시 22분 Xid 31
 
 [직전 런과 설정 비교](../../logs/diagnostics/symmetric_xid31_2026-12-25_202235/params.diff)에서 환경 그래프 세 항목이 모두 꺼졌고 시드가 8831에서 5494로 변경됐다. 로컬 커널과 드라이버는 6.8.0-163, 580.196.11로 동일하다. 2,048환경에서 Actor·Critic 컴파일은 켜져 있었다.

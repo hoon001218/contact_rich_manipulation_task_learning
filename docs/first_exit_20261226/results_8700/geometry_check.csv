@@ -1,0 +1,2 @@
+round,eligible,pending,scenes,logged_exits,sat_exits,first_step_differences,sat_only,logged_only,starts,terminals,last_step_terminals,retries_before_cutoff,cross_round_start_pairs,min_cross_round_max_joint_diff_rad,min_logged_sat_margin_mm,min_abs_difference_margin_mm,max_abs_difference_margin_mm
+1,3240,0,3240,2798,2798,0,0,0,15616,13288,912,5516,0,,0.006020069122314453,,

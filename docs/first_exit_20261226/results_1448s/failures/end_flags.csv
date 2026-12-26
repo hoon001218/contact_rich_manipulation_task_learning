@@ -1,0 +1,14 @@
+flags,count
+hand_velocity,170894
+window_end,93622
+target_displacement,55968
+object_drop,47254
+time_out,30243
+hand_velocity|object_drop,191
+hand_velocity|target_displacement,178
+object_drop|target_displacement,166
+hand_velocity|time_out,40
+time_out|object_drop,34
+time_out|target_displacement,3
+hand_velocity|time_out|object_drop,1
+hand_velocity|object_drop|target_displacement,1

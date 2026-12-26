@@ -1,4 +1,4 @@
-"""Opt-in UR5e armature and speed termination settings shared by training and playback."""
+"""UR5e armature and speed termination settings shared by training and playback."""
 
 ARMATURE = {
     "shoulder_pan_joint": 1.73119,

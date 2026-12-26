@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 import torch
 
 from ....mdp.observations import ROBOT_SAMPLE_DIM, SI_200_8_RANGES, SI_200_8_RESOLUTION
+from ....setups import configure_setup, resolve_setup
 # Keep old actor import paths usable without retaining a custom PPO algorithm.
 from .model import ACTION_CONTRACT, CRITIC_OBSERVATION_CONTRACT, ModelCfg, NativeContactActor
 
@@ -170,7 +171,7 @@ def validate_resume_spaces(checkpoint, max_spaces, *, scene_readout=None, scene_
         )
 
 
-def prepare_inference_checkpoint(agent_cfg, path, *, env_cfg=None):
+def prepare_inference_checkpoint(agent_cfg, path, *, env_cfg=None, setup=None):
     """Restore checkpoint model settings before constructing the playback runner.
 
     PPO hyperparameters stay at the current baseline: only the actor and critic
@@ -180,6 +181,7 @@ def prepare_inference_checkpoint(agent_cfg, path, *, env_cfg=None):
     checkpoint = torch.load(path, map_location="cpu", weights_only=False)
     contract = _actor_contract(checkpoint)
     critic = _critic_settings(checkpoint)
+    setup = resolve_setup(setup, checkpoint)
     max_spaces = contract["model_cfg"]["max_spaces"]
     if critic.get("model_cfg", {}).get("max_spaces", 0) != max_spaces:
         raise ValueError("Checkpoint actor and critic use different space observation widths.")
@@ -198,6 +200,16 @@ def prepare_inference_checkpoint(agent_cfg, path, *, env_cfg=None):
             raise ValueError(f"Checkpoint actor setting is missing: {name}.")
         setattr(agent_cfg.actor, name, deepcopy(contract["actor_model"][name]))
     if env_cfg is not None:
+        env_cfg.setup = setup
+        if setup is not None:
+            # The delay is relative to the actual training budget, including
+            # --max_iterations overrides. A standalone .pt uses the local budget.
+            params = Path(path).parent / "params" / "agent.yaml"
+            budget = None
+            if setup == 1 and params.is_file():
+                import yaml
+                budget = yaml.safe_load(params.read_text()).get("max_iterations")
+            configure_setup(env_cfg, agent_cfg, setup, playback_iteration=checkpoint["iter"], playback_budget=budget)
         env_cfg.max_spaces = max_spaces
         env_cfg.scene_frame = scene_frame
         env_cfg.observe_fingertip_poses = step_features != ROBOT_SAMPLE_DIM
@@ -218,29 +230,51 @@ def prepare_inference_checkpoint(agent_cfg, path, *, env_cfg=None):
 
 
 def load_checkpoint(runner, path, *, inference=False, checkpoint=None):
-    """Use native loading; convert legacy weights only for explicit playback."""
+    """Use native loading and preserve strict checks for both policy heads."""
     checkpoint = (torch.load(path, map_location="cpu", weights_only=False)
                   if checkpoint is None else checkpoint)
     actor = checkpoint.get("actor_state_dict", {})
     legacy = "_extra_state" not in actor
     if legacy and not inference:
         raise ValueError("Legacy optimizer resume is unsupported by the native PPO baseline; start a new training run.")
+    # A pre-preset Base resume can explicitly select a Full time schedule. Only
+    # add the missing metadata, without touching the original file or tensors.
+    expected = runner.alg.actor.get_extra_state()
+    requested = expected["model_cfg"]["setup"]
     contract = _actor_contract(checkpoint)
-    if contract != runner.alg.actor.get_extra_state():
+    add_tag = not inference and requested in (1, 2) and contract["model_cfg"]["setup"] is None
+    if add_tag:
+        resolve_setup(requested, checkpoint)
+        checkpoint = dict(checkpoint)
+        for name in ("actor_state_dict", "critic_state_dict"):
+            state = checkpoint[name] = dict(checkpoint[name])
+            state["_extra_state"] = deepcopy(state["_extra_state"])
+            state["_extra_state"]["model_cfg"]["setup"] = requested
+        contract = _actor_contract(checkpoint)
+    if contract != expected:
         raise ValueError("Checkpoint observation/model configuration or action distribution differs from this actor.")
     _check_critic_before_load(checkpoint, runner.alg.critic, inference=inference)
     load_cfg = ({"actor": True, "critic": True, "iteration": True, "optimizer": False, "rnd": False}
                 if inference else None)
     device = str(runner.device)
-    if not legacy:
+    if not legacy and not add_tag:
         return runner.load(str(path), load_cfg=load_cfg, map_location=device)
-    converted = dict(checkpoint)
+    if legacy:
+        checkpoint = dict(checkpoint)
+        checkpoint["actor_state_dict"] = _convert_legacy_actor(checkpoint, expected)
+    with TemporaryDirectory(prefix="contact-policy-") as directory:
+        native_path = Path(directory) / "checkpoint.pt"
+        torch.save(checkpoint, native_path)
+        return runner.load(str(native_path), load_cfg=load_cfg, map_location=device)
+
+
+def _convert_legacy_actor(checkpoint, expected):
     converted_actor = {}
     prefixes = (("policy.scene_encoder.", "encoder.scene_encoder."),
                 ("policy.fusion.0.", "mlp.0."), ("policy.fusion.2.", "mlp.2."),
                 ("policy.actor.", "mlp.4."), ("policy.distribution.", "distribution."))
     v1 = checkpoint["research_metadata"]["actor_critic_architecture"] == "separate_actor_mlp_critic_v1"
-    for name, value in actor.items():
+    for name, value in checkpoint["actor_state_dict"].items():
         mapped = name
         if v1:
             for previous, current in prefixes:
@@ -250,9 +284,5 @@ def load_checkpoint(runner, path, *, inference=False, checkpoint=None):
             else:
                 raise ValueError(f"Unexpected legacy actor parameter: {name}.")
         converted_actor[mapped] = value
-    converted_actor["_extra_state"] = runner.alg.actor.get_extra_state()
-    converted["actor_state_dict"] = converted_actor
-    with TemporaryDirectory(prefix="contact-policy-") as directory:
-        native_path = Path(directory) / "checkpoint.pt"
-        torch.save(converted, native_path)
-        return runner.load(str(native_path), load_cfg=load_cfg, map_location=device)
+    converted_actor["_extra_state"] = expected
+    return converted_actor

@@ -1,13 +1,13 @@
-"""Independent scene graph models with current robot state and optional history.
+"""Independent scene graph or flat MLP models with optional robot history.
 
 This module deliberately has no Isaac Sim imports. Both models receive the same
 cached camera geometry, without privileged current ground-truth object inputs.
 Both reserve target/blocker slots 0/1 and receive the same robot measurements
-and last applied action. Older models also use the previous sample. Each forward
+and last applied action. Numbered setups also use the previous sample. Each forward
 derives masks from its own current observation before passing observation and
 masks separately to the model; scene embeddings are not cached between calls.
 Masks control padding, sensor filtering, and role selection; they are not learned features.
-Actor and critic each construct their own graph, attention, and native MLP head.
+Actor and critic have independent weights. The flat MLP omits graph and attention.
 """
 
 from __future__ import annotations
@@ -23,6 +23,8 @@ import torch.nn.functional as F
 from rsl_rl.models import MLPModel
 import triton
 import triton.language as tl
+
+from ....sensor_masks import mask_sensor_history
 
 
 ACTION_CONTRACT = "isaaclab_ur5e_sensor_osc_wrench_compensated_ft_v5"
@@ -102,8 +104,7 @@ class ModelCfg:
     observation_layout: str = "fixed_roles_v1"
     activation: str = "relu"  # Checkpoint metadata includes parameter-free activations.
     max_objects: int = 10  # Policy capacity stays fixed when physical scene count changes.
-    # Preserve the old checkpoint default. The training preset uses only the
-    # current sample, which already includes the last applied command.
+    # Current and previous samples each include their last applied command.
     history_steps: int = 2
     action_dim: int = 12  # Sensor-frame arm wrench(6), hand joint position(6).
     node_features: int = 10
@@ -121,14 +122,18 @@ class ModelCfg:
     # Checkpoints written before the frame experiment always used EEF inputs.
     # Both frames have the same tensor shape, so persist the choice explicitly.
     scene_frame: str = "eef"
+    # Legacy checkpoints predate the numbered experiment presets.
+    setup: int | None = None
 
     def __post_init__(self):
+        if self.setup is not None and (type(self.setup) is not int or self.setup not in range(1, 7)):
+            raise ValueError("setup must be an integer from 1 to 6 or None.")
         if self.scene_frame not in ("base", "eef"):
             raise ValueError("scene_frame must be 'base' or 'eef'.")
         if self.activation != "relu":
             raise ValueError("This baseline uses relu activation.")
-        if self.scene_readout not in ("full", "attention", "space_attention"):
-            raise ValueError("scene_readout must be 'full', 'attention' or 'space_attention'.")
+        if self.scene_readout not in ("full", "attention", "space_attention", "flat_mlp"):
+            raise ValueError("scene_readout must be 'full', 'attention', 'space_attention' or 'flat_mlp'.")
         dimensions = (
             self.max_objects, self.history_steps, self.action_dim, self.node_features,
             self.step_features, self.node_dim, self.graph_layers, self.latent_dim,
@@ -156,6 +161,8 @@ class ModelCfg:
 
     @property
     def scene_dim(self) -> int:
+        if self.scene_readout == "flat_mlp":
+            return self.max_objects * self.node_features + self.max_spaces * 9
         return {"attention": 2, "space_attention": 3, "full": 5}[self.scene_readout] * self.node_dim
 
 
@@ -204,13 +211,18 @@ def build_policy_masks(observation: Tensor, cfg: ModelCfg) -> PolicyMasks:
     roles = torch.zeros((*object_valid.shape, 2), dtype=torch.bool, device=observation.device)
     roles[..., 0, 0] = object_valid[..., 0]
     roles[..., 1, 1] = object_valid[..., 1]
+    # Never let an excluded measurement change validity of a robot sample.
+    end = 31 if cfg.setup in (4, 6) else 37
     history_valid = (
-        torch.isfinite(history[..., :37]).all(-1)
+        torch.isfinite(history[..., :end]).all(-1)
         & torch.isfinite(history[..., 54:]).all(-1)
         & (history[..., 27:31].square().sum(-1) > 1e-12)
     )
     tactile = history[..., 37:54]
-    tactile_valid = history_valid[..., None] & ((tactile == 0) | (tactile == 1))
+    if cfg.setup in (5, 6):
+        tactile_valid = torch.zeros_like(tactile, dtype=torch.bool)
+    else:
+        tactile_valid = history_valid[..., None] & ((tactile == 0) | (tactile == 1))
     space_valid = None
     if cfg.max_spaces:
         space_valid = (
@@ -313,7 +325,9 @@ class ContactManipulationEncoder(nn.Module):
     def __init__(self, cfg: ModelCfg | None = None):
         super().__init__()
         self.cfg = cfg or ModelCfg()
-        if self.cfg.max_spaces:
+        if self.cfg.scene_readout == "flat_mlp":
+            self.scene_encoder = None
+        elif self.cfg.max_spaces:
             from .space_graph import SpaceGraphEncoder
 
             self.scene_encoder = SpaceGraphEncoder(self.cfg)
@@ -344,6 +358,7 @@ class ContactManipulationEncoder(nn.Module):
                             torch.where(tactile_valid, values[..., 37:54], 0),
                             values[..., 54:]), dim=-1)
         values = torch.where(masks.history_valid.reshape(-1, self.cfg.history_steps, 1), values, 0)
+        values = mask_sensor_history(values, self.cfg.setup)
         return values.reshape(*leading, self.cfg.history_steps * self.cfg.step_features)
 
     def forward(
@@ -359,15 +374,24 @@ class ContactManipulationEncoder(nn.Module):
         for value, shape in zip(values, expected_shapes):
             if value.dtype != torch.bool or tuple(value.shape) != shape or value.device != observation.device:
                 raise ValueError(f"Policy masks must be Boolean tensors on the observation device with shape {shape}.")
+        if self.cfg.max_spaces:
+            if (masks.space_valid is None or masks.space_valid.dtype != torch.bool
+                    or masks.space_valid.shape != spaces.shape[:-1] or masks.space_valid.device != observation.device):
+                raise ValueError("Space masks must match the space observations.")
+        if self.scene_encoder is None:
+            # Preserve slot order and join raw geometry with history before the
+            # first learned layer. No scene projection, pooling, or role bits.
+            objects = torch.where(masks.object_valid[..., None], geometry, 0)
+            if self.cfg.max_spaces:
+                spaces = torch.where(masks.space_valid[..., None], spaces, 0)
+            samples = self.history_input(observation, masks=masks, history=history)
+            return torch.cat((objects.flatten(-2), spaces.flatten(-2), samples), dim=-1)
         graph_inputs = (
             geometry.reshape(-1, self.cfg.max_objects, 10),
             masks.object_valid.reshape(-1, self.cfg.max_objects),
             masks.roles.reshape(-1, self.cfg.max_objects, 2),
         )
         if self.cfg.max_spaces:
-            if (masks.space_valid is None or masks.space_valid.dtype != torch.bool
-                    or masks.space_valid.shape != spaces.shape[:-1] or masks.space_valid.device != observation.device):
-                raise ValueError("Space masks must match the space observations.")
             scene = self.scene_encoder(*graph_inputs, spaces.reshape(-1, self.cfg.max_spaces, 9),
                                        masks.space_valid.reshape(-1, self.cfg.max_spaces))
         else:
@@ -466,9 +490,12 @@ class _NativeContactModel(MLPModel):
     def extra_repr(self) -> str:
         # nn.Module lists children in registration order, not execution order.
         # Keep that order (and native optimizer parameter ordering) unchanged.
-        return (f"forward: scene encoder (GNN + role attention, {self.cfg.scene_readout}, {self.cfg.scene_dim}D) -> "
-                "concat(current, previous) -> mlp"
-                + (" -> Gaussian distribution" if self.distribution is not None else " -> value"))
+        if self.cfg.scene_readout == "flat_mlp":
+            features = f"masked slots + robot history ({self.cfg.observation_dim}D)"
+        else:
+            features = (f"scene encoder (GNN + role attention, {self.cfg.scene_readout}, {self.cfg.scene_dim}D) -> "
+                        "concat(current, previous)")
+        return f"forward: {features} -> mlp" + (" -> Gaussian distribution" if self.distribution is not None else " -> value")
 
     def _get_obs_dim(self, obs, obs_groups, obs_set):
         groups, width = super()._get_obs_dim(obs, obs_groups, obs_set)

@@ -1,5 +1,31 @@
 # Contact Manipulation Symmetric
 
+## 실험 번호로 학습과 재생
+
+`train.py`, `play.py`, `play_multiview.py`에서 같은 `--setup` 번호를 쓴다. 1번과 2번은 시간 비용의 효과를 비교한다. [구조와 센서 비교](../../docs/ablation_scene_plan_20261224/ABLATION_STUDY.md)는 2번을 기준으로 3~6번을 각각 처음부터 학습한다.
+
+| `--setup` | 장면 처리 | 손목 F/T | Tactile | 시간 비용 가중치 |
+|---|---|---|---|---|
+| 1 | GNN + Attention | 사용 | 사용 | 학습 50% 완료 후 −0.3 |
+| 2 | GNN + Attention | 사용 | 사용 | 처음부터 −0.05 |
+| 3 | 전체 관측 MLP | 사용 | 사용 | 처음부터 −0.05 |
+| 4 | GNN + Attention | 제외 | 사용 | 처음부터 −0.05 |
+| 5 | GNN + Attention | 사용 | 제외 | 처음부터 −0.05 |
+| 6 | GNN + Attention | 제외 | 제외 | 처음부터 −0.05 |
+
+1번은 12월 25일 Base 8,700회 런에서 손목 3축의 속도 상한을 6.28에서 3.14 rad/s로 낮춘 조건이다. 기본 90,000회 학습에서 시간 비용은 45,000회 완료 후 적용한다. 모든 번호에서 UR5e 6축 상한은 3.14 rad/s이고 추가 관성을 사용하며 팔 과속 종료를 끈다. 엄지 접촉과 Enclosure 조건, 기록 갱신 보상, PPO와 배치 규칙은 공통이다. 시드를 생략하면 무작위로 시작한다.
+
+```bash
+./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --headless --num_envs 2048 --setup 1
+./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/play.py --setup 1 --num_envs 1 --checkpoint test_logs/base_computer/contact_manipulation_symmetric/2026-12-25_22-03-57/model_8700.pt
+```
+
+- **3번**은 물체와 빈 공간 154차원, 현재와 직전 로봇 관측 202차원을 연결하고 Actor와 Critic 각각 독립적인 `356 → 392 → 256 → 128 → 출력` MLP에 넣는다.
+- **4~6번**은 두 시점 모두 Actor와 Critic에서 제외 센서의 값과 결측 표시를 차단한다. 직전 명령과 손끝 자세는 유지한다. 보상, 파지 판정, OSC와 센서 로그에는 실제 측정값을 계속 사용한다.
+- **번호 저장과 복원**은 `params/env.yaml`의 `setup`, `params/agent.yaml`과 체크포인트 양쪽 모델의 `model_cfg.setup`을 통해 확인할 수 있다. 번호를 생략하면 재개와 재생 시 체크포인트의 번호를 복원한다. 다른 번호를 지정하면 환경을 생성하기 전에 중단한다. 1번 재생은 체크포인트 옆 `params/agent.yaml`의 학습 길이를 사용하며 파일이 없으면 현재 설정의 학습 길이를 사용한다.
+- **이전 체크포인트**는 번호를 생략해 재생할 수 있다. Base 8,700회와 입력 구성이 같은 기존 전체 모델에는 1번 또는 2번을 명시할 수 있다. 3~6번에는 해당 조건으로 학습한 체크포인트가 필요하다.
+- **번호를 생략한 새 학습**은 기존 코드 기본값을 유지한다. 현재 설정은 2번과 같고 번호는 저장하지 않는다. 학습에서 `--no-armature` 또는 `--space_attention`을 쓸 때도 번호를 생략한다.
+
 ## 로컬 USD로 학습과 재생
 
 저장소 루트에서 기존 명령에 `--local_asset`을 추가하면 [USD/](../../USD/)에 저장한 장면 파일을 사용한다.
@@ -18,25 +44,26 @@
 
 ## UR5e armature 비교 학습
 
-평소 명령에 `--armature`를 추가하면 [UR5e 6축의 실험용 추가 관성](contact_manipulation_symmetric/armature.py)을 적용하고 `hand_velocity` 종료를 해제한다. 동일한 시드로 두 조건을 비교하려면 아래 명령을 각각 실행한다.
+`train.py`, `play.py`, `play_multiview.py`는 기본으로 [UR5e 6축의 추가 관성](contact_manipulation_symmetric/armature.py)을 적용하고 `hand_velocity` 종료를 해제한다. 기존 `--armature` 명령도 그대로 동작한다. 동일한 시드로 두 조건을 비교하려면 아래 명령을 각각 실행한다.
 
 ```bash
 # 기본 조건
 python src/contact_manipulation_symmetric/scripts/train.py --headless --num_envs 2048 --seed 2886
 
-# 추가 관성을 적용하고 과속 종료를 해제하는 조건
-python src/contact_manipulation_symmetric/scripts/train.py --headless --num_envs 2048 --seed 2886 --armature
+# 추가 관성 0 및 과속 종료 활성화
+python src/contact_manipulation_symmetric/scripts/train.py --headless --num_envs 2048 --seed 2886 --no-armature
 ```
 
-| 설정 | 기본 | `--armature` |
+| 설정 | 기본 또는 `--armature` | `--no-armature` |
 |---|---|---|
-| 팔 6축 armature (kg·m², shoulder pan부터 wrist 3 순서) | 모두 0 | 1.73119, 1.53147, 1.86773, 0.21349, 0.20968, 0.21081 |
-| 팔 관절 속도 1 rad/s 초과 | 에피소드 종료 | 초과 비율만 기록 |
+| 팔 6축 armature (kg·m², shoulder pan부터 wrist 3 순서) | 1.73119, 1.53147, 1.86773, 0.21349, 0.20968, 0.21081 | 모두 0 |
+| 팔 관절 속도 1 rad/s 초과 | 초과 비율만 기록 | 에피소드 종료 |
+| UR5e 6축 `velocity_limit_sim` | 3.14 rad/s | 3.14 rad/s |
 | 손가락 armature | 0.0001 | 0.0001 |
 
-기본 보상 모드는 두 조건 모두 `thumb_record`다. 엄지 접촉 조건, 에피소드 기록 기준 진행 보상, 관절 속도 페널티, 다른 종료 조건과 PPO 설정은 동일하다. 시뮬레이터 관절 속도 제한도 유지한다. `--armature` 사용 시 시작 로그의 `[ARM]`에 실제 PhysX 값과 활성 종료 항목이 출력된다. TensorBoard에서 `JointVelocity/ArmOverLimitFraction`은 유효한 제어 스텝 중 팔 6축 하나 이상이 기준 속도를 넘은 비율이다.
+기본 보상 모드는 두 조건 모두 `thumb_record_early`다. 엄지 접촉 조건, 에피소드 기록 기준 진행 보상, 관절 속도 페널티, 다른 종료 조건과 PPO 설정은 동일하다. 시뮬레이터 관절 속도 제한도 유지한다. `--armature` 사용 시 시작 로그의 `[ARM]`에 실제 PhysX 값과 활성 종료 항목이 출력된다. TensorBoard에서 `JointVelocity/ArmOverLimitFraction`은 유효한 제어 스텝 중 팔 6축 하나 이상이 기준 속도를 넘은 비율이다.
 
-체크포인트가 이 옵션을 복원하지 않으므로 추가 관성을 사용한 학습의 **재개와 재생에도 `--armature`를 붙인다**. `play.py`와 `play_multiview.py` 모두 지원한다. 속도 모니터를 보려면 `play.py`에서 `--armature` 대신 아래의 `--armature_preview`를 선택한다.
+체크포인트는 추가 관성 및 종료 조건을 자동 복원하지 않는다. **추가 관성 없이 과속 종료를 사용한 런은 재개·재생할 때 `--no-armature`를 붙인다.** 과거 손목 속도 제한 6.28 rad/s는 이 옵션으로 복원되지 않는다. 속도 모니터는 아래 두 미리보기 옵션 중 하나를 단독으로 사용한다.
 
 ## UR5e armature와 관절 속도 미리보기
 
@@ -59,11 +86,12 @@ python src/contact_manipulation_symmetric/scripts/train.py --headless --num_envs
 
 ## 로컬과 서버의 실험 설정 전환
 
-[로컬 기본 설정](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L24)은 12월 23일 Base B안에서 Clearance와 Relocation을 에피소드 기록 갱신량으로 계산한다. 팔 6축의 armature는 0이고 한 축이라도 절대 속도가 1 rad/s를 넘으면 종료한다. 학습과 재생 모드는 [shelf_manipulation_env_cfg.py](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L24)의 `WRAP_MODE = "thumb_record"` 한 줄에서 선택한다. 값을 바꾼 뒤 새 프로세스를 시작하면 적용된다.
+[로컬 기본 설정](contact_manipulation_symmetric/shelf_manipulation_env_cfg.py#L24)인 `WRAP_MODE = "thumb_record_early"`는 Base의 기록 갱신 보상에 첫 제어 스텝부터 시간 비용을 적용한다. 12월 25일 Base의 지연 적용 조건은 `--setup 1`로 선택한다. 아래의 다른 과거 실험을 코드에서 선택할 때는 `--setup`을 생략한다.
 
 | 모드 | Clearance 30 · Relocation 42 접촉 조건 | 최소 Enclosure | Actor·Critic 각각의 입력 | Enclosure 가중치 | 이동 비용 가중치 | 시간 비용 시작 및 가중치 |
 |---|---|---|---|---|---|---|
-| **로컬 기본** `thumb_record` | 엄지 + 검지~소지 중 하나 이상 | 0.30 | 2시점 356D | 3 | −1 | 학습 50%부터 −0.3 |
+| **로컬 기본** `thumb_record_early` | 엄지 + 검지~소지 중 하나 이상 | 0.30 | 2시점 356D | 3 | −1 | 처음부터 −0.05 |
+| Base 기록 갱신 `thumb_record` | 엄지 + 검지~소지 중 하나 이상 | 0.30 | 2시점 356D | 3 | −1 | 학습 50%부터 −0.3 |
 | 재진입 감점 `thumb_reentry` | 엄지 + 검지~소지 중 하나 이상 | 0.30 | 2시점 356D | 3 | −1 | 학습 50%부터 −0.3 |
 | 시간 비용 조기 적용 `thumb_early` | 엄지 + 검지~소지 중 하나 이상 | 0.30 | 2시점 356D | 3 | −1 | 처음부터 −0.05 |
 | Base B안 `thumb` | 엄지 + 검지~소지 중 하나 이상 | 0.30 | 2시점 356D | 3 | −1 | 학습 50%부터 −0.3 |
@@ -71,7 +99,7 @@ python src/contact_manipulation_symmetric/scripts/train.py --headless --num_envs
 | C안 `thumb_or_palm` | (엄지 또는 손바닥) + 검지~소지 중 하나 이상 | 0.30 | 2시점 356D | 3 | −1 | 학습 50%부터 −0.3 |
 | 이전 로컬 `0` | 현재 접촉 | 없음 | 1시점 255D | 0 | 0 | 학습 50%부터 −0.3 |
 
-`thumb_record`에서는 `params/env.yaml`의 `mdp.wrap_progress_records`가 `true`다. [진행 기록](contact_manipulation_symmetric/mdp/rewards.py#L435)은 각 환경의 리셋 시점부터 시작한다.
+`thumb_record`와 `thumb_record_early`에서는 `params/env.yaml`의 `mdp.wrap_progress_records`가 `true`다. [진행 기록](contact_manipulation_symmetric/mdp/rewards.py#L435)은 각 환경의 리셋 시점부터 시작한다.
 
 - Clearance는 최초 겹침 대비 개선율의 최고값을 0에서 시작하고, 그 값을 넘은 부분만 인정한다. 60% → 30% → 60% → 80%라면 마지막 이동에서 20%p만 새로 인정한다.
 - Relocation은 초기 빈 영역과 전면 통로 전체에 대해 Blocker 중심에서 가장 가까운 거리 하나를 기록한다. 단축한 거리만 `4 m/s × step_dt`로 나누고 최대 1로 제한한다. 한 구역에 도달해 거리가 0이 되면 다른 구역으로 옮겨도 이 항의 추가 보상은 없다.
@@ -79,10 +107,10 @@ python src/contact_manipulation_symmetric/scripts/train.py --headless --num_envs
 
 표의 이동 비용은 감싸기 전 이동에 대한 `blocker_unwrapped_motion`이다. `thumb_reentry`에만 [중심 재진입 비용](../../docs/reentry_20261224/README.md) `rewards.blocker_reentry.weight=-7.5`가 적용된다. 중심이 Access region 경계에 도달한 뒤 안쪽 깊이가 증가한 스텝에 접촉 수와 무관하게 재진입 깊이 증가량과 Clearance 감소량으로 감점한다. 다시 밀어낼 때는 Base와 같은 진행 보상을 받는다.
 
-기본값으로 학습하면 `params/env.yaml`에서 `robot_history_steps=2`, `mdp.wrap_progress_requires_thumb=true`, `mdp.wrap_progress_thumb_or_palm=false`, `time_penalty_start_fraction=0.5`이다. 90,000회 중 45,000회 완료 후부터 50 Hz에서 미성공 생존 스텝당 −0.006점이다. 유효 성공 유지 중과 실패 종료 스텝에는 면제한다. 실제 적용값은 TensorBoard의 `Curriculum/time_penalty`에서 확인한다. [시간 비용 조기 적용 실험](../../docs/training_comparison_20261223/time_penalty.md)은 `thumb_early`로 재현한다.
+로컬 기본값은 `time_penalty_start_fraction=0.0`이다. 첫 스텝부터 학습 끝까지 50 Hz에서 미성공 생존 스텝당 −0.001점이다. `thumb_record`는 90,000회 중 45,000회 완료 후부터 스텝당 −0.006점이다. 공통으로 유효 성공 유지 중과 실패 종료 스텝에는 면제한다. 실제 적용값은 TensorBoard의 `Curriculum/time_penalty`에서 확인한다. 기존 [시간 비용 조기 적용 실험](../../docs/training_comparison_20261223/time_penalty.md)의 `thumb_early`는 매 스텝 개선량을 사용한다.
 
 ```bash
-./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --headless --num_envs 2048 --seed 2886
+./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --headless --num_envs 2048
 ```
 
 12월 23일 로컬 3패드 런 또는 12월 21일 서버 설정 `45063fe`는 `WRAP_MODE = "1"`로 재현한다. 기존 Base B안은 `"thumb"`, hg의 C안은 `"thumb_or_palm"`을 선택한다. 시드를 생략하면 무작위로 선택한다.
@@ -90,7 +118,7 @@ python src/contact_manipulation_symmetric/scripts/train.py --headless --num_envs
 이전 로컬 기록 `2026-12-21_21-08-56`과 같은 관측, 보상, 환경 수와 시드로 학습하려면 `WRAP_MODE = "0"`으로 설정한 뒤 다음 명령을 사용한다.
 
 ```bash
-./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --headless --num_envs 2048 --seed 1439
+./IsaacLab/isaaclab.sh -p src/contact_manipulation_symmetric/scripts/train.py --headless --num_envs 2048 --seed 1439 --no-armature
 ```
 
 ## 리셋 인덱스 오류 진단
@@ -152,7 +180,7 @@ Contact hold(3)는 Blocker에 새로 닿은 패드당 0.5점, 직전 제어 시�
 감싸기 조건을 사용하는 모드는 직전과 현재 제어 시점 모두에서 가중치 적용 전 Enclosure가 0.30 이상이고 다음 접촉 조건을 만족한 구간에만 같은 계산을 적용한다.
 
 - 기존 서버 `1`은 Blocker에 직접 닿은 패드가 3개 이상이어야 한다.
-- B안 `thumb`, 로컬 기본 `thumb_record`, 재진입 감점 `thumb_reentry`, 시간 비용 조기 적용 `thumb_early`는 엄지 패드 4개 중 하나 이상과 검지~소지 패드 12개 중 하나 이상이 같은 시점에 Blocker에 직접 닿아야 한다. 엄지와 검지 두 패드만으로도 통과한다. 손바닥은 어느 손가락도 대신할 수 없지만 통과 후 보상 배율에는 포함된다.
+- `thumb`, `thumb_record`, `thumb_record_early`, `thumb_reentry`, `thumb_early`는 엄지 패드 4개 중 하나 이상과 검지~소지 패드 12개 중 하나 이상이 같은 시점에 Blocker에 직접 닿아야 한다. 엄지와 검지 두 패드만으로도 통과한다. 손바닥은 어느 손가락도 대신할 수 없지만 통과 후 보상 배율에는 포함된다.
 - C안 `thumb_or_palm`은 B안의 엄지 접촉을 손바닥 접촉으로 대체할 수 있다. 직전 시점에 엄지와 검지, 현재 시점에 손바닥과 중지가 닿아도 통과한다. 손바닥과 엄지만 닿거나 검지~소지만 닿으면 통과하지 못한다.
 
 두 시점의 패드 조합은 달라도 된다. 한 시점이라도 조건을 놓치면 해당 구간의 진행 보상은 0이다. 다시 조건을 만족하면 그 시점부터 다음 시점까지의 개선량을 평가한다.

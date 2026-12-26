@@ -1,0 +1,4 @@
+round,eligible,pending,scenes,logged_exits,sat_exits,first_step_differences,sat_only,logged_only,starts,terminals,last_step_terminals,retries_before_cutoff,min_logged_sat_margin_mm,min_abs_difference_margin_mm,max_abs_difference_margin_mm
+1,3240,0,3240,557,557,0,0,0,9670,7199,769,5973,0.0034365803003311157,,
+2,2683,0,2683,299,299,0,0,0,8183,6168,668,5233,0.004351139068603516,,
+3,2384,0,2384,164,164,0,0,0,7298,5479,565,4794,0.012263655662536621,,

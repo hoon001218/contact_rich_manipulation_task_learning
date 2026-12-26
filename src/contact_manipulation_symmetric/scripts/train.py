@@ -29,9 +29,13 @@ import cli_args
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--task", default="Isaac-Contact-Manipulation-Symmetric-UR5e-v0")
 parser.add_argument("--agent", default="rsl_rl_cfg_entry_point")
+parser.add_argument("--setup", type=int, choices=range(1, 7),
+                    help="1 delayed time cost, 2 early, 3 plain MLP, 4 no F/T, 5 no tactile, 6 neither sensor. "
+                         "Restore the saved setup automatically when omitted on a numbered checkpoint.")
 parser.add_argument("--local_asset", action="store_true", help="Load scene assets from the repository's USD directory.")
-parser.add_argument("--armature", action="store_true",
-                    help="Apply the six UR5e armature values and disable hand_velocity termination.")
+parser.add_argument("--armature", action=argparse.BooleanOptionalAction, default=True,
+                    help="Use UR5e armature without hand_velocity termination (default). "
+                         "--no-armature restores zero armature and speed termination.")
 parser.add_argument("--num_envs", type=int, default=None)
 parser.add_argument("--seed", type=int, default=-1)
 parser.add_argument("--max_iterations", type=int, default=None)
@@ -73,6 +77,7 @@ from contact_manipulation_symmetric.mdp.curriculums import (
 )
 from contact_manipulation_symmetric.mdp.events import SensorMonitoringLogger, TensorboardSensorMonitor
 from contact_manipulation_symmetric.mdp.observations import FINGERTIP_POSE_DIM, ROBOT_SAMPLE_DIM
+from contact_manipulation_symmetric.setups import configure_setup, resolve_setup
 
 torch.backends.cuda.matmul.allow_tf32 = True
 torch.backends.cudnn.allow_tf32 = True
@@ -141,12 +146,13 @@ def configure_scene_graph(agent_cfg, *, max_spaces, space_attention, scene_frame
     return readout
 
 
-def checkpoint_completed_iterations(path, *, max_spaces=None, scene_readout=None, scene_frame=None,
+def checkpoint_completed_iterations(path, *, checkpoint=None, max_spaces=None, scene_readout=None, scene_frame=None,
                                     observe_fingertip_poses=None, robot_history_steps=None):
     """Read the native clock before the initial reset, without allocating on GPU."""
     if path is None:
         return 0
-    checkpoint = torch.load(path, map_location="cpu", weights_only=False)
+    if checkpoint is None:
+        checkpoint = torch.load(path, map_location="cpu", weights_only=False)
     if max_spaces is not None:
         validate_resume_spaces(checkpoint, max_spaces, scene_readout=scene_readout, scene_frame=scene_frame,
                                observe_fingertip_poses=observe_fingertip_poses, robot_history_steps=robot_history_steps)
@@ -208,7 +214,6 @@ def main(env_cfg, agent_cfg):
     if args_cli.headless and not args_cli.video:
         # Reset perception uses geometry queries and needs no renderer updates.
         env_cfg.sim.render_interval = 2**31 - 1
-    time_penalty_start_iteration = prepare_time_penalty_curriculum(env_cfg, agent_cfg)
 
     log_root = Path("logs/rsl_rl", agent_cfg.experiment_name).resolve()
     run_name = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
@@ -219,6 +224,12 @@ def main(env_cfg, agent_cfg):
     log_dir = log_root / run_name
     resume_path = (get_checkpoint_path(str(log_root), agent_cfg.load_run, agent_cfg.load_checkpoint)
                    if agent_cfg.resume else None)
+    saved = torch.load(resume_path, map_location="cpu", weights_only=False) if resume_path is not None else None
+    setup = resolve_setup(args_cli.setup, saved)
+    if setup is not None and (args_cli.space_attention or not args_cli.armature):
+        raise ValueError("Numbered training setups cannot be combined with --space_attention or --no-armature.")
+    configure_setup(env_cfg, agent_cfg, setup)
+    time_penalty_start_iteration = prepare_time_penalty_curriculum(env_cfg, agent_cfg)
     readout = configure_scene_graph(
         agent_cfg, max_spaces=env_cfg.max_spaces, space_attention=args_cli.space_attention, scene_frame=env_cfg.scene_frame,
         observe_fingertip_poses=env_cfg.observe_fingertip_poses, robot_history_steps=env_cfg.robot_history_steps,
@@ -227,7 +238,7 @@ def main(env_cfg, agent_cfg):
           f"scene frame: {env_cfg.scene_frame}, fingertip poses: {env_cfg.observe_fingertip_poses}, "
           f"robot samples: {env_cfg.robot_history_steps}", flush=True)
     resume_completed = checkpoint_completed_iterations(
-        resume_path, max_spaces=env_cfg.max_spaces, scene_readout=readout, scene_frame=env_cfg.scene_frame,
+        resume_path, checkpoint=saved, max_spaces=env_cfg.max_spaces, scene_readout=readout, scene_frame=env_cfg.scene_frame,
         observe_fingertip_poses=env_cfg.observe_fingertip_poses, robot_history_steps=env_cfg.robot_history_steps,
     )
     prepare_scene_layout(env_cfg, agent_cfg, completed_iterations=resume_completed, training=True)
@@ -259,7 +270,8 @@ def main(env_cfg, agent_cfg):
         runner.add_git_repo_to_log(__file__)
         if resume_path is not None:
             print(f"[INFO]: Loading model checkpoint from: {resume_path}", flush=True)
-            load_checkpoint(runner, resume_path)
+            load_checkpoint(runner, resume_path, checkpoint=saved)
+            del saved
         # Native checkpoint labels are zero-based: iter=0 follows one rollout.
         completed = int(runner.current_learning_iteration) + 1 if resume_path is not None else 0
         if completed != resume_completed:

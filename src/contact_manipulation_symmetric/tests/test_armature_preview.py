@@ -1,8 +1,10 @@
 """Check training and preview physics overrides without importing Isaac Sim."""
 from pathlib import Path
+import runpy
 import sys
 from types import SimpleNamespace as Record
 import unittest
+from unittest.mock import Mock, patch
 
 import torch
 
@@ -11,6 +13,31 @@ from contact_manipulation_symmetric import armature, armature_preview as preview
 
 
 class ArmaturePreviewTest(unittest.TestCase):
+    def test_armature_cli_defaults_and_opt_out(self):
+        # Stop at the first call to the external CLI helpers, before Kit starts.
+        scripts = Path(__file__).resolve().parents[1] / "scripts"
+        for name in ("train.py", "play.py", "play_multiview.py"):
+            with self.subTest(entry=name):
+                capture = Mock(side_effect=StopIteration)
+                modules = {"isaaclab.app": Record(AppLauncher=None), "cli_args": Record(add_rsl_rl_args=capture)}
+                with patch.dict(sys.modules, modules), patch.object(sys, "path", sys.path.copy()):
+                    with self.assertRaises(StopIteration):
+                        runpy.run_path(str(scripts / name))
+                parser = capture.call_args.args[0]
+                self.assertIsNone(parser.parse_args([]).setup)
+                for number in range(1, 7):
+                    self.assertEqual(parser.parse_args(["--setup", str(number)]).setup, number)
+                with patch.object(sys, "stderr", Mock()):
+                    for invalid in ("0", "7"):
+                        with self.assertRaises(SystemExit):
+                            parser.parse_args(["--setup", invalid])
+                self.assertTrue(parser.parse_args([]).armature)
+                self.assertTrue(parser.parse_args(["--armature"]).armature)
+                self.assertFalse(parser.parse_args(["--no-armature"]).armature)
+                if name == "play.py":
+                    self.assertEqual(parser.parse_args(["--armature_preview"]).armature_preview, "proposed")
+                    self.assertEqual(parser.parse_args(["--zero_armature_preview"]).armature_preview, "zero")
+
     def test_training_override_preserves_all_other_environment_settings(self):
         from test_experiment_configs import freeze, load_configs
 

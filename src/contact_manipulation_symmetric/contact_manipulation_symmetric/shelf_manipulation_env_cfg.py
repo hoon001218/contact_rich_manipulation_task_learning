@@ -20,11 +20,12 @@ from .mdp.sensors import BlockerContactHold, InitialVisionCfg
 from .mdp.materials import SceneFrictionRandomization
 
 
-# Select the training and playback preset here. "thumb" restores Base B step gains.
-WRAP_MODE = "thumb_record"
-if WRAP_MODE not in ("0", "1", "thumb", "thumb_or_palm", "thumb_early", "thumb_reentry", "thumb_record"):
+# "thumb_record" restores Base's delayed time cost. Both record modes pay only for new progress.
+WRAP_MODE = "thumb_record_early"
+if WRAP_MODE not in ("0", "1", "thumb", "thumb_or_palm", "thumb_early", "thumb_reentry",
+                     "thumb_record", "thumb_record_early"):
     raise ValueError(f"Unknown WRAP_MODE {WRAP_MODE!r}. Choose 0, 1, thumb, thumb_or_palm, "
-                     "thumb_early, thumb_reentry or thumb_record.")
+                     "thumb_early, thumb_reentry, thumb_record or thumb_record_early.")
 
 
 @configclass
@@ -192,7 +193,7 @@ class RewardsCfg:
     object_stability = RewardTermCfg(func=mdp.object_stability, weight=0.5)
     # Training schedules this target weight; valid success keeps the native waiver.
     time_penalty = RewardTermCfg(func=mdp.time_penalty, weight=-0.3)
-    if WRAP_MODE == "thumb_early":
+    if WRAP_MODE.endswith("_early"):
         time_penalty.weight = -0.05
 
 
@@ -241,6 +242,8 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     """Compose native managers without overriding the environment's step/reset loop."""
 
     seed: int = 0
+    # Numbered training preset, also used when packing both observation groups.
+    setup: int | None = None
     ui_window_class_type: type | None = ShelfManipulationEnvWindow
     scene: ShelfManipulationSceneCfg = ShelfManipulationSceneCfg(num_envs=1, env_spacing=MISSING)
     actions: ActionsCfg = ActionsCfg()
@@ -253,7 +256,7 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     terminations: TerminationsCfg = TerminationsCfg()
     curriculum: CurriculumCfg = CurriculumCfg()
     # Fraction of max_iterations; None keeps the configured Time weight from the start.
-    time_penalty_start_fraction: float | None = 0.0 if WRAP_MODE == "thumb_early" else 0.5
+    time_penalty_start_fraction: float | None = 0.0 if WRAP_MODE.endswith("_early") else 0.5
     # One switch for train, play and multiview. "rollback" restores the old packer,
     # its count schedule, 0.1 mm spawn gap and full-density checkpoint playback.
     scene_layout_mode: str = "main"
@@ -284,9 +287,10 @@ class ShelfManipulationEnvCfg(ManagerBasedRLEnvCfg):
     spawn_object_count_range: tuple[int, int] | None = None
     initial_scene_index: int = 0  # First layout index for the configured seed.
     mdp: MdpCfg = MdpCfg(
-        wrap_progress_requires_thumb=WRAP_MODE in ("thumb", "thumb_early", "thumb_reentry", "thumb_record"),
+        wrap_progress_requires_thumb=WRAP_MODE in ("thumb", "thumb_early", "thumb_reentry",
+                                                  "thumb_record", "thumb_record_early"),
         wrap_progress_thumb_or_palm=WRAP_MODE == "thumb_or_palm",
-        wrap_progress_records=WRAP_MODE == "thumb_record",
+        wrap_progress_records=WRAP_MODE in ("thumb_record", "thumb_record_early"),
     )
     # Generate layouts at reset without a scene bank.
     spawn_rules: SpawnRules = SpawnRules(

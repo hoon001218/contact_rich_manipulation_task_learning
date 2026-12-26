@@ -1,0 +1,20 @@
+{
+  "checkpoint": "test_logs/base_computer/contact_manipulation_symmetric/2026-12-23_03-23-51/model_17600.pt",
+  "sha256": "7f8ac5a0faaa6bd697d99adff676eab1b0a3dfa6f037ea15ab053e3d9adf3ff2",
+  "layouts_sha256": "6877a49a4ff4f60780d2642428d0664855eef7f623c3fd03b39b031f456467b5",
+  "num_envs": 1080,
+  "dt": 0.02,
+  "steps": 400,
+  "seed": 2886,
+  "terms": [
+    "hand_velocity",
+    "time_out",
+    "object_drop",
+    "shelf_displacement",
+    "target_displacement"
+  ],
+  "torch": "2.7.0+cu128",
+  "gpu": "NVIDIA GeForce RTX 3090",
+  "armature": "zero",
+  "external_forces": true
+}

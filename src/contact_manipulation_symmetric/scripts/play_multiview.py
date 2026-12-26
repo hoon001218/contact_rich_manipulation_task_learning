@@ -24,9 +24,13 @@ import cli_args
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--task", default="Isaac-Contact-Manipulation-Symmetric-UR5e-v0")
 parser.add_argument("--agent", default="rsl_rl_cfg_entry_point")
+parser.add_argument("--setup", type=int, choices=range(1, 7),
+                    help="1 delayed time cost, 2 early, 3 plain MLP, 4 no F/T, 5 no tactile, 6 neither sensor. "
+                         "Restore the saved setup automatically when omitted on a numbered checkpoint.")
 parser.add_argument("--local_asset", action="store_true", help="Load scene assets from the repository's USD directory.")
-parser.add_argument("--armature", action="store_true",
-                    help="Record with added UR5e armature and no hand_velocity termination.")
+parser.add_argument("--armature", action=argparse.BooleanOptionalAction, default=True,
+                    help="Use UR5e armature without hand_velocity termination (default). "
+                         "--no-armature restores zero armature and speed termination.")
 parser.add_argument("--seed", type=int, default=None)
 parser.add_argument("--start-scene", type=int, help="First zero-based shared layout index to record for the seed.")
 length = parser.add_mutually_exclusive_group()
@@ -159,7 +163,7 @@ def main(env_cfg, agent_cfg):
         checkpoint = Path(get_checkpoint_path(str(log_root), agent_cfg.load_run, agent_cfg.load_checkpoint))
     if not checkpoint.is_file():
         raise FileNotFoundError(f"Checkpoint not found: {checkpoint}")
-    saved_checkpoint = prepare_inference_checkpoint(agent_cfg, checkpoint, env_cfg=env_cfg)
+    saved_checkpoint = prepare_inference_checkpoint(agent_cfg, checkpoint, env_cfg=env_cfg, setup=args_cli.setup)
     prepare_playback_layout(env_cfg, agent_cfg, saved_checkpoint)
     if args_cli.armature:
         configure_armature(env_cfg)
@@ -229,7 +233,7 @@ def main(env_cfg, agent_cfg):
         resolution = tuple(args_cli.resolution or env_cfg.viewer.resolution)
 
         metadata = {
-            "checkpoint": str(checkpoint), "iteration": runner.current_learning_iteration,
+            "checkpoint": str(checkpoint), "iteration": runner.current_learning_iteration, "setup": env_cfg.setup,
             "armature": env_cfg.scene.robot.actuators["arm"].armature,
             "scene_frame": env_cfg.scene_frame,
             "observe_fingertip_poses": env_cfg.observe_fingertip_poses,

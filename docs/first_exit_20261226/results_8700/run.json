@@ -1,0 +1,32 @@
+{
+  "checkpoint": "test_logs/base_computer/contact_manipulation_symmetric/2026-12-25_22-03-57/model_8700.pt",
+  "sha256": "c69047885ea47f7a4d7a744b92ba4e9c06d82ccd252b51591ebfa60992b2c0f5",
+  "layouts_sha256": "6877a49a4ff4f60780d2642428d0664855eef7f623c3fd03b39b031f456467b5",
+  "num_envs": 1080,
+  "dt": 0.02,
+  "steps": 400,
+  "seed": 2886,
+  "terms": [
+    "time_out",
+    "object_drop",
+    "shelf_displacement",
+    "target_displacement"
+  ],
+  "torch": "2.7.0+cu128",
+  "gpu": "NVIDIA GeForce RTX 3090",
+  "armature": {
+    "shoulder_pan_joint": 1.73119,
+    "shoulder_lift_joint": 1.53147,
+    "elbow_joint": 1.86773,
+    "wrist_1_joint": 0.21349,
+    "wrist_2_joint": 0.20968,
+    "wrist_3_joint": 0.21081
+  },
+  "external_forces": false,
+  "wrap_progress_records": true,
+  "history": 2,
+  "scene_frame": "base",
+  "physics_dt": 0.01,
+  "decimation": 2,
+  "time_penalty_weight": 0.0
+}

@@ -1,0 +1,6 @@
+stage,attempts,hand_velocity,target_displacement,object_drop,shelf_displacement,time_out,multiple,window_end
+no_touch,175323,107246,13530,8487,0,6068,121,39871
+touch_no_gate,92494,25010,38796,9982,0,5605,317,12784
+gate_no_cross,27145,14376,3133,1914,0,1248,26,6448
+cross_no_return,4719,2036,151,468,0,364,3,1697
+cross_return,98914,22226,358,26403,0,16958,147,32822

@@ -16,6 +16,8 @@ import torch
 
 from isaaclab.utils.math import quat_apply as _lab_quat_apply, quat_conjugate, quat_mul as _lab_quat_mul, quat_unique
 
+from ..sensor_masks import mask_sensor_history
+
 __all__ = [
     "prepare_initial_geometry", "select_initial_geometry_indices", "geometry_in_eef_frame", "spaces_in_eef_frame",
     "pack_policy_observation",
@@ -186,6 +188,7 @@ def spaces_in_eef_frame(spaces_b: torch.Tensor, tcp_pose_b: torch.Tensor) -> tor
 
 def pack_policy_observation(
     geometry: torch.Tensor, history: torch.Tensor, spaces: torch.Tensor | None = None,
+    *, setup: int | None = None,
 ) -> torch.Tensor:
     """Pack objects and optional spaces in one common frame, then newest-first robot history."""
     if geometry.ndim != 3 or geometry.shape[-1] != 10:
@@ -198,7 +201,7 @@ def pack_policy_observation(
         if spaces.shape != (geometry.shape[0], 6, 9):
             raise ValueError("Expected six initial space slots of nine features each.")
         parts.append(spaces.flatten(1))
-    return torch.cat((*parts, history.flatten(1)), dim=-1)
+    return torch.cat((*parts, mask_sensor_history(history, setup).flatten(1)), dim=-1)
 
 
 def self_motion_wrench(masses, inertias, com_position, body_rotation, com_acceleration,
